@@ -13,11 +13,13 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Palette,
   RefreshCw,
   RotateCcw,
   Send,
   Trophy,
   Users,
+  X,
 } from 'lucide-react';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createBlankRows, createEmptyAppState, createEmptyRow } from '../data/initialState';
@@ -65,7 +67,7 @@ import {
 import { BillReceiptPayload, sendBillCardDirectToWhatsApp } from '../utils/billImageGenerator';
 import { AppSounds } from '../utils/sound';
 import { scheduleIdlePersistence } from '../utils/storage';
-import { applyDocumentTheme, resolveThemeOption } from '../utils/theme';
+import { APP_THEMES, applyDocumentTheme, AppThemeId, resolveThemeOption } from '../utils/theme';
 import { AnnouncementBanner } from './AnnouncementBanner';
 import { getIstClockParts, getSellerSessionLockStatus, SessionLockStatus } from '../utils/sessionLock';
 import { ArchiveView } from './ArchiveView';
@@ -305,11 +307,62 @@ export function SellerPortalApp({
   agencyRef.current = agency;
   sheetExistsRef.current = sheetExists;
 
-  useEffect(() => {
-    if (agency?.theme) {
-      applyDocumentTheme(resolveThemeOption(agency.theme).id);
+  const [themePickerOpen, setThemePickerOpen] = useState(false);
+  const [sellerThemeOverride, setSellerThemeOverride] = useState<AppThemeId | null>(() => {
+    if (adminPreviewMode) return null;
+    try {
+      const saved = window.localStorage.getItem(
+        `kk-seller-theme-override-${partyId}`
+      ) as AppThemeId | null;
+      return saved ? resolveThemeOption(saved).id : null;
+    } catch {
+      return null;
     }
-  }, [agency?.theme]);
+  });
+
+  const adminDefaultTheme = resolveThemeOption(agency?.theme).id;
+  const activeSellerTheme = sellerThemeOverride ?? adminDefaultTheme;
+
+  useEffect(() => {
+    applyDocumentTheme(activeSellerTheme);
+  }, [activeSellerTheme]);
+
+  useEffect(() => {
+    if (!adminPreviewMode) return;
+    return () => {
+      const fallback = agencyRef.current?.theme;
+      if (fallback) {
+        applyDocumentTheme(resolveThemeOption(fallback).id);
+      }
+    };
+  }, [adminPreviewMode]);
+
+  const handleSelectSellerTheme = (themeId: AppThemeId) => {
+    const resolved = resolveThemeOption(themeId).id;
+    setSellerThemeOverride(resolved);
+    applyDocumentTheme(resolved);
+    if (!adminPreviewMode) {
+      try {
+        window.localStorage.setItem(`kk-seller-theme-override-${partyId}`, resolved);
+      } catch {
+        // ignore storage errors
+      }
+    }
+    AppSounds.tap();
+  };
+
+  const handleResetToAdminTheme = () => {
+    setSellerThemeOverride(null);
+    applyDocumentTheme(adminDefaultTheme);
+    if (!adminPreviewMode) {
+      try {
+        window.localStorage.removeItem(`kk-seller-theme-override-${partyId}`);
+      } catch {
+        // ignore storage errors
+      }
+    }
+    AppSounds.tap();
+  };
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -2295,6 +2348,19 @@ export function SellerPortalApp({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              AppSounds.tap();
+              setThemePickerOpen(true);
+            }}
+            aria-label="Change App Theme"
+            title="Change Theme"
+            className="inline-flex items-center justify-center gap-1 h-9 px-2.5 text-xs font-bold text-white bg-white/14 hover:bg-white/24 border border-white/25 rounded-xl cursor-pointer transition-colors shadow-xs"
+          >
+            <Palette className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">Theme</span>
+          </button>
           {adminPreviewMode && onExitAdminPreview ? (
             <button
               type="button"
@@ -2483,22 +2549,8 @@ export function SellerPortalApp({
                       {hasAnyWinningNumbers ? `${myBill.prizes.length} Wins` : 'Waiting Win #'}
                     </div>
                   </div>
-                  <div className="kk-brand-gradient kk-kpi-net text-white rounded-2xl p-3 sm:p-3.5 shadow-md flex flex-col items-center justify-center text-center">
-                    <div className="w-full flex items-center justify-between gap-1 mb-1">
-                      <span className="kk-joy-ma-tara !px-1.5 !py-0.5 !rounded-lg">
-                        <span className="kk-joy-ma-tara-text text-[9.5px] sm:text-[10.5px] font-black leading-none">
-                          জয় মা তারা
-                        </span>
-                      </span>
-                      <span className="text-[10.5px] sm:text-[11px] font-bold text-indigo-100 whitespace-nowrap">
-                        Net Total
-                      </span>
-                      <span className="kk-joy-ma-tara kk-joy-ma-tara-right !px-1.5 !py-0.5 !rounded-lg">
-                        <span className="kk-joy-ma-tara-text text-[9.5px] sm:text-[10.5px] font-black leading-none">
-                          জয় মা তারা
-                        </span>
-                      </span>
-                    </div>
+                  <div className="kk-brand-gradient kk-kpi-net text-white rounded-2xl p-3.5 shadow-md">
+                    <div className="text-[11px] font-bold text-indigo-100">Net Total</div>
                     <div
                       className={`text-xl sm:text-2xl font-black font-mono-tabular mt-0.5 ${
                         myBill.total > 0
@@ -2526,7 +2578,7 @@ export function SellerPortalApp({
                       <button
                         type="button"
                         onClick={openMyBillCardModal}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-white text-[var(--kk-brand)] rounded-lg cursor-pointer transition-colors"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-white dark:bg-slate-900/90 text-[var(--kk-brand)] dark:text-teal-200 border border-transparent dark:border-teal-400/35 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer transition-colors"
                       >
                         <FileText className="w-3.5 h-3.5" />
                         <span>Bill Card</span>
@@ -2550,39 +2602,39 @@ export function SellerPortalApp({
                   <div className="p-3.5 sm:p-4 space-y-2.5 font-mono-tabular">
                     {/* Row 1: Time-Wise Sold + Total Sold */}
                     <div className="grid grid-cols-4 gap-2">
-                      <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2 sm:p-2.5 text-center">
-                        <div className="font-sans text-[10px] font-bold text-amber-800">1PM (MOR)</div>
-                        <div className="text-sm sm:text-base font-black text-slate-950 mt-0.5">
+                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-amber-400/25 rounded-xl p-2 sm:p-2.5 text-center">
+                        <div className="font-sans text-[10px] font-bold text-amber-800 dark:text-amber-300">1PM (MOR)</div>
+                        <div className="text-sm sm:text-base font-black text-slate-950 dark:text-white mt-0.5">
                           {formatINR(myBill.mor)}
                         </div>
-                        <div className="text-[10px] font-semibold text-emerald-700">
+                        <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                           ₹{formatINR(myBill.amt1pm)}
                         </div>
                       </div>
-                      <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2 sm:p-2.5 text-center">
-                        <div className="font-sans text-[10px] font-bold text-sky-800">6PM (DAY)</div>
-                        <div className="text-sm sm:text-base font-black text-slate-950 mt-0.5">
+                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-sky-400/25 rounded-xl p-2 sm:p-2.5 text-center">
+                        <div className="font-sans text-[10px] font-bold text-sky-800 dark:text-sky-300">6PM (DAY)</div>
+                        <div className="text-sm sm:text-base font-black text-slate-950 dark:text-white mt-0.5">
                           {formatINR(myBill.day)}
                         </div>
-                        <div className="text-[10px] font-semibold text-emerald-700">
+                        <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                           ₹{formatINR(myBill.amt6pm)}
                         </div>
                       </div>
-                      <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2 sm:p-2.5 text-center">
-                        <div className="font-sans text-[10px] font-bold text-violet-800">8PM (EVE)</div>
-                        <div className="text-sm sm:text-base font-black text-slate-950 mt-0.5">
+                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-violet-400/25 rounded-xl p-2 sm:p-2.5 text-center">
+                        <div className="font-sans text-[10px] font-bold text-violet-800 dark:text-violet-300">8PM (EVE)</div>
+                        <div className="text-sm sm:text-base font-black text-slate-950 dark:text-white mt-0.5">
                           {formatINR(myBill.eve)}
                         </div>
-                        <div className="text-[10px] font-semibold text-emerald-700">
+                        <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                           ₹{formatINR(myBill.amt8pm)}
                         </div>
                       </div>
-                      <div className="bg-indigo-50/70 border border-indigo-200/80 rounded-xl p-2 sm:p-2.5 text-center">
-                        <div className="font-sans text-[10px] font-bold text-[var(--kk-brand)]">SOLD</div>
-                        <div className="text-sm sm:text-base font-black text-[var(--kk-brand)] mt-0.5">
+                      <div className="bg-indigo-50/70 dark:bg-teal-500/15 border border-indigo-200/80 dark:border-teal-400/35 rounded-xl p-2 sm:p-2.5 text-center">
+                        <div className="font-sans text-[10px] font-bold text-[var(--kk-brand)] dark:text-teal-200">SOLD</div>
+                        <div className="text-sm sm:text-base font-black text-[var(--kk-brand)] dark:text-white mt-0.5">
                           {formatINR(myBill.sold)}
                         </div>
-                        <div className="text-[10px] font-semibold text-slate-600">
+                        <div className="text-[10px] font-semibold text-slate-600 dark:text-teal-200/90">
                           ₹{formatINR(myBill.bill)}
                         </div>
                       </div>
@@ -2590,47 +2642,47 @@ export function SellerPortalApp({
 
                     {/* Row 2: Prize, Fresh, Joma, Due, Total */}
                     <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                      <div className="bg-emerald-50/60 border border-emerald-200/80 rounded-xl p-2.5 text-center">
-                        <div className="font-sans text-[10px] font-bold text-emerald-800">PRIZE (-)</div>
-                        <div className="text-sm sm:text-base font-black text-emerald-800 mt-0.5">
+                      <div className="bg-emerald-50/60 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-400/30 rounded-xl p-2.5 text-center">
+                        <div className="font-sans text-[10px] font-bold text-emerald-800 dark:text-emerald-300">PRIZE (-)</div>
+                        <div className="text-sm sm:text-base font-black text-emerald-800 dark:text-emerald-200 mt-0.5">
                           ₹{formatINR(myBill.prizeTotal)}
                         </div>
                       </div>
-                      <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 text-center">
-                        <div className="font-sans text-[10px] font-bold text-slate-600">FRESH BILL</div>
+                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-slate-700/75 rounded-xl p-2.5 text-center">
+                        <div className="font-sans text-[10px] font-bold text-slate-600 dark:text-slate-300">FRESH BILL</div>
                         <div
                           className={`text-sm sm:text-base font-black mt-0.5 ${
                             myBill.fresh > 0
-                              ? 'text-emerald-700'
+                              ? 'text-emerald-700 dark:text-emerald-300'
                               : myBill.fresh < 0
-                                ? 'text-rose-600'
-                                : 'text-slate-950'
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-slate-950 dark:text-white'
                           }`}
                         >
                           ₹{formatINR(myBill.fresh)}
                         </div>
                       </div>
-                      <div className="bg-sky-50/70 border border-sky-200/80 rounded-xl p-2.5 text-center">
-                        <div className="font-sans text-[10px] font-bold text-sky-900">JOMA (-)</div>
-                        <div className="text-sm sm:text-base font-black text-sky-950 mt-0.5">
+                      <div className="bg-sky-50/70 dark:bg-sky-500/15 border border-sky-200/80 dark:border-sky-400/30 rounded-xl p-2.5 text-center">
+                        <div className="font-sans text-[10px] font-bold text-sky-900 dark:text-sky-300">JOMA (-)</div>
+                        <div className="text-sm sm:text-base font-black text-sky-950 dark:text-sky-200 mt-0.5">
                           ₹{formatINR(myBill.joma)}
                         </div>
                       </div>
-                      <div className="bg-amber-50/70 border border-amber-200/80 rounded-xl p-2.5 text-center">
-                        <div className="font-sans text-[10px] font-bold text-amber-900">DUE (+)</div>
-                        <div className="text-sm sm:text-base font-black text-amber-950 mt-0.5">
+                      <div className="bg-amber-50/70 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-400/30 rounded-xl p-2.5 text-center">
+                        <div className="font-sans text-[10px] font-bold text-amber-900 dark:text-amber-300">DUE (+)</div>
+                        <div className="text-sm sm:text-base font-black text-amber-950 dark:text-amber-200 mt-0.5">
                           ₹{formatINR(myBill.due)}
                         </div>
                       </div>
-                      <div className="col-span-2 sm:col-span-1 bg-indigo-50/90 border border-indigo-200 rounded-xl p-2.5 text-center">
-                        <div className="font-sans text-[10px] font-bold text-[var(--kk-brand)]">NET TOTAL</div>
+                      <div className="col-span-2 sm:col-span-1 bg-indigo-50/90 dark:bg-teal-500/20 border border-indigo-200 dark:border-teal-400/40 rounded-xl p-2.5 text-center">
+                        <div className="font-sans text-[10px] font-bold text-[var(--kk-brand)] dark:text-teal-200">NET TOTAL</div>
                         <div
                           className={`text-base font-black mt-0.5 ${
                             myBill.total > 0
-                              ? 'text-emerald-700'
+                              ? 'text-emerald-700 dark:text-[#34F5C5]'
                               : myBill.total < 0
-                                ? 'text-rose-600'
-                                : 'text-slate-950'
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-slate-950 dark:text-white'
                           }`}
                         >
                           ₹{formatINR(myBill.total)}
@@ -2639,9 +2691,9 @@ export function SellerPortalApp({
                     </div>
                   </div>
 
-                  <div className="px-4 pb-4 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <div className="px-4 pb-4 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                     <span className="inline-flex items-center gap-1 font-semibold">
-                      <Lock className="w-3 h-3 text-slate-400" />
+                      <Lock className="w-3 h-3 text-slate-400 dark:text-slate-500" />
                       {party.parentMasterId
                         ? 'Joma aur Due aapke Master ke dwara update hota hai'
                         : 'Joma aur Due Admin ke dwara update hota hai'}
@@ -2966,6 +3018,127 @@ export function SellerPortalApp({
           billData={previewModal.billData}
           onClose={() => setPreviewModal((prev) => ({ ...prev, isOpen: false }))}
         />
+      )}
+
+      {themePickerOpen && (
+        <div
+          onClick={() => {
+            AppSounds.tap();
+            setThemePickerOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="seller-theme-modal-title"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-[#0B1528] text-slate-900 dark:text-slate-100 rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-teal-400/25 shadow-2xl overflow-hidden"
+          >
+            <div className="kk-brand-gradient text-white px-5 py-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                  <Palette className="w-4 h-4 text-white" />
+                </span>
+                <div className="min-w-0">
+                  <h2 id="seller-theme-modal-title" className="text-sm font-black truncate">
+                    App Theme
+                  </h2>
+                  <p className="text-[11px] text-indigo-100 truncate">
+                    Apni pasand ka theme chunein (aapke phone par save rahega)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  AppSounds.tap();
+                  setThemePickerOpen(false);
+                }}
+                aria-label="Close theme picker"
+                className="p-1.5 rounded-xl hover:bg-white/15 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 bg-slate-50/70 dark:bg-[#070E1E]">
+              <div className="grid grid-cols-2 gap-2.5">
+                {APP_THEMES.map((theme) => {
+                  const isSelected = activeSellerTheme === theme.id;
+                  const isFeatured = theme.id === 'aurora-live';
+                  const isAdminDefault = adminDefaultTheme === theme.id;
+                  return (
+                    <button
+                      key={theme.id}
+                      type="button"
+                      onClick={() => handleSelectSellerTheme(theme.id)}
+                      className={`group relative text-left rounded-xl p-2.5 border transition-all cursor-pointer ${
+                        isFeatured ? 'col-span-2' : ''
+                      } ${
+                        isSelected
+                          ? 'border-[var(--kk-brand)] dark:border-teal-400 bg-[var(--kk-tint)] shadow-xs ring-1 ring-[var(--kk-brand)]/25 dark:ring-teal-400/35'
+                          : 'border-slate-200 dark:border-slate-700/75 bg-white dark:bg-[#0F1D36] hover:border-slate-300 dark:hover:border-slate-600'
+                      }`}
+                    >
+                      <div
+                        className="relative overflow-hidden h-9 rounded-lg mb-2 flex items-center justify-between px-2.5 shadow-inner border border-white/15"
+                        style={{
+                          backgroundImage:
+                            theme.id === 'aurora-live'
+                              ? 'radial-gradient(circle at 22% 72%, rgba(168,85,247,0.58) 0%, transparent 48%), radial-gradient(circle at 82% 24%, rgba(52,245,197,0.68) 0%, transparent 46%), linear-gradient(135deg, #061329 0%, #1D3B8A 48%, #0F766E 100%)'
+                              : `linear-gradient(135deg, ${theme.brand} 0%, ${theme.brandMid} 55%, ${theme.brandEnd} 100%)`,
+                        }}
+                      >
+                        <span className="flex items-center gap-1.5">
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full ring-2 ring-white/30 ${
+                              theme.id === 'aurora-live' ? 'animate-pulse' : ''
+                            }`}
+                            style={{ backgroundColor: theme.accentDot }}
+                          />
+                          {theme.id === 'aurora-live' && (
+                            <span className="text-[9px] font-black tracking-wider uppercase text-teal-100">
+                              LIVE
+                            </span>
+                          )}
+                        </span>
+                        {isSelected && (
+                          <span className="w-5 h-5 rounded-full bg-white text-slate-900 flex items-center justify-center shadow-xs">
+                            <Check className="w-3 h-3 stroke-[3]" />
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white leading-tight truncate">
+                          {theme.name}
+                        </span>
+                        {isAdminDefault && (
+                          <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-teal-200 shrink-0">
+                            Admin
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                        {theme.tagline}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {sellerThemeOverride && (
+                <button
+                  type="button"
+                  onClick={handleResetToAdminTheme}
+                  className="w-full py-2 px-3 rounded-xl text-xs font-bold text-slate-700 dark:text-teal-200 bg-white dark:bg-[#0F1D36] hover:bg-slate-100 dark:hover:bg-[#152544] border border-slate-200 dark:border-teal-400/30 cursor-pointer transition-colors"
+                >
+                  Reset to Admin Default Theme
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
