@@ -167,6 +167,8 @@
         "active": { "type": "boolean" },
         "accessKey": { "type": "string", "minLength": 16, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "assignedUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "lastOpenedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of when the assigned Master/Client most recently opened the application." },
+        "openCount": { "type": "number", "description": "Cumulative count of app opens recorded by the assigned Master/Client." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

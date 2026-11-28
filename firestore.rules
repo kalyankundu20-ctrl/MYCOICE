@@ -253,7 +253,8 @@ service cloud.firestore {
           'agencyId', 'partyId', 'name', 'role', 'parentMasterId',
           'parentMasterUid', 'ancestorMasterIds', 'ancestorMasterUids',
           'ownerUid', 'adminUids', 'rate', 'due',
-          'joma', 'active', 'accessKey', 'assignedUid', 'createdAt', 'updatedAt'
+          'joma', 'active', 'accessKey', 'assignedUid',
+          'lastOpenedAt', 'openCount', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.agencyId) &&
         isValidId(data.partyId) &&
@@ -271,6 +272,8 @@ service cloud.firestore {
         data.active is bool &&
         isValidAccessKey(data.accessKey) &&
         isValidOptionalId(data.assignedUid) &&
+        (!('lastOpenedAt' in data) || data.lastOpenedAt is timestamp) &&
+        (!('openCount' in data) || (data.openCount is number && data.openCount >= 0 && data.openCount <= 1000000)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -818,6 +821,14 @@ service cloud.firestore {
               getAfter(/databases/$(database)/documents/agencies/$(agencyId)/members/$(request.auth.uid)).data.accessKey == existing().accessKey &&
               getAfter(/databases/$(database)/documents/agencies/$(agencyId)/members/$(request.auth.uid)).data.partyId == partyId &&
               getAfter(/databases/$(database)/documents/agencies/$(agencyId)/members/$(request.auth.uid)).data.active == true
+            ) ||
+            (
+              // Action 4: Assigned active Master/Client records server-verified app-open timestamp for Admin visibility
+              existing().active == true &&
+              existing().assignedUid == request.auth.uid &&
+              isActiveAgencyMember(agencyId) &&
+              incoming().lastOpenedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['lastOpenedAt', 'openCount', 'updatedAt'])
             )
           );
         allow delete: if isSignedIn() && isValidId(agencyId) && isValidId(partyId) && (

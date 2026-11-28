@@ -420,19 +420,21 @@ html[data-kk-theme="aurora-live"] .kk-kpi-net::after {
 }
 
 :is(html[data-kk-theme="aurora"], html[data-kk-theme="aurora-live"]) .kk-btn-add-seller {
-  background-image: linear-gradient(135deg, rgba(45, 212, 191, 0.24) 0%, rgba(99, 102, 241, 0.48) 54%, rgba(168, 85, 247, 0.38) 100%);
-  border-color: rgba(165, 180, 252, 0.50);
+  background-color: #1E2D63;
+  background-image: linear-gradient(135deg, #0F5E6E 0%, #3730A3 54%, #5B21B6 100%);
+  border-color: rgba(125, 211, 252, 0.58);
   color: #ffffff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 4px 16px -6px rgba(129, 140, 248, 0.52);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 4px 16px -6px rgba(99, 102, 241, 0.58);
 }
 
 :is(html[data-kk-theme="aurora"], html[data-kk-theme="aurora-live"]) .kk-btn-add-seller:hover {
-  background-image: linear-gradient(135deg, rgba(45, 212, 191, 0.32) 0%, rgba(99, 102, 241, 0.58) 54%, rgba(168, 85, 247, 0.48) 100%);
+  background-color: #24387A;
+  background-image: linear-gradient(135deg, #0D7487 0%, #4338CA 54%, #6D28D9 100%);
 }
 
 html[data-kk-theme="aurora-live"] .kk-btn-add-seller {
-  border-color: rgba(94, 234, 212, 0.62);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 0 18px -4px rgba(52, 245, 197, 0.48);
+  border-color: rgba(94, 234, 212, 0.65);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 0 18px -4px rgba(52, 245, 197, 0.50);
 }
 
 :is(html[data-kk-theme="aurora"], html[data-kk-theme="aurora-live"]) .kk-btn-close-day {
@@ -845,6 +847,92 @@ a[role="button"]:active {
   }
 }
 
+/* Sacred animated "জয় মা তারা" mantra flanking Net Payable Total */
+.kk-joy-ma-tara {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 4px 8px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.18) 0%, rgba(244, 63, 94, 0.16) 52%, rgba(253, 224, 71, 0.18) 100%);
+  border: 1px solid rgba(253, 224, 71, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 0 14px -3px rgba(251, 191, 36, 0.52);
+  animation: kkJoyMaTaraFloat 3.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.kk-joy-ma-tara-right {
+  animation-delay: 1.7s;
+}
+
+.kk-joy-ma-tara-text {
+  background-image: linear-gradient(
+    110deg,
+    #FEF08A 0%,
+    #FFFFFF 32%,
+    #FDBA74 52%,
+    #FFFFFF 72%,
+    #FDE047 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.65));
+  animation: kkJoyMaTaraShimmer 3.8s linear infinite;
+  white-space: nowrap;
+}
+
+.kk-joy-ma-tara-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, #FEF08A 0%, #F97316 80%);
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.9);
+  animation: kkJoyMaTaraPulse 2.2s ease-in-out infinite;
+}
+
+@keyframes kkJoyMaTaraFloat {
+  0%, 100% {
+    transform: translate3d(0, 1.5px, 0) scale(0.985);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      0 0 10px -3px rgba(251, 191, 36, 0.42);
+  }
+  50% {
+    transform: translate3d(0, -2.5px, 0) scale(1.035);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.34),
+      0 0 20px -2px rgba(253, 224, 71, 0.78);
+  }
+}
+
+@keyframes kkJoyMaTaraShimmer {
+  0% {
+    background-position: 200% 50%;
+  }
+  100% {
+    background-position: -20% 50%;
+  }
+}
+
+@keyframes kkJoyMaTaraPulse {
+  0%, 100% {
+    transform: scale(0.85);
+    opacity: 0.7;
+  }
+  50% {
+    transform: scale(1.25);
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .kk-tab-enter,
   .kk-modal-in,
@@ -855,6 +943,9 @@ a[role="button"]:active {
   .kk-kali-aura,
   .kk-kali-rays,
   .kk-kali-img,
+  .kk-joy-ma-tara,
+  .kk-joy-ma-tara-text,
+  .kk-joy-ma-tara-dot,
   html[data-kk-theme="aurora-live"] .kk-kpi-net::after {
     animation: none !important;
     transition: none !important;

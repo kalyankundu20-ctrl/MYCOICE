@@ -25,15 +25,15 @@ export const LimitPrizeView = memo(function LimitPrizeView({
     <div className="space-y-3">
       <div className="kk-surface-card rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-bold text-slate-950">Limit Prize Report</h2>
-          <p className="text-xs font-medium text-slate-600 mt-0.5">
+          <h2 className="text-sm font-bold text-slate-950 dark:text-white">Limit Prize Report</h2>
+          <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-0.5">
             Winning numbers exceeding {limitThreshold} tickets with excess Prize + VC payout.
           </p>
         </div>
 
         <div className="text-right">
-          <div className="text-xs font-bold text-slate-600">Grand Total</div>
-          <div className="text-lg font-bold font-mono-tabular text-red-700">
+          <div className="text-xs font-bold text-slate-600 dark:text-slate-300">Grand Total</div>
+          <div className="text-lg font-extrabold font-mono-tabular text-red-700 dark:text-rose-400">
             ₹{formatINR(grandTotal)}
           </div>
         </div>

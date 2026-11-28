@@ -309,7 +309,7 @@ export const SellerBillView = memo(function SellerBillView({
             initial={{ opacity: 0, y: -8 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
-            className="shrink-0 bg-emerald-50 border border-emerald-200 text-emerald-950 rounded-2xl px-3.5 py-2.5 text-xs font-bold flex items-center justify-between gap-2 shadow-xs"
+            className="shrink-0 bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-500/40 text-emerald-950 dark:text-emerald-100 rounded-2xl px-3.5 py-2.5 text-xs font-bold flex items-center justify-between gap-2 shadow-xs"
           >
             <span className="leading-snug">{waCardToast.message}</span>
             <a
@@ -359,20 +359,46 @@ export const SellerBillView = memo(function SellerBillView({
             ₹{formatINR(totals.fresh)}
           </div>
         </div>
-        <div className="col-span-2 lg:col-span-1 kk-brand-gradient kk-kpi-net text-white rounded-xl sm:rounded-2xl px-4 py-2.5 sm:px-5 sm:py-4 flex flex-col items-center justify-center text-center">
-          <div className="text-[11.5px] sm:text-[13px] leading-tight font-semibold tracking-wide text-white/85">
-            Net Payable Total
-          </div>
+        <div className="col-span-2 lg:col-span-1 kk-brand-gradient kk-kpi-net text-white rounded-xl sm:rounded-2xl px-2.5 py-2.5 sm:px-4 sm:py-3.5 flex items-center justify-between gap-1.5 sm:gap-2.5 text-center">
           <div
-            className={`mt-0.5 sm:mt-1 text-[26px] sm:text-[32px] lg:text-2xl xl:text-[28px] leading-tight font-extrabold font-mono-tabular tracking-tight ${
-              totals.total > 0
-                ? 'text-emerald-300 dark:text-[#34F5C5]'
-                : totals.total < 0
-                  ? 'text-rose-300'
-                  : 'text-white'
-            }`}
+            aria-label="জয় মা তারা"
+            className="kk-joy-ma-tara shrink-0 lg:px-1.5 lg:py-0.5"
           >
-            ₹{formatINR(totals.total)}
+            <span className="flex items-center gap-1">
+              <span className="kk-joy-ma-tara-dot" aria-hidden="true" />
+              <span className="kk-joy-ma-tara-text text-[11px] sm:text-[13px] lg:text-[10px] xl:text-[11px] font-black leading-tight tracking-wide">
+                জয় মা তারা
+              </span>
+            </span>
+          </div>
+
+          <div className="min-w-0 flex-1 flex flex-col items-center justify-center">
+            <div className="text-[11px] sm:text-[12.5px] lg:text-[11px] leading-tight font-semibold tracking-wide text-white/90 whitespace-nowrap">
+              Net Payable Total
+            </div>
+            <div
+              className={`mt-0.5 sm:mt-1 text-[23px] sm:text-[30px] lg:text-xl xl:text-[24px] leading-tight font-extrabold font-mono-tabular tracking-tight truncate max-w-full ${
+                totals.total > 0
+                  ? 'text-emerald-300 dark:text-[#34F5C5]'
+                  : totals.total < 0
+                    ? 'text-rose-300'
+                    : 'text-white'
+              }`}
+            >
+              ₹{formatINR(totals.total)}
+            </div>
+          </div>
+
+          <div
+            aria-label="জয় মা তারা"
+            className="kk-joy-ma-tara kk-joy-ma-tara-right shrink-0 lg:px-1.5 lg:py-0.5"
+          >
+            <span className="flex items-center gap-1">
+              <span className="kk-joy-ma-tara-text text-[11px] sm:text-[13px] lg:text-[10px] xl:text-[11px] font-black leading-tight tracking-wide">
+                জয় মা তারা
+              </span>
+              <span className="kk-joy-ma-tara-dot" aria-hidden="true" />
+            </span>
           </div>
         </div>
       </section>
@@ -435,8 +461,8 @@ export const SellerBillView = memo(function SellerBillView({
 
         {/* Action Buttons: Rate & Mob | Add Seller | Close Day */}
         {!hideRollover && confirmRollover ? (
-          <div className="flex items-center justify-between gap-2 bg-amber-50 border border-amber-300 rounded-xl px-3 py-1.5 w-full sm:w-auto">
-            <span className="text-[11px] font-bold text-amber-950 leading-tight">
+          <div className="flex items-center justify-between gap-2 bg-amber-50 dark:bg-amber-950/75 border border-amber-300 dark:border-amber-400/45 rounded-xl px-3 py-1.5 w-full sm:w-auto">
+            <span className="text-[11px] font-bold text-amber-950 dark:text-amber-100 leading-tight">
               Carry +Total→DUE, -Total→JOMA?
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -456,7 +482,7 @@ export const SellerBillView = memo(function SellerBillView({
                   AppSounds.tap();
                   setConfirmRollover(false);
                 }}
-                className="px-2 py-1 text-[11px] font-bold text-slate-700 bg-white border border-amber-200 hover:bg-slate-50 rounded-lg cursor-pointer"
+                className="px-2 py-1 text-[11px] font-bold text-slate-700 dark:text-slate-100 bg-white dark:bg-slate-800 border border-amber-200 dark:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg cursor-pointer"
               >
                 No
               </button>

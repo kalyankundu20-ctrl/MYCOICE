@@ -51,41 +51,41 @@ const RANK_STYLE: Record<
     label: '1st Prize',
     digitsHint: '5 Digits',
     isFiveDigit: true,
-    badge: 'bg-amber-100 text-amber-900 border-amber-300',
+    badge: 'bg-amber-100 dark:bg-amber-400/20 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-400/45',
     cardBorder: 'border-l-amber-400',
-    chipClass: 'bg-amber-50/70 border-amber-200/90 text-amber-950',
+    chipClass: 'bg-amber-50/70 dark:bg-amber-500/18 border-amber-200/90 dark:border-amber-400/40 text-amber-950 dark:text-amber-100',
   },
   '2nd': {
     label: '2nd Prize',
     digitsHint: '5 Digits',
     isFiveDigit: true,
-    badge: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+    badge: 'bg-emerald-100 dark:bg-emerald-400/20 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-400/45',
     cardBorder: 'border-l-emerald-400',
-    chipClass: 'bg-emerald-50/60 border-emerald-200/90 text-emerald-950',
+    chipClass: 'bg-emerald-50/60 dark:bg-emerald-500/18 border-emerald-200/90 dark:border-emerald-400/40 text-emerald-950 dark:text-emerald-100',
   },
   '3rd': {
     label: '3rd Prize',
     digitsHint: 'Last 4 Digits',
     isFiveDigit: false,
-    badge: 'bg-sky-100 text-sky-900 border-sky-300',
+    badge: 'bg-sky-100 dark:bg-sky-400/20 text-sky-900 dark:text-sky-200 border-sky-300 dark:border-sky-400/45',
     cardBorder: 'border-l-sky-400',
-    chipClass: 'bg-sky-50/60 border-sky-200/90 text-sky-950',
+    chipClass: 'bg-sky-50/60 dark:bg-sky-500/18 border-sky-200/90 dark:border-sky-400/40 text-sky-950 dark:text-sky-100',
   },
   '4th': {
     label: '4th Prize',
     digitsHint: 'Last 4 Digits',
     isFiveDigit: false,
-    badge: 'bg-indigo-100 text-indigo-900 border-indigo-300',
+    badge: 'bg-indigo-100 dark:bg-indigo-400/20 text-indigo-900 dark:text-indigo-200 border-indigo-300 dark:border-indigo-400/45',
     cardBorder: 'border-l-indigo-400',
-    chipClass: 'bg-indigo-50/60 border-indigo-200/90 text-indigo-950',
+    chipClass: 'bg-indigo-50/60 dark:bg-indigo-500/18 border-indigo-200/90 dark:border-indigo-400/40 text-indigo-950 dark:text-indigo-100',
   },
   '5th': {
     label: '5th Prize',
     digitsHint: 'Last 4 Digits',
     isFiveDigit: false,
-    badge: 'bg-slate-100 text-slate-800 border-slate-300',
+    badge: 'bg-slate-100 dark:bg-slate-700/80 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-500/70',
     cardBorder: 'border-l-slate-400',
-    chipClass: 'bg-slate-50 border-slate-200/90 text-slate-900',
+    chipClass: 'bg-slate-50 dark:bg-slate-800/90 border-slate-200/90 dark:border-slate-600/80 text-slate-900 dark:text-slate-100',
   },
 };
 
@@ -239,8 +239,8 @@ function SessionResultCard({
       </div>
 
       {/* Action Strip (Rank Cards + 1-Tap Paste Result) */}
-      <div className="px-3 py-2 bg-slate-50/90 border-b border-slate-200/80 flex items-center justify-between gap-2">
-        <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--kk-brand)]">
+      <div className="px-3 py-2 bg-slate-50/90 dark:bg-[#0D1A32]/90 border-b border-slate-200/80 dark:border-slate-700/60 flex items-center justify-between gap-2">
+        <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--kk-brand)] dark:text-teal-200">
           <Layers className="w-3.5 h-3.5 shrink-0" />
           <span>Rank Cards</span>
         </div>
@@ -252,7 +252,7 @@ function SessionResultCard({
             className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-xl border transition-colors cursor-pointer whitespace-nowrap ${
               justPasted
                 ? 'bg-emerald-600 text-white border-emerald-600'
-                : 'bg-white hover:bg-[var(--kk-tint)] text-[var(--kk-brand)] border-slate-200 hover:border-[var(--kk-tint-border)] shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+                : 'bg-white dark:bg-teal-500/18 hover:bg-[var(--kk-tint)] dark:hover:bg-teal-500/28 text-[var(--kk-brand)] dark:text-teal-200 border-slate-200 dark:border-teal-400/45 hover:border-[var(--kk-tint-border)] shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
             }`}
           >
             {justPasted ? (
@@ -277,13 +277,13 @@ function SessionResultCard({
                   setConfirmClearSession(true);
                 }}
                 title={`Clear ${sessionId} numbers`}
-                className="p-1.5 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition-colors cursor-pointer"
+                className="p-1.5 text-slate-500 dark:text-slate-300 hover:text-rose-700 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/20 rounded-xl transition-colors cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             ) : (
-              <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-xl px-2 py-1">
-                <span className="text-[10px] font-bold text-rose-900">Delete?</span>
+              <div className="inline-flex items-center gap-1 bg-rose-50 dark:bg-rose-950/80 border border-rose-200 dark:border-rose-500/45 rounded-xl px-2 py-1">
+                <span className="text-[10px] font-bold text-rose-900 dark:text-rose-200">Delete?</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -301,7 +301,7 @@ function SessionResultCard({
                     AppSounds.tap();
                     setConfirmClearSession(false);
                   }}
-                  className="px-1.5 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-white rounded-md cursor-pointer"
+                  className="px-1.5 py-0.5 text-[10px] font-bold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 rounded-md cursor-pointer"
                 >
                   No
                 </button>
@@ -311,11 +311,11 @@ function SessionResultCard({
       </div>
 
       {/* Main Content Area: Structured 1st – 5th Rank Cards */}
-      <div className="p-3 space-y-2.5 flex-1 bg-slate-50/40">
+      <div className="p-3 space-y-2.5 flex-1 bg-slate-50/40 dark:bg-[#081020]/70">
         {showManualPasteBox && (
-          <div className="bg-white border border-[var(--kk-tint-border)] rounded-xl p-2.5 space-y-2 shadow-xs">
+          <div className="bg-white dark:bg-[#0D1A32] border border-[var(--kk-tint-border)] dark:border-teal-400/40 rounded-xl p-2.5 space-y-2 shadow-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-slate-700">
+              <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
                 Paste {sessionId} result here (Long-press → Paste)
               </span>
               <button
@@ -326,7 +326,7 @@ function SessionResultCard({
                   setManualPasteText('');
                 }}
                 aria-label="Close paste box"
-                className="p-1 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer"
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-md cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -346,7 +346,7 @@ function SessionResultCard({
               }}
               placeholder="Paste official draw result text..."
               rows={4}
-              className="w-full p-2.5 text-sm sm:text-xs font-semibold font-mono-tabular text-slate-950 placeholder:text-slate-400 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--kk-brand)]/35 focus:border-[var(--kk-brand)] resize-none"
+              className="w-full p-2.5 text-sm sm:text-xs font-semibold font-mono-tabular text-slate-950 dark:text-white placeholder:text-slate-400 bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-700 rounded-lg focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-[var(--kk-brand)]/35 dark:focus:border-teal-400 resize-none"
             />
             <div className="flex justify-end">
               <button
@@ -375,7 +375,7 @@ function SessionResultCard({
             return (
               <div
                 key={rank}
-                className="bg-white border border-slate-200/90 rounded-xl p-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+                className="bg-white dark:bg-[#0D1A32]/92 border border-slate-200/90 dark:border-slate-700/65 rounded-xl p-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
               >
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <div className="flex items-center gap-2">
@@ -384,11 +384,11 @@ function SessionResultCard({
                     >
                       {style.label}
                     </span>
-                    <span className="text-[10px] font-semibold text-slate-400">
+                    <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-300">
                       {style.digitsHint}
                     </span>
                   </div>
-                  <span className="text-[11px] font-bold font-mono-tabular text-slate-500">
+                  <span className="text-[11px] font-bold font-mono-tabular text-slate-500 dark:text-slate-300">
                     {nums.length > 0 ? `${nums.length} nos` : '—'}
                   </span>
                 </div>
@@ -406,7 +406,7 @@ function SessionResultCard({
                           type="button"
                           onClick={() => handleRemoveNumberAt(rank, idx)}
                           aria-label={`Remove ${num} from ${rank}`}
-                          className="p-0.5 rounded hover:bg-black/10 text-slate-500 hover:text-rose-700 transition-colors cursor-pointer"
+                          className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/15 text-slate-500 dark:text-slate-300 hover:text-rose-700 dark:hover:text-rose-300 transition-colors cursor-pointer"
                         >
                           <X className="w-2.5 h-2.5" />
                         </button>
@@ -442,7 +442,7 @@ function SessionResultCard({
                         ? `+ Add 5-digit ${rank} no.`
                         : `+ Add/paste 4-digit ${rank} nos.`
                     }
-                    className="flex-1 min-w-0 px-2.5 py-1 text-base sm:text-xs font-semibold font-mono-tabular text-slate-900 placeholder:font-sans placeholder:font-medium placeholder:text-slate-400 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-1 focus:ring-[var(--kk-brand)]"
+                    className="flex-1 min-w-0 px-2.5 py-1 text-base sm:text-xs font-semibold font-mono-tabular text-slate-900 dark:text-white placeholder:font-sans placeholder:font-medium placeholder:text-slate-400 bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-700 rounded-lg focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-1 focus:ring-[var(--kk-brand)] dark:focus:border-teal-400"
                   />
                   <button
                     type="submit"
@@ -459,7 +459,7 @@ function SessionResultCard({
         </div>
 
       {/* Clean Rank Breakdown Footer */}
-      <div className="px-3.5 py-2.5 bg-white border-t border-slate-200/80 text-[11px] font-semibold text-slate-600 flex flex-wrap items-center justify-between gap-2">
+      <div className="px-3.5 py-2.5 bg-white dark:bg-[#0D1A32]/95 border-t border-slate-200/80 dark:border-slate-700/60 text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
         {parsedList.length === 0 ? (
           <span className="text-slate-400">No winning numbers entered for {sessionId}</span>
         ) : (
@@ -467,7 +467,7 @@ function SessionResultCard({
             {RANK_ORDER.map((r) =>
               buckets[r].length > 0 ? (
                 <span key={r} className="inline-flex items-center gap-1">
-                  <strong className="text-slate-900 font-sans">{r}:</strong>
+                  <strong className="text-slate-900 dark:text-white font-sans">{r}:</strong>
                   <span>{buckets[r].length}</span>
                 </span>
               ) : null
@@ -475,7 +475,7 @@ function SessionResultCard({
           </div>
         )}
         {parsedList.length > 0 && (
-          <span className="inline-flex items-center gap-1 text-emerald-700 font-bold text-[10px]">
+          <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-bold text-[10px]">
             <CheckCircle2 className="w-3 h-3" />
             <span>Auto-Matched</span>
           </span>

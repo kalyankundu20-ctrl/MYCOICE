@@ -1,8 +1,10 @@
 import {
+  Activity,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   Cloud,
   Copy,
   ExternalLink,
@@ -23,7 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   FIREBASE_AUTHORIZED_DOMAINS_URL,
   FIREBASE_FIRESTORE_UPGRADE_URL,
@@ -37,9 +39,80 @@ import {
   buildSellerPortalUrl,
   CloudPartyDoc,
   CloudPartyPrivateDoc,
+  getFirestoreTimestampMs,
 } from '../services/cloudSync';
 import { Seller } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
+
+export interface MasterOpenLogEntry {
+  id: string;
+  partyId: string;
+  name: string;
+  role: 'master' | 'client';
+  openedAtMs: number;
+  openCount?: number;
+}
+
+function formatMasterLastOpened(
+  ms: number,
+  nowMs: number
+): { label: string; shortLabel: string; isActiveNow: boolean; exactTime: string } {
+  if (!ms || ms <= 0) {
+    return { label: 'Not opened yet', shortLabel: 'No open yet', isActiveNow: false, exactTime: '' };
+  }
+  const d = new Date(ms);
+  const now = new Date(nowMs);
+  const exactTime = d.toLocaleTimeString('en-IN', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+  const diffMs = Math.max(0, nowMs - ms);
+  const isActiveNow = diffMs < 5 * 60 * 1000;
+  if (isActiveNow) {
+    const mins = Math.floor(diffMs / 60_000);
+    return {
+      label: mins <= 0 ? `Active Now · ${exactTime}` : `Active ${mins}m ago · ${exactTime}`,
+      shortLabel: mins <= 0 ? `Active Now · ${exactTime}` : `${mins}m ago · ${exactTime}`,
+      isActiveNow: true,
+      exactTime,
+    };
+  }
+  const isSameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (isSameDay) {
+    return {
+      label: `Today ${exactTime}`,
+      shortLabel: `Today ${exactTime}`,
+      isActiveNow: false,
+      exactTime,
+    };
+  }
+  const yest = new Date(nowMs);
+  yest.setDate(yest.getDate() - 1);
+  const isYesterday =
+    d.getFullYear() === yest.getFullYear() &&
+    d.getMonth() === yest.getMonth() &&
+    d.getDate() === yest.getDate();
+  if (isYesterday) {
+    return {
+      label: `Yesterday ${exactTime}`,
+      shortLabel: `Yest ${exactTime}`,
+      isActiveNow: false,
+      exactTime,
+    };
+  }
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  return {
+    label: `${dd}/${mm} ${exactTime}`,
+    shortLabel: `${dd}/${mm} ${exactTime}`,
+    isActiveNow: false,
+    exactTime,
+  };
+}
 
 interface SellerIdManagerModalProps {
   isOpen: boolean;
@@ -72,6 +145,7 @@ interface SellerIdManagerModalProps {
   onAddSeller: (seller: Omit<Seller, 'id'>) => void;
   onPreviewSeller: (party: CloudPartyDoc) => void;
   onOpenSellerLoginMode: () => void;
+  masterOpenLogs?: MasterOpenLogEntry[];
 }
 
 export function SellerIdManagerModal({
@@ -98,6 +172,7 @@ export function SellerIdManagerModal({
   onAddSeller,
   onPreviewSeller,
   onOpenSellerLoginMode,
+  masterOpenLogs = [],
 }: SellerIdManagerModalProps) {
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [busyPartyId, setBusyPartyId] = useState<string>('');
@@ -119,6 +194,15 @@ export function SellerIdManagerModal({
   const [copiedDomain, setCopiedDomain] = useState(false);
   const [syncingNow, setSyncingNow] = useState(false);
   const [justSynced, setJustSynced] = useState(false);
+  const [showOpenHistory, setShowOpenHistory] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [isOpen]);
 
   const handleInstantSyncAll = async () => {
     if (syncingNow || cloudBusy) return;
@@ -267,6 +351,13 @@ export function SellerIdManagerModal({
 
   const partyList = Object.values(partiesBySellerId);
   const connectedCount = partyList.filter((p) => Boolean(p.assignedUid) && p.active).length;
+  const recentlyOpenedParties = allCloudParties
+    .filter((p) => p.active && getFirestoreTimestampMs(p.lastOpenedAt) > 0)
+    .sort((a, b) => getFirestoreTimestampMs(b.lastOpenedAt) - getFirestoreTimestampMs(a.lastOpenedAt));
+  const activeNowCount = recentlyOpenedParties.filter((p) => {
+    const ms = getFirestoreTimestampMs(p.lastOpenedAt);
+    return ms > 0 && nowMs - ms < 5 * 60 * 1000;
+  }).length;
 
   return (
     <AnimatePresence>
@@ -290,7 +381,7 @@ export function SellerIdManagerModal({
             exit={{ opacity: 0, y: 18, scale: 0.97 }}
             transition={{ type: 'spring', stiffness: 460, damping: 34 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[92%]"
+            className="w-full max-w-2xl bg-white dark:bg-[#0B1528] rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-teal-400/25 shadow-2xl overflow-hidden flex flex-col max-h-[92%]"
           >
             {/* Header */}
             <div className="kk-brand-gradient text-white px-5 py-4 flex items-center justify-between gap-3 shrink-0">
@@ -321,13 +412,13 @@ export function SellerIdManagerModal({
             </div>
 
             {/* Body */}
-            <div className="p-4 sm:p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-y-auto space-y-4 flex-1 bg-slate-50/70">
+            <div className="p-4 sm:p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-y-auto space-y-4 flex-1 bg-slate-50/70 dark:bg-[#070E1E]">
               {cloudError && (
-                <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-900 space-y-2.5">
+                <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/65 border border-rose-200 dark:border-rose-500/40 text-xs font-bold text-rose-900 dark:text-rose-100 space-y-2.5">
                   <div>{cloudError}</div>
                   {isQuotaErr && (
-                    <div className="pt-2.5 border-t border-rose-200/90 space-y-2">
-                      <div className="text-[11px] font-semibold text-rose-950 leading-relaxed">
+                    <div className="pt-2.5 border-t border-rose-200/90 dark:border-rose-500/30 space-y-2">
+                      <div className="text-[11px] font-semibold text-rose-950 dark:text-rose-100 leading-relaxed">
                         Firebase Free Daily Read/Write limit aaj ke liye full ho gaya hai. Kal apne aap reset hoga, ya abhi chalu karne ke liye database upgrade karein:
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -346,7 +437,7 @@ export function SellerIdManagerModal({
                           target="_blank"
                           rel="noopener noreferrer"
                           onClick={() => AppSounds.tap()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-950 text-xs font-extrabold hover:bg-rose-100 transition-colors"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-500/40 text-rose-950 dark:text-rose-100 text-xs font-extrabold hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
                           <span>Quota Details</span>
@@ -355,14 +446,14 @@ export function SellerIdManagerModal({
                     </div>
                   )}
                   {isDomainErr && authEnv.hostname && (
-                    <div className="pt-2.5 border-t border-rose-200/90 space-y-2">
-                      <div className="text-[11px] font-semibold text-rose-950 leading-relaxed">
+                    <div className="pt-2.5 border-t border-rose-200/90 dark:border-rose-500/30 space-y-2">
+                      <div className="text-[11px] font-semibold text-rose-950 dark:text-rose-100 leading-relaxed">
                         <strong>10-Second Permanent Fix:</strong> Neeche <strong>Copy Domain</strong>{' '}
                         dabayein → <strong>Open Firebase Settings</strong> kholein →{' '}
                         <strong>Authorized domains</strong> → <strong>Add domain</strong> me paste
                         karke save kar dein.
                       </div>
-                      <div className="px-2.5 py-1.5 rounded-lg bg-white border border-rose-200 font-mono-tabular text-[11px] text-slate-950 break-all">
+                      <div className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-500/40 font-mono-tabular text-[11px] text-slate-950 dark:text-white break-all">
                         {authEnv.hostname}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -375,10 +466,10 @@ export function SellerIdManagerModal({
                               window.setTimeout(() => setCopiedDomain(false), 2000);
                             });
                           }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-950 text-xs font-extrabold hover:bg-rose-100 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-500/40 text-rose-950 dark:text-rose-100 text-xs font-extrabold hover:bg-rose-100 dark:hover:bg-rose-900/50 cursor-pointer"
                         >
                           {copiedDomain ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                           ) : (
                             <Copy className="w-3.5 h-3.5" />
                           )}
@@ -402,19 +493,19 @@ export function SellerIdManagerModal({
 
               {!isAdminSignedIn ? (
                 <div className="space-y-4">
-                  <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-xs space-y-4">
+                  <div className="bg-white dark:bg-[#0F1D36] border border-slate-200/90 dark:border-slate-700/75 rounded-2xl p-5 shadow-xs space-y-4">
                     <div className="flex items-start gap-3">
-                      <span className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 text-[var(--kk-brand)] flex items-center justify-center shrink-0">
+                      <span className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-teal-500/15 border border-indigo-200 dark:border-teal-400/30 text-[var(--kk-brand)] dark:text-teal-300 flex items-center justify-center shrink-0">
                         <Cloud className="w-5 h-5" />
                       </span>
                       <div className="space-y-1">
-                        <h3 className="text-sm font-extrabold text-slate-950">
+                        <h3 className="text-sm font-extrabold text-slate-950 dark:text-white">
                           Step 1: Admin Cloud Sync On Karein
                         </h3>
-                        <p className="text-xs text-slate-600 leading-relaxed">
+                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                           Apne Admin Google account se sign in karne ke baad har seller ka unique{' '}
-                          <strong className="text-slate-900">Seller ID</strong> aur{' '}
-                          <strong className="text-slate-900">WhatsApp Login Link</strong> generate ho jayega.
+                          <strong className="text-slate-900 dark:text-white">Seller ID</strong> aur{' '}
+                          <strong className="text-slate-900 dark:text-white">WhatsApp Login Link</strong> generate ho jayega.
                           Sellers apne phone par 1PM / 6PM / 8PM ticket entry karenge aur aapke Winning Number daalte hi unki Prize List live khul jayegi.
                         </p>
                       </div>
@@ -442,8 +533,8 @@ export function SellerIdManagerModal({
                     </button>
 
                     {showDirectBrowserGuide && authEnv.directUrl && (
-                      <div className="rounded-xl border border-amber-200 bg-amber-50/85 p-3 space-y-2.5">
-                        <div className="text-[11px] font-bold text-amber-950 leading-relaxed">
+                      <div className="rounded-xl border border-amber-200 dark:border-amber-500/35 bg-amber-50/85 dark:bg-amber-950/45 p-3 space-y-2.5">
+                        <div className="text-[11px] font-bold text-amber-950 dark:text-amber-100 leading-relaxed">
                           iPhone / In-App Preview me agar{' '}
                           <span className="font-mono-tabular">&quot;The requested action is invalid&quot;</span>{' '}
                           aaye ya login bar-bar logout ho, to app ko direct{' '}
@@ -470,10 +561,10 @@ export function SellerIdManagerModal({
                                 window.setTimeout(() => setCopiedAppUrl(false), 2000);
                               });
                             }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-950 text-xs font-bold hover:bg-amber-100 cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-500/40 text-amber-950 dark:text-amber-100 text-xs font-bold hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer"
                           >
                             {copiedAppUrl ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                             ) : (
                               <Copy className="w-3.5 h-3.5" />
                             )}
@@ -484,12 +575,12 @@ export function SellerIdManagerModal({
                     )}
                   </div>
 
-                  <div className="bg-emerald-50/80 border-2 border-emerald-300 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="bg-emerald-50/80 dark:bg-emerald-950/45 border-2 border-emerald-300 dark:border-emerald-500/40 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-sm font-black text-emerald-950">
+                      <div className="text-sm font-black text-emerald-950 dark:text-emerald-100">
                         Master / Client Login (Direct ID &amp; Password)
                       </div>
-                      <div className="text-[11px] font-semibold text-emerald-900">
+                      <div className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-300">
                         Koi Email ya Google nahi — seedha Login ID aur Password daal kar kholein
                       </div>
                     </div>
@@ -510,22 +601,22 @@ export function SellerIdManagerModal({
               ) : (
                 <>
                   {/* Connected Status Bar */}
-                  <div className="bg-white border border-emerald-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+                  <div className="bg-white dark:bg-[#0F1D36] border border-emerald-200 dark:border-emerald-500/35 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                      <span className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-200 dark:border-emerald-400/35 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
                         <CheckCircle2 className="w-5 h-5" />
                       </span>
                       <div className="min-w-0">
-                        <div className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5 flex-wrap">
+                        <div className="text-xs font-extrabold text-emerald-950 dark:text-emerald-100 flex items-center gap-1.5 flex-wrap">
                           <span>Live Cloud Sync Active</span>
-                          <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-mono-tabular text-[10px]">
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 font-mono-tabular text-[10px]">
                             {connectedCount}/{sellers.length} Phones Active
                           </span>
-                          <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-bold">
+                          <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-teal-500/20 border border-indigo-200 dark:border-teal-400/35 text-indigo-800 dark:text-teal-200 text-[10px] font-bold">
                             Auto-Login Saved
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-600 truncate">
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
                           Admin: {adminEmail || 'Connected'}
                         </div>
                       </div>
@@ -552,12 +643,12 @@ export function SellerIdManagerModal({
                         onClick={() => void handleInstantSyncAll()}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl cursor-pointer disabled:opacity-50 transition-colors ${
                           justSynced
-                            ? 'text-emerald-800 bg-emerald-50 border border-emerald-200'
-                            : 'text-[var(--kk-brand)] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200'
+                            ? 'text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-200 dark:border-emerald-400/35'
+                            : 'text-[var(--kk-brand)] dark:text-teal-200 bg-indigo-50 dark:bg-teal-500/15 hover:bg-indigo-100 dark:hover:bg-teal-500/25 border border-indigo-200 dark:border-teal-400/35'
                         }`}
                       >
                         {justSynced ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-300" />
                         ) : (
                           <RefreshCw className={`w-3.5 h-3.5 ${cloudBusy || syncingNow ? 'animate-spin' : ''}`} />
                         )}
@@ -570,13 +661,13 @@ export function SellerIdManagerModal({
                             AppSounds.tap();
                             setConfirmSignOut(true);
                           }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 border border-transparent dark:border-slate-700 rounded-xl cursor-pointer"
                         >
                           <LogOut className="w-3.5 h-3.5" />
                           <span>Sign Out</span>
                         </button>
                       ) : (
-                        <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-xl p-1">
+                        <div className="inline-flex items-center gap-1 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 rounded-xl p-1">
                           <button
                             type="button"
                             onClick={() => {
@@ -594,7 +685,7 @@ export function SellerIdManagerModal({
                               AppSounds.tap();
                               setConfirmSignOut(false);
                             }}
-                            className="px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-white rounded-lg cursor-pointer"
+                            className="px-2 py-1 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 rounded-lg cursor-pointer"
                           >
                             Cancel
                           </button>
@@ -603,14 +694,124 @@ export function SellerIdManagerModal({
                     </div>
                   </div>
 
+                  {/* Master App Open Activity (Live) */}
+                  <div className="bg-white dark:bg-[#0F1D36] border border-slate-200/90 dark:border-teal-400/25 rounded-2xl p-3.5 shadow-xs space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/35 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                          <Activity className="w-4 h-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-slate-950 dark:text-white flex items-center gap-1.5 flex-wrap">
+                            <span>Master App Activity (Live)</span>
+                            {activeNowCount > 0 && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 text-[10px] font-extrabold">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-300 animate-pulse" />
+                                {activeNowCount} Active Now
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10.5px] text-slate-500 dark:text-slate-300">
+                            Master / Client jab bhi app kholenge, live time yahan aur upar alert me dikhega
+                          </div>
+                        </div>
+                      </div>
+                      {masterOpenLogs.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            AppSounds.tap();
+                            setShowOpenHistory((v) => !v);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-teal-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer shrink-0"
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>{showOpenHistory ? 'Hide Log' : `Open Log (${masterOpenLogs.length})`}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {recentlyOpenedParties.length === 0 ? (
+                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#091326] border border-slate-200/80 dark:border-slate-700/70 rounded-xl px-3 py-2">
+                        Abhi kisi Master ne naya app-open record nahi bheja hai. Jaise hi koi Master phone par app open karega, exact time yahan live aa jayega.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {recentlyOpenedParties.slice(0, 8).map((p) => {
+                          const openedMs = getFirestoreTimestampMs(p.lastOpenedAt);
+                          const info = formatMasterLastOpened(openedMs, nowMs);
+                          return (
+                            <div
+                              key={`activity-${p.partyId}`}
+                              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] ${
+                                info.isActiveNow
+                                  ? 'bg-emerald-50/90 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/40'
+                                  : 'bg-slate-50 dark:bg-[#091326] border-slate-200/80 dark:border-slate-700/70'
+                              }`}
+                            >
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    info.isActiveNow
+                                      ? 'bg-emerald-500 dark:bg-emerald-300 animate-pulse'
+                                      : 'bg-slate-400 dark:bg-slate-500'
+                                  }`}
+                                />
+                                <span className="font-black text-slate-900 dark:text-white truncate">
+                                  {p.name}
+                                </span>
+                                {p.openCount && p.openCount > 0 ? (
+                                  <span className="text-[9.5px] font-mono-tabular font-bold text-slate-500 dark:text-slate-400 shrink-0">
+                                    ({p.openCount}x)
+                                  </span>
+                                ) : null}
+                              </div>
+                              <span
+                                className={`font-mono-tabular font-bold text-[10.5px] whitespace-nowrap shrink-0 ${
+                                  info.isActiveNow
+                                    ? 'text-emerald-800 dark:text-emerald-200'
+                                    : 'text-slate-600 dark:text-teal-200'
+                                }`}
+                              >
+                                {info.shortLabel}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {showOpenHistory && masterOpenLogs.length > 0 && (
+                      <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/70 space-y-1 max-h-36 overflow-y-auto">
+                        {masterOpenLogs.slice(0, 15).map((log) => {
+                          const info = formatMasterLastOpened(log.openedAtMs, nowMs);
+                          return (
+                            <div
+                              key={log.id}
+                              className="flex items-center justify-between gap-2 text-[10.5px] px-2 py-1 rounded-lg bg-slate-50/90 dark:bg-[#091326] text-slate-700 dark:text-slate-200"
+                            >
+                              <span className="font-bold truncate">
+                                <span className="text-emerald-600 dark:text-emerald-300 mr-1">●</span>
+                                {log.name} opened app
+                              </span>
+                              <span className="font-mono-tabular text-slate-500 dark:text-slate-400 shrink-0">
+                                {info.label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
                   {/* Quick Add New Seller Bar */}
-                  <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 shadow-xs space-y-3">
+                  <div className="bg-white dark:bg-[#0F1D36] border border-slate-200/90 dark:border-slate-700/75 rounded-2xl p-3.5 shadow-xs space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="text-xs font-extrabold text-slate-950">
+                        <div className="text-xs font-extrabold text-slate-950 dark:text-white">
                           Naya Seller Add Karein ({sellers.length} Saved)
                         </div>
-                        <div className="text-[11px] text-slate-500">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-300">
                           Naam aur Rate daalte hi uska naya Seller ID &amp; WhatsApp Link ban jayega
                         </div>
                       </div>
@@ -630,7 +831,7 @@ export function SellerIdManagerModal({
                     {showAddForm && (
                       <form
                         onSubmit={handleQuickAddSeller}
-                        className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-12 gap-2"
+                        className="pt-2 border-t border-slate-100 dark:border-slate-700/70 grid grid-cols-1 sm:grid-cols-12 gap-2"
                       >
                         <input
                           type="text"
@@ -638,7 +839,7 @@ export function SellerIdManagerModal({
                           onChange={(e) => setNewName(e.target.value)}
                           placeholder="Seller Name (e.g. RAHUL)"
                           required
-                          className="sm:col-span-5 px-3 py-2 text-xs font-bold uppercase text-slate-950 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[var(--kk-brand)] focus:bg-white"
+                          className="sm:col-span-5 px-3 py-2 text-xs font-bold uppercase text-slate-950 dark:text-white placeholder:text-slate-400 bg-slate-50 dark:bg-[#091326] border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400 focus:bg-white dark:focus:bg-[#0B1730]"
                         />
                         <input
                           type="number"
@@ -648,14 +849,14 @@ export function SellerIdManagerModal({
                           onChange={(e) => setNewRate(e.target.value)}
                           placeholder="Rate ₹"
                           required
-                          className="sm:col-span-2 px-3 py-2 text-xs font-bold font-mono-tabular text-slate-950 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[var(--kk-brand)] focus:bg-white"
+                          className="sm:col-span-2 px-3 py-2 text-xs font-bold font-mono-tabular text-slate-950 dark:text-white placeholder:text-slate-400 bg-slate-50 dark:bg-[#091326] border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400 focus:bg-white dark:focus:bg-[#0B1730]"
                         />
                         <input
                           type="tel"
                           value={newMobile}
                           onChange={(e) => setNewMobile(e.target.value)}
                           placeholder="Mobile (Optional)"
-                          className="sm:col-span-3 px-3 py-2 text-xs font-bold font-mono-tabular text-slate-950 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[var(--kk-brand)] focus:bg-white"
+                          className="sm:col-span-3 px-3 py-2 text-xs font-bold font-mono-tabular text-slate-950 dark:text-white placeholder:text-slate-400 bg-slate-50 dark:bg-[#091326] border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400 focus:bg-white dark:focus:bg-[#0B1730]"
                         />
                         <button
                           type="submit"
@@ -670,12 +871,12 @@ export function SellerIdManagerModal({
                   {/* Seller IDs List */}
                   <div className="space-y-2.5">
                     {sellers.length === 0 ? (
-                      <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-1.5">
-                        <UserPlus className="w-6 h-6 text-slate-400 mx-auto" />
-                        <div className="text-xs font-bold text-slate-800">
+                      <div className="bg-white dark:bg-[#0F1D36] border border-slate-200 dark:border-slate-700/75 rounded-2xl p-6 text-center space-y-1.5">
+                        <UserPlus className="w-6 h-6 text-slate-400 dark:text-slate-500 mx-auto" />
+                        <div className="text-xs font-bold text-slate-800 dark:text-white">
                           Abhi koi seller add nahi hai
                         </div>
-                        <div className="text-[11px] text-slate-500">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-300">
                           Upar "+ Add Seller" dabakar naya seller add karein — ID apne aap ban jayega.
                         </div>
                       </div>
@@ -690,13 +891,13 @@ export function SellerIdManagerModal({
                           return (
                             <div
                               key={seller.id}
-                              className="bg-white border border-slate-200 rounded-2xl p-3.5 flex items-center justify-between gap-3"
+                              className="bg-white dark:bg-[#0F1D36] border border-slate-200 dark:border-slate-700/75 rounded-2xl p-3.5 flex items-center justify-between gap-3"
                             >
                               <div>
-                                <div className="text-sm font-extrabold text-slate-950">
+                                <div className="text-sm font-extrabold text-slate-950 dark:text-white">
                                   {seller.name || 'Unnamed Seller'}
                                 </div>
-                                <div className="text-[11px] text-slate-500">
+                                <div className="text-[11px] text-slate-500 dark:text-slate-300">
                                   Rate ₹{seller.rate} · ID sync pending...
                                 </div>
                               </div>
@@ -729,41 +930,66 @@ export function SellerIdManagerModal({
                           ? `Login ID: ${loginId}\nPassword: ${loginPass}\nLink: ${inviteLink}`
                           : party.accessKey;
                         const isClaimed = Boolean(party.assignedUid);
+                        const lastOpenMs = getFirestoreTimestampMs(party.lastOpenedAt);
+                        const lastOpenInfo = formatMasterLastOpened(lastOpenMs, nowMs);
 
                         return (
                           <div
                             key={seller.id}
-                            className="bg-white border border-slate-200/90 rounded-2xl p-3.5 space-y-3 shadow-xs transition-colors"
+                            className="bg-white dark:bg-[#0F1D36] border border-slate-200/90 dark:border-slate-700/75 rounded-2xl p-3.5 space-y-3 shadow-xs transition-colors"
                           >
                             <div className="flex flex-wrap items-start justify-between gap-2">
                               <div className="min-w-0">
                                 <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="text-sm font-black text-slate-950">
+                                  <span className="text-sm font-black text-slate-950 dark:text-white">
                                     {party.name}
                                   </span>
-                                  <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-bold font-mono-tabular text-slate-800">
+                                  <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 text-[11px] font-bold font-mono-tabular text-slate-800 dark:text-slate-200">
                                     Rate ₹{party.rate}
                                   </span>
                                   {isClaimed ? (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10.5px] font-extrabold">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-[10.5px] font-extrabold">
                                       <Smartphone className="w-3 h-3" />
                                       Phone Connected
                                     </span>
                                   ) : (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10.5px] font-extrabold">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 text-[10.5px] font-extrabold">
                                       <KeyRound className="w-3 h-3" />
                                       Ready to Login
                                     </span>
                                   )}
+                                  {lastOpenMs > 0 && (
+                                    <span
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-extrabold font-mono-tabular ${
+                                        lastOpenInfo.isActiveNow
+                                          ? 'bg-emerald-100 dark:bg-emerald-500/25 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-400/45'
+                                          : 'bg-sky-50 dark:bg-sky-500/15 text-sky-900 dark:text-sky-200 border border-sky-200 dark:border-sky-400/35'
+                                      }`}
+                                    >
+                                      {lastOpenInfo.isActiveNow ? (
+                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 dark:bg-emerald-300 animate-pulse" />
+                                      ) : (
+                                        <Clock className="w-3 h-3" />
+                                      )}
+                                      <span>
+                                        {lastOpenInfo.isActiveNow
+                                          ? lastOpenInfo.label
+                                          : `Open: ${lastOpenInfo.label}`}
+                                      </span>
+                                      {party.openCount && party.openCount > 0 ? (
+                                        <span className="opacity-75">· {party.openCount}x</span>
+                                      ) : null}
+                                    </span>
+                                  )}
                                   {party.role === 'master' && (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-100 text-[var(--kk-brand)] text-[10.5px] font-extrabold">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-teal-500/20 text-[var(--kk-brand)] dark:text-teal-200 text-[10.5px] font-extrabold">
                                       <Users className="w-3 h-3" />
                                       Chain ({subSellersCountByMasterId[party.partyId] || 0} Sub)
                                     </span>
                                   )}
                                 </div>
                                 {mobile && (
-                                  <div className="text-[11px] font-mono-tabular text-slate-500 mt-0.5">
+                                  <div className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-300 mt-0.5">
                                     Mob: {mobile}
                                   </div>
                                 )}
@@ -792,8 +1018,8 @@ export function SellerIdManagerModal({
                                   }
                                   className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-xl border cursor-pointer transition-colors disabled:opacity-50 ${
                                     party.role === 'master'
-                                      ? 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border-indigo-200'
-                                      : 'text-slate-700 bg-slate-100 hover:bg-slate-200 border-slate-200'
+                                      ? 'text-indigo-800 dark:text-teal-200 bg-indigo-50 dark:bg-teal-500/20 hover:bg-indigo-100 dark:hover:bg-teal-500/30 border-indigo-200 dark:border-teal-400/35'
+                                      : 'text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-700'
                                   }`}
                                 >
                                   <Users className="w-3.5 h-3.5" />
@@ -813,7 +1039,7 @@ export function SellerIdManagerModal({
                                     }
                                   }}
                                   title="Purane phone ko logout karein aur naya Password banayein"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl cursor-pointer transition-colors disabled:opacity-50"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer transition-colors disabled:opacity-50"
                                 >
                                   <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? 'animate-spin' : ''}`} />
                                   <span>New Pass</span>
@@ -822,30 +1048,30 @@ export function SellerIdManagerModal({
                             </div>
 
                             {/* Easy Login ID & Password Display + Share Actions */}
-                            <div className="bg-slate-50 border border-slate-200/90 rounded-xl px-3 py-2.5 space-y-2.5">
+                            <div className="bg-slate-50 dark:bg-[#091326] border border-slate-200/90 dark:border-slate-700/75 rounded-xl px-3 py-2.5 space-y-2.5">
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 {hasEasyCreds ? (
                                   <div className="flex flex-wrap items-center gap-2 min-w-0">
-                                    <div className="px-2.5 py-1 rounded-lg bg-white border border-indigo-200/80">
-                                      <div className="text-[9.5px] font-extrabold uppercase tracking-wider text-slate-500">
+                                    <div className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#132340] border border-indigo-200/80 dark:border-teal-400/35">
+                                      <div className="text-[9.5px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-300">
                                         Login ID
                                       </div>
-                                      <div className="text-xs sm:text-sm font-black font-mono-tabular text-[var(--kk-brand)] select-all">
+                                      <div className="text-xs sm:text-sm font-black font-mono-tabular text-[var(--kk-brand)] dark:text-teal-200 select-all">
                                         {loginId}
                                       </div>
                                     </div>
-                                    <div className="px-2.5 py-1 rounded-lg bg-white border border-emerald-200/80">
-                                      <div className="text-[9.5px] font-extrabold uppercase tracking-wider text-slate-500 flex items-center gap-1">
-                                        <Lock className="w-2.5 h-2.5 text-emerald-700" />
+                                    <div className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#102826] border border-emerald-200/80 dark:border-emerald-400/35">
+                                      <div className="text-[9.5px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-300 flex items-center gap-1">
+                                        <Lock className="w-2.5 h-2.5 text-emerald-700 dark:text-emerald-300" />
                                         <span>Password</span>
                                       </div>
-                                      <div className="text-xs sm:text-sm font-black font-mono-tabular text-emerald-800 select-all">
+                                      <div className="text-xs sm:text-sm font-black font-mono-tabular text-emerald-800 dark:text-emerald-300 select-all">
                                         {loginPass}
                                       </div>
                                     </div>
                                   </div>
                                 ) : (
-                                  <div className="text-xs font-bold text-amber-800">
+                                  <div className="text-xs font-bold text-amber-800 dark:text-amber-300">
                                     Easy ID/Pass sync ho raha hai — &ldquo;Sync IDs&rdquo; dabayein
                                   </div>
                                 )}
@@ -855,7 +1081,7 @@ export function SellerIdManagerModal({
                                     type="button"
                                     onClick={() => openEditCreds(party, priv)}
                                     title="Apni pasand ka Login ID & Password set karein"
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-slate-800 dark:text-slate-100 bg-white dark:bg-[#152544] hover:bg-slate-100 dark:hover:bg-[#1C3056] border border-slate-200 dark:border-slate-600/70 rounded-lg cursor-pointer"
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                     <span>Edit</span>
@@ -864,10 +1090,10 @@ export function SellerIdManagerModal({
                                   <button
                                     type="button"
                                     onClick={() => void copyText(copyCredsText, `id-${party.partyId}`)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-slate-800 dark:text-slate-100 bg-white dark:bg-[#152544] hover:bg-slate-100 dark:hover:bg-[#1C3056] border border-slate-200 dark:border-slate-600/70 rounded-lg cursor-pointer"
                                   >
                                     {copiedKey === `id-${party.partyId}` ? (
-                                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                                     ) : (
                                       <Copy className="w-3.5 h-3.5" />
                                     )}
@@ -879,10 +1105,10 @@ export function SellerIdManagerModal({
                                   <button
                                     type="button"
                                     onClick={() => void copyText(inviteLink, `link-${party.partyId}`)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-slate-800 dark:text-slate-100 bg-white dark:bg-[#152544] hover:bg-slate-100 dark:hover:bg-[#1C3056] border border-slate-200 dark:border-slate-600/70 rounded-lg cursor-pointer"
                                   >
                                     {copiedKey === `link-${party.partyId}` ? (
-                                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                                     ) : (
                                       <Link2 className="w-3.5 h-3.5" />
                                     )}
@@ -896,7 +1122,7 @@ export function SellerIdManagerModal({
                                       onPreviewSeller(party);
                                     }}
                                     title="Preview how this Seller sees their mobile app"
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-[var(--kk-brand)] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-[var(--kk-brand)] dark:text-teal-200 bg-indigo-50 dark:bg-teal-500/20 hover:bg-indigo-100 dark:hover:bg-teal-500/30 border border-indigo-200 dark:border-teal-400/35 rounded-lg cursor-pointer"
                                   >
                                     <Eye className="w-3.5 h-3.5" />
                                     <span>Preview</span>
@@ -918,7 +1144,7 @@ export function SellerIdManagerModal({
                               {editingCredPartyId === party.partyId && (
                                 <form
                                   onSubmit={(e) => void handleSaveCreds(e, party)}
-                                  className="pt-2 border-t border-slate-200/80 grid grid-cols-1 sm:grid-cols-12 gap-2"
+                                  className="pt-2 border-t border-slate-200/80 dark:border-slate-700/70 grid grid-cols-1 sm:grid-cols-12 gap-2"
                                 >
                                   <input
                                     type="text"
@@ -930,7 +1156,7 @@ export function SellerIdManagerModal({
                                       setEditLoginId(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))
                                     }
                                     placeholder="Enter Login ID"
-                                    className="sm:col-span-5 px-2.5 py-1.5 text-xs font-black font-mono-tabular uppercase bg-white border border-slate-300 rounded-lg outline-none focus:border-[var(--kk-brand)]"
+                                    className="sm:col-span-5 px-2.5 py-1.5 text-xs font-black font-mono-tabular uppercase bg-white dark:bg-[#132340] text-slate-950 dark:text-white border border-slate-300 dark:border-slate-600 rounded-lg outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400"
                                   />
                                   <input
                                     type="text"
@@ -940,7 +1166,7 @@ export function SellerIdManagerModal({
                                     value={editLoginPass}
                                     onChange={(e) => setEditLoginPass(e.target.value)}
                                     placeholder="Password (min 4 digits)"
-                                    className="sm:col-span-4 px-2.5 py-1.5 text-xs font-black font-mono-tabular bg-white border border-slate-300 rounded-lg outline-none focus:border-[var(--kk-brand)]"
+                                    className="sm:col-span-4 px-2.5 py-1.5 text-xs font-black font-mono-tabular bg-white dark:bg-[#132340] text-slate-950 dark:text-white border border-slate-300 dark:border-slate-600 rounded-lg outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400"
                                   />
                                   <div className="sm:col-span-3 flex items-center gap-1">
                                     <button
@@ -953,7 +1179,7 @@ export function SellerIdManagerModal({
                                     <button
                                       type="button"
                                       onClick={() => setEditingCredPartyId(null)}
-                                      className="px-2 py-1.5 text-xs font-bold text-slate-600 bg-slate-200/70 rounded-lg cursor-pointer"
+                                      className="px-2 py-1.5 text-xs font-bold text-slate-600 dark:text-slate-200 bg-slate-200/70 dark:bg-slate-800 rounded-lg cursor-pointer"
                                     >
                                       Cancel
                                     </button>
@@ -997,34 +1223,48 @@ export function SellerIdManagerModal({
                                       : sub.accessKey;
                                     const subKids = childrenByParentId[sub.partyId] || [];
                                     const subBusy = busyPartyId === sub.partyId;
+                                    const subOpenMs = getFirestoreTimestampMs(sub.lastOpenedAt);
+                                    const subOpenInfo = formatMasterLastOpened(subOpenMs, nowMs);
 
                                     return (
                                       <div
                                         key={sub.partyId}
-                                        className="rounded-xl border p-2.5 space-y-2 bg-indigo-50/45 border-indigo-200/80"
+                                        className="rounded-xl border p-2.5 space-y-2 bg-indigo-50/45 dark:bg-[#0D1A33] border-indigo-200/80 dark:border-teal-400/25"
                                       >
                                         <div className="flex flex-wrap items-center justify-between gap-2">
                                           <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                                             <span className="px-1.5 py-0.5 rounded bg-[var(--kk-brand)] text-white text-[9.5px] font-black font-mono-tabular">
                                               L{level}
                                             </span>
-                                            <span className="text-xs font-black text-slate-950">
+                                            <span className="text-xs font-black text-slate-950 dark:text-white">
                                               {sub.name}
                                             </span>
-                                            <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-bold font-mono-tabular text-slate-800">
+                                            <span className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-bold font-mono-tabular text-slate-800 dark:text-slate-200">
                                               ₹{sub.rate}
                                             </span>
                                             {sub.assignedUid ? (
-                                              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                                              <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-[10px] font-extrabold">
                                                 Phone Live
                                               </span>
                                             ) : (
-                                              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                                              <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 text-[10px] font-extrabold">
                                                 Ready
                                               </span>
                                             )}
+                                            {subOpenMs > 0 && (
+                                              <span
+                                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9.5px] font-extrabold font-mono-tabular ${
+                                                  subOpenInfo.isActiveNow
+                                                    ? 'bg-emerald-100 dark:bg-emerald-500/25 text-emerald-900 dark:text-emerald-200'
+                                                    : 'bg-sky-50 dark:bg-sky-500/15 text-sky-900 dark:text-sky-200'
+                                                }`}
+                                              >
+                                                {subOpenInfo.isActiveNow ? '● ' : ''}
+                                                {subOpenInfo.shortLabel}
+                                              </span>
+                                            )}
                                             {sub.role === 'master' && (
-                                              <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-[var(--kk-brand)] text-[10px] font-extrabold">
+                                              <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-teal-500/20 text-[var(--kk-brand)] dark:text-teal-200 text-[10px] font-extrabold">
                                                 Sub-Master ({subKids.length})
                                               </span>
                                             )}
@@ -1048,8 +1288,8 @@ export function SellerIdManagerModal({
                                               }}
                                               className={`px-2 py-1 text-[10px] font-bold rounded-lg border cursor-pointer ${
                                                 sub.role === 'master'
-                                                  ? 'bg-indigo-100 text-indigo-900 border-indigo-200'
-                                                  : 'bg-white text-slate-700 border-slate-200'
+                                                  ? 'bg-indigo-100 dark:bg-teal-500/20 text-indigo-900 dark:text-teal-200 border-indigo-200 dark:border-teal-400/35'
+                                                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
                                               }`}
                                             >
                                               {sub.role === 'master' ? 'Chain ON' : 'Chain OFF'}
@@ -1078,7 +1318,7 @@ export function SellerIdManagerModal({
                                                   setBusyPartyId('');
                                                 }
                                               }}
-                                              className="px-2 py-1 text-[10px] font-bold rounded-lg bg-white border border-slate-200 text-slate-700 cursor-pointer"
+                                              className="px-2 py-1 text-[10px] font-bold rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
                                             >
                                               Reset
                                             </button>
@@ -1096,27 +1336,27 @@ export function SellerIdManagerModal({
                                                 }
                                               }}
                                               aria-label={`Delete ${sub.name}`}
-                                              className="p-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 cursor-pointer"
+                                              className="p-1 rounded-lg bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/30 border border-rose-200 dark:border-rose-400/35 text-rose-700 dark:text-rose-300 cursor-pointer"
                                             >
                                               <Trash2 className="w-3 h-3" />
                                             </button>
                                           </div>
                                         </div>
 
-                                        <div className="bg-white/90 border border-slate-200/80 rounded-lg px-2.5 py-1.5 space-y-2">
+                                        <div className="bg-white/90 dark:bg-[#091326] border border-slate-200/80 dark:border-slate-700/75 rounded-lg px-2.5 py-1.5 space-y-2">
                                           <div className="flex flex-wrap items-center justify-between gap-1.5">
                                             {subHasCreds ? (
                                               <div className="flex items-center gap-2 flex-wrap text-[11px] font-mono-tabular">
-                                                <span className="font-black text-[var(--kk-brand)] select-all">
+                                                <span className="font-black text-[var(--kk-brand)] dark:text-teal-200 select-all">
                                                   ID: {subLoginId}
                                                 </span>
-                                                <span className="text-slate-300">|</span>
-                                                <span className="font-black text-emerald-800 select-all">
+                                                <span className="text-slate-300 dark:text-slate-600">|</span>
+                                                <span className="font-black text-emerald-800 dark:text-emerald-300 select-all">
                                                   Pass: {subLoginPass}
                                                 </span>
                                               </div>
                                             ) : (
-                                              <span className="text-[10.5px] font-bold text-amber-800">
+                                              <span className="text-[10.5px] font-bold text-amber-800 dark:text-amber-300">
                                                 Tap &ldquo;Sync IDs&rdquo; ya &ldquo;Edit&rdquo; for ID/Pass
                                               </span>
                                             )}
@@ -1124,7 +1364,7 @@ export function SellerIdManagerModal({
                                               <button
                                                 type="button"
                                                 onClick={() => openEditCreds(sub, subPriv)}
-                                                className="px-2 py-1 text-[10px] font-bold bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer"
+                                                className="px-2 py-1 text-[10px] font-bold bg-slate-50 dark:bg-[#152544] hover:bg-slate-100 dark:hover:bg-[#1C3056] text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-600/70 rounded-md cursor-pointer"
                                               >
                                                 Edit
                                               </button>
@@ -1133,7 +1373,7 @@ export function SellerIdManagerModal({
                                                 onClick={() =>
                                                   void copyText(subCopyText, `id-${sub.partyId}`)
                                                 }
-                                                className="px-2 py-1 text-[10px] font-bold bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer"
+                                                className="px-2 py-1 text-[10px] font-bold bg-slate-50 dark:bg-[#152544] hover:bg-slate-100 dark:hover:bg-[#1C3056] text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-600/70 rounded-md cursor-pointer"
                                               >
                                                 {copiedKey === `id-${sub.partyId}` ? 'Copied' : 'ID/Pass'}
                                               </button>
@@ -1142,7 +1382,7 @@ export function SellerIdManagerModal({
                                                 onClick={() =>
                                                   void copyText(subLink, `link-${sub.partyId}`)
                                                 }
-                                                className="px-2 py-1 text-[10px] font-bold bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer"
+                                                className="px-2 py-1 text-[10px] font-bold bg-slate-50 dark:bg-[#152544] hover:bg-slate-100 dark:hover:bg-[#1C3056] text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-600/70 rounded-md cursor-pointer"
                                               >
                                                 {copiedKey === `link-${sub.partyId}` ? 'Copied' : 'Link'}
                                               </button>
@@ -1152,7 +1392,7 @@ export function SellerIdManagerModal({
                                                   AppSounds.tap();
                                                   onPreviewSeller(sub);
                                                 }}
-                                                className="px-2 py-1 text-[10px] font-bold text-[var(--kk-brand)] bg-indigo-50 border border-indigo-200 rounded-md cursor-pointer"
+                                                className="px-2 py-1 text-[10px] font-bold text-[var(--kk-brand)] dark:text-teal-200 bg-indigo-50 dark:bg-teal-500/20 border border-indigo-200 dark:border-teal-400/35 rounded-md cursor-pointer"
                                               >
                                                 Preview
                                               </button>
@@ -1171,7 +1411,7 @@ export function SellerIdManagerModal({
                                           {editingCredPartyId === sub.partyId && (
                                             <form
                                               onSubmit={(e) => void handleSaveCreds(e, sub)}
-                                              className="pt-1.5 border-t border-slate-200/80 grid grid-cols-1 sm:grid-cols-12 gap-1.5"
+                                              className="pt-1.5 border-t border-slate-200/80 dark:border-slate-700/70 grid grid-cols-1 sm:grid-cols-12 gap-1.5"
                                             >
                                               <input
                                                 type="text"
@@ -1185,7 +1425,7 @@ export function SellerIdManagerModal({
                                                   )
                                                 }
                                                 placeholder="Login ID"
-                                                className="sm:col-span-5 px-2 py-1 text-[11px] font-black font-mono-tabular uppercase bg-slate-50 border border-slate-300 rounded-md"
+                                                className="sm:col-span-5 px-2 py-1 text-[11px] font-black font-mono-tabular uppercase bg-slate-50 dark:bg-[#132340] text-slate-950 dark:text-white border border-slate-300 dark:border-slate-600 rounded-md"
                                               />
                                               <input
                                                 type="text"
@@ -1195,7 +1435,7 @@ export function SellerIdManagerModal({
                                                 value={editLoginPass}
                                                 onChange={(e) => setEditLoginPass(e.target.value)}
                                                 placeholder="Password"
-                                                className="sm:col-span-4 px-2 py-1 text-[11px] font-black font-mono-tabular bg-slate-50 border border-slate-300 rounded-md"
+                                                className="sm:col-span-4 px-2 py-1 text-[11px] font-black font-mono-tabular bg-slate-50 dark:bg-[#132340] text-slate-950 dark:text-white border border-slate-300 dark:border-slate-600 rounded-md"
                                               />
                                               <div className="sm:col-span-3 flex items-center gap-1">
                                                 <button
@@ -1208,7 +1448,7 @@ export function SellerIdManagerModal({
                                                 <button
                                                   type="button"
                                                   onClick={() => setEditingCredPartyId(null)}
-                                                  className="px-2 py-1 text-[10px] font-bold text-slate-600 bg-slate-200/70 rounded-md cursor-pointer"
+                                                  className="px-2 py-1 text-[10px] font-bold text-slate-600 dark:text-slate-200 bg-slate-200/70 dark:bg-slate-800 rounded-md cursor-pointer"
                                                 >
                                                   ×
                                                 </button>
@@ -1221,7 +1461,7 @@ export function SellerIdManagerModal({
                                         {assigningParentId === sub.partyId && (
                                           <form
                                             onSubmit={(e) => void handleAssignSubSubmit(e, sub)}
-                                            className="bg-white border border-indigo-200 rounded-xl p-2.5 grid grid-cols-1 sm:grid-cols-12 gap-1.5"
+                                            className="bg-white dark:bg-[#0B1528] border border-indigo-200 dark:border-teal-400/35 rounded-xl p-2.5 grid grid-cols-1 sm:grid-cols-12 gap-1.5"
                                           >
                                             <input
                                               type="text"
@@ -1229,7 +1469,7 @@ export function SellerIdManagerModal({
                                               onChange={(e) => setSubName(e.target.value)}
                                               placeholder={`L${level + 1} Seller under ${sub.name}`}
                                               required
-                                              className="sm:col-span-5 px-2.5 py-1.5 text-xs font-bold uppercase bg-slate-50 border border-slate-200 rounded-lg"
+                                              className="sm:col-span-5 px-2.5 py-1.5 text-xs font-bold uppercase bg-slate-50 dark:bg-[#132340] text-slate-950 dark:text-white border border-slate-200 dark:border-slate-600 rounded-lg"
                                             />
                                             <input
                                               type="number"
@@ -1239,14 +1479,14 @@ export function SellerIdManagerModal({
                                               onChange={(e) => setSubRate(e.target.value)}
                                               placeholder="Rate ₹"
                                               required
-                                              className="sm:col-span-2 px-2.5 py-1.5 text-xs font-bold font-mono-tabular bg-slate-50 border border-slate-200 rounded-lg"
+                                              className="sm:col-span-2 px-2.5 py-1.5 text-xs font-bold font-mono-tabular bg-slate-50 dark:bg-[#132340] text-slate-950 dark:text-white border border-slate-200 dark:border-slate-600 rounded-lg"
                                             />
                                             <input
                                               type="tel"
                                               value={subMobile}
                                               onChange={(e) => setSubMobile(e.target.value)}
                                               placeholder="Mobile"
-                                              className="sm:col-span-3 px-2.5 py-1.5 text-xs font-bold font-mono-tabular bg-slate-50 border border-slate-200 rounded-lg"
+                                              className="sm:col-span-3 px-2.5 py-1.5 text-xs font-bold font-mono-tabular bg-slate-50 dark:bg-[#132340] text-slate-950 dark:text-white border border-slate-200 dark:border-slate-600 rounded-lg"
                                             />
                                             <button
                                               type="submit"
@@ -1255,7 +1495,7 @@ export function SellerIdManagerModal({
                                             >
                                               Assign
                                             </button>
-                                            <label className="sm:col-span-12 flex items-center gap-1.5 text-[10.5px] font-bold text-slate-700 cursor-pointer">
+                                            <label className="sm:col-span-12 flex items-center gap-1.5 text-[10.5px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
                                               <input
                                                 type="checkbox"
                                                 checked={subAllowChain}
@@ -1268,7 +1508,7 @@ export function SellerIdManagerModal({
                                         )}
 
                                         {subKids.length > 0 && (
-                                          <div className="pl-3 border-l-2 border-indigo-200">
+                                          <div className="pl-3 border-l-2 border-indigo-200 dark:border-teal-400/35">
                                             {renderSubNodes(subKids, level + 1)}
                                           </div>
                                         )}
@@ -1279,7 +1519,7 @@ export function SellerIdManagerModal({
                               );
 
                               return (
-                                <div className="pt-1 border-t border-slate-100 space-y-2.5">
+                                <div className="pt-1 border-t border-slate-100 dark:border-slate-700/70 space-y-2.5">
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <button
                                       type="button"
@@ -1290,7 +1530,7 @@ export function SellerIdManagerModal({
                                           [party.partyId]: !prev[party.partyId],
                                         }));
                                       }}
-                                      className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[var(--kk-brand)] hover:underline cursor-pointer"
+                                      className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[var(--kk-brand)] dark:text-teal-300 hover:underline cursor-pointer"
                                     >
                                       {isExpanded ? (
                                         <ChevronDown className="w-3.5 h-3.5" />
@@ -1305,7 +1545,7 @@ export function SellerIdManagerModal({
                                     <button
                                       type="button"
                                       onClick={() => openAssignSubForm(party)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-extrabold text-[var(--kk-brand)] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-extrabold text-[var(--kk-brand)] dark:text-teal-200 bg-indigo-50 dark:bg-teal-500/20 hover:bg-indigo-100 dark:hover:bg-teal-500/30 border border-indigo-200 dark:border-teal-400/35 rounded-lg cursor-pointer"
                                     >
                                       <Plus className="w-3 h-3" />
                                       <span>
@@ -1319,7 +1559,7 @@ export function SellerIdManagerModal({
                                   {assigningParentId === party.partyId && (
                                     <form
                                       onSubmit={(e) => void handleAssignSubSubmit(e, party)}
-                                      className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-12 gap-2"
+                                      className="bg-indigo-50/60 dark:bg-[#091326] border border-indigo-200 dark:border-teal-400/35 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-12 gap-2"
                                     >
                                       <input
                                         type="text"
@@ -1327,7 +1567,7 @@ export function SellerIdManagerModal({
                                         onChange={(e) => setSubName(e.target.value)}
                                         placeholder={`Sub-Seller under ${party.name}`}
                                         required
-                                        className="sm:col-span-5 px-2.5 py-2 text-xs font-bold uppercase bg-white border border-slate-200 rounded-lg outline-none focus:border-[var(--kk-brand)]"
+                                        className="sm:col-span-5 px-2.5 py-2 text-xs font-bold uppercase bg-white dark:bg-[#132340] text-slate-950 dark:text-white border border-slate-200 dark:border-slate-600 rounded-lg outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400"
                                       />
                                       <input
                                         type="number"
@@ -1337,14 +1577,14 @@ export function SellerIdManagerModal({
                                         onChange={(e) => setSubRate(e.target.value)}
                                         placeholder="Rate ₹"
                                         required
-                                        className="sm:col-span-2 px-2.5 py-2 text-xs font-bold font-mono-tabular bg-white border border-slate-200 rounded-lg outline-none focus:border-[var(--kk-brand)]"
+                                        className="sm:col-span-2 px-2.5 py-2 text-xs font-bold font-mono-tabular bg-white dark:bg-[#132340] text-slate-950 dark:text-white border border-slate-200 dark:border-slate-600 rounded-lg outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400"
                                       />
                                       <input
                                         type="tel"
                                         value={subMobile}
                                         onChange={(e) => setSubMobile(e.target.value)}
                                         placeholder="Mobile (Optional)"
-                                        className="sm:col-span-3 px-2.5 py-2 text-xs font-bold font-mono-tabular bg-white border border-slate-200 rounded-lg outline-none focus:border-[var(--kk-brand)]"
+                                        className="sm:col-span-3 px-2.5 py-2 text-xs font-bold font-mono-tabular bg-white dark:bg-[#132340] text-slate-950 dark:text-white border border-slate-200 dark:border-slate-600 rounded-lg outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400"
                                       />
                                       <button
                                         type="submit"
@@ -1353,7 +1593,7 @@ export function SellerIdManagerModal({
                                       >
                                         Assign ID
                                       </button>
-                                      <label className="sm:col-span-12 flex items-center gap-2 text-[11px] font-bold text-slate-700 cursor-pointer select-none">
+                                      <label className="sm:col-span-12 flex items-center gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
                                         <input
                                           type="checkbox"
                                           checked={subAllowChain}
@@ -1368,9 +1608,9 @@ export function SellerIdManagerModal({
                                   )}
 
                                   {isExpanded && (
-                                    <div className="pl-2.5 border-l-2 border-indigo-200/90 space-y-2">
+                                    <div className="pl-2.5 border-l-2 border-indigo-200/90 dark:border-teal-400/35 space-y-2">
                                       {directSubs.length === 0 ? (
-                                        <div className="text-[11px] text-slate-500 font-medium py-1">
+                                        <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium py-1">
                                           Abhi koi Sub-Seller assign nahi hai. Upar "+ Assign Sub-ID" dabakar banayein ya {party.name} apne phone ke Chain tab se bana sakte hain.
                                         </div>
                                       ) : (

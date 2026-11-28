@@ -12,7 +12,7 @@ import { LiveChainEntriesPanel } from './components/LiveChainEntriesPanel';
 import { MessagePreviewModal } from './components/MessagePreviewModal';
 import { PrizeListView } from './components/PrizeListView';
 import { SellerBillView } from './components/SellerBillView';
-import { SellerIdManagerModal } from './components/SellerIdManagerModal';
+import { SellerIdManagerModal, type MasterOpenLogEntry } from './components/SellerIdManagerModal';
 import { SellerLoginView } from './components/SellerLoginView';
 import { SellerPortalApp } from './components/SellerPortalApp';
 import { SessionSheetView } from './components/SessionSheetView';
@@ -67,6 +67,7 @@ import {
   fetchAdminPartiesOnlyOnce,
   generateEasyLoginId,
   generateEasyPassword,
+  getFirestoreTimestampMs,
   isArchiveSnapshotExpired,
   loadAdminCloudVault,
   loadUserCloudSession,
@@ -703,6 +704,22 @@ export default function App() {
     agencyId: string;
     partyId: string;
   } | null>(null);
+  const [masterOpenLogs, setMasterOpenLogs] = useState<MasterOpenLogEntry[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('kk-master-open-logs-v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.slice(0, 30) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [liveMasterOpenAlert, setLiveMasterOpenAlert] = useState<{
+    partyId: string;
+    name: string;
+    openedAtMs: number;
+    openCount?: number;
+  } | null>(null);
 
   const lastAgencySigRef = useRef<string>('');
   const lastPrivateConfigSigRef = useRef<string>('');
@@ -717,6 +734,9 @@ export default function App() {
   const lastAdminPushSigRef = useRef<Record<string, string>>({});
   const subSheetMergedSigRef = useRef<Record<string, string>>({});
   const sheetsHydratedOnceRef = useRef<boolean>(false);
+  const prevPartyOpenMsRef = useRef<Record<string, number>>({});
+  const partiesOpenHydratedRef = useRef<boolean>(false);
+  const liveMasterAlertTimerRef = useRef<number | null>(null);
   const cloudPartiesRef = useRef<CloudPartyDoc[]>([]);
   const cloudPrivatesRef = useRef<CloudPartyPrivateDoc[]>([]);
   const cloudSheetsRef = useRef<CloudPartySheetDoc[]>([]);
@@ -1652,6 +1672,8 @@ export default function App() {
       setCloudHydrated(false);
       sheetsHydratedOnceRef.current = false;
       subSheetMergedSigRef.current = {};
+      partiesOpenHydratedRef.current = false;
+      prevPartyOpenMsRef.current = {};
       return;
     }
     const ownerUid = cloudSession.ownerUid;
@@ -1659,6 +1681,8 @@ export default function App() {
     let gotPrivates = false;
     let gotSheets = false;
     sheetsHydratedOnceRef.current = false;
+    partiesOpenHydratedRef.current = false;
+    prevPartyOpenMsRef.current = {};
     const markHydrated = () => {
       if (gotParties && gotPrivates && gotSheets) {
         setCloudHydrated(true);
@@ -1666,6 +1690,79 @@ export default function App() {
     };
 
     const unsubParties = subscribeAdminParties(ownerUid, (parties) => {
+      if (!partiesOpenHydratedRef.current) {
+        const initialMap: Record<string, number> = {};
+        for (const p of parties) {
+          const ms = getFirestoreTimestampMs(p.lastOpenedAt);
+          if (ms > 0) initialMap[p.partyId] = ms;
+        }
+        prevPartyOpenMsRef.current = initialMap;
+        partiesOpenHydratedRef.current = true;
+      } else {
+        const newlyOpened: {
+          partyId: string;
+          name: string;
+          role: 'master' | 'client';
+          openedAtMs: number;
+          openCount?: number;
+        }[] = [];
+        for (const p of parties) {
+          const ms = getFirestoreTimestampMs(p.lastOpenedAt);
+          const prev = prevPartyOpenMsRef.current[p.partyId] || 0;
+          if (ms > 0 && ms > prev) {
+            prevPartyOpenMsRef.current[p.partyId] = ms;
+            if (p.active) {
+              newlyOpened.push({
+                partyId: p.partyId,
+                name: p.name,
+                role: p.role === 'master' ? 'master' : 'client',
+                openedAtMs: ms,
+                openCount: p.openCount,
+              });
+            }
+          }
+        }
+        if (newlyOpened.length > 0) {
+          newlyOpened.sort((a, b) => b.openedAtMs - a.openedAtMs);
+          const latest = newlyOpened[0];
+          AppSounds.add();
+          setLiveMasterOpenAlert({
+            partyId: latest.partyId,
+            name: latest.name,
+            openedAtMs: latest.openedAtMs,
+            openCount: latest.openCount,
+          });
+          if (liveMasterAlertTimerRef.current !== null) {
+            window.clearTimeout(liveMasterAlertTimerRef.current);
+          }
+          liveMasterAlertTimerRef.current = window.setTimeout(() => {
+            setLiveMasterOpenAlert(null);
+            liveMasterAlertTimerRef.current = null;
+          }, 10_000);
+          setMasterOpenLogs((prevLogs) => {
+            const added: MasterOpenLogEntry[] = newlyOpened.map((item) => ({
+              id: `${item.partyId}-${item.openedAtMs}`,
+              partyId: item.partyId,
+              name: item.name,
+              role: item.role,
+              openedAtMs: item.openedAtMs,
+              openCount: item.openCount,
+            }));
+            const seen = new Set<string>();
+            const merged = [...added, ...prevLogs].filter((entry) => {
+              if (seen.has(entry.id)) return false;
+              seen.add(entry.id);
+              return true;
+            }).slice(0, 30);
+            try {
+              window.localStorage.setItem('kk-master-open-logs-v1', JSON.stringify(merged));
+            } catch {
+              // ignore storage quota errors
+            }
+            return merged;
+          });
+        }
+      }
       cloudPartiesRef.current = parties;
       setCloudParties(parties);
       gotParties = true;
@@ -1685,6 +1782,10 @@ export default function App() {
     });
 
     return () => {
+      if (liveMasterAlertTimerRef.current !== null) {
+        window.clearTimeout(liveMasterAlertTimerRef.current);
+        liveMasterAlertTimerRef.current = null;
+      }
       unsubParties();
       unsubPrivates();
       unsubSheets();
@@ -6218,6 +6319,56 @@ export default function App() {
         </div>
       )}
       <AnimatePresence>
+        {liveMasterOpenAlert && (
+          <motion.div
+            key={`master-open-${liveMasterOpenAlert.partyId}-${liveMasterOpenAlert.openedAtMs}`}
+            initial={{ opacity: 0, y: -10, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.98 }}
+            transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+            className="mb-3 bg-emerald-50 dark:bg-emerald-950/75 border border-emerald-300 dark:border-emerald-400/45 text-emerald-950 dark:text-emerald-100 rounded-2xl px-3.5 py-2.5 text-xs font-bold flex flex-wrap items-center justify-between gap-2 shadow-sm"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 dark:bg-emerald-300 animate-pulse shrink-0" />
+              <span className="truncate">
+                <strong className="font-black">{liveMasterOpenAlert.name}</strong> ne abhi app open kiya ·{' '}
+                <span className="font-mono-tabular">
+                  {new Date(liveMasterOpenAlert.openedAtMs).toLocaleTimeString('en-IN', {
+                    hour: 'numeric',
+                    minute: '2-digit',
+                    hour12: true,
+                  })}
+                </span>
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  AppSounds.tap();
+                  setSellerIdsOpen(true);
+                  setLiveMasterOpenAlert(null);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-extrabold cursor-pointer"
+              >
+                View IDs
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  AppSounds.tap();
+                  setLiveMasterOpenAlert(null);
+                }}
+                className="text-emerald-800 dark:text-emerald-200 hover:text-emerald-950 dark:hover:text-white cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
         {archiveNotice && (
           <motion.div
             key="archive-notice"
@@ -6225,7 +6376,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -8, scale: 0.98 }}
             transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-            className="mb-3 bg-emerald-50 border border-emerald-200 text-emerald-950 rounded-2xl px-3.5 py-2.5 text-xs font-bold flex items-center justify-between gap-2 shadow-xs"
+            className="mb-3 bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-400/40 text-emerald-950 dark:text-emerald-100 rounded-2xl px-3.5 py-2.5 text-xs font-bold flex items-center justify-between gap-2 shadow-xs"
           >
             <span>{archiveNotice}</span>
             <button
@@ -6234,7 +6385,7 @@ export default function App() {
                 AppSounds.tap();
                 setArchiveNotice('');
               }}
-              className="text-emerald-800 hover:text-emerald-950 cursor-pointer shrink-0"
+              className="text-emerald-800 dark:text-emerald-200 hover:text-emerald-950 dark:hover:text-white cursor-pointer shrink-0"
             >
               Dismiss
             </button>
@@ -6243,29 +6394,29 @@ export default function App() {
       </AnimatePresence>
 
       {adminRestoredMode && (
-        <div className="mb-3 bg-indigo-50 border border-indigo-200 text-indigo-950 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+        <div className="mb-3 bg-indigo-50 dark:bg-[#0F1E38]/95 border border-indigo-200 dark:border-teal-400/35 text-indigo-950 dark:text-slate-100 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
           <div className="flex items-center gap-2 text-xs min-w-0">
-            <Archive className="w-4 h-4 text-indigo-700 shrink-0" />
+            <Archive className="w-4 h-4 text-indigo-700 dark:text-teal-300 shrink-0" />
             <div className="leading-snug">
-              <span className="font-extrabold">
+              <span className="font-extrabold dark:text-white">
                 Restored Archive · {formatDateDDMM(state.date)}
               </span>
-              <span className="text-indigo-800 font-medium">
+              <span className="text-indigo-800 dark:text-slate-300 font-medium">
                 {' '}· Admin edits auto-sync All Master/Sub-Master Archives &amp; Live{' '}
                 {formatDateDDMM(adminRestoredMode.liveDate)} Due/Joma
               </span>
               {restoredSyncState === 'syncing' && (
-                <span className="ml-2 text-[11px] font-bold text-indigo-700">
+                <span className="ml-2 text-[11px] font-bold text-indigo-700 dark:text-teal-300">
                   Syncing...
                 </span>
               )}
               {restoredSyncState === 'synced' && (
-                <span className="ml-2 text-[11px] font-bold text-emerald-700">
+                <span className="ml-2 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
                   All Synced ✓
                 </span>
               )}
               {restoredSyncState === 'error' && (
-                <span className="ml-2 text-[11px] font-bold text-rose-700">
+                <span className="ml-2 text-[11px] font-bold text-rose-700 dark:text-rose-400">
                   Sync Retry Needed
                 </span>
               )}
@@ -6289,7 +6440,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleExitAdminRestoredMode}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-700 dark:bg-teal-600 hover:bg-indigo-800 dark:hover:bg-teal-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Back to Live ({formatDateDDMM(adminRestoredMode.liveDate)})</span>
@@ -6624,6 +6775,7 @@ export default function App() {
             setCloudError('');
             setSellerLoginMode(true);
           }}
+          masterOpenLogs={masterOpenLogs}
         />
       )}
 

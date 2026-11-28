@@ -41,6 +41,7 @@ import {
   fetchAgencyDocOnce,
   fetchPartyArchivesOnce,
   isArchiveSnapshotExpired,
+  recordPartyAppOpen,
   sanitizeSheetEntriesForCloud,
   savePartyArchiveCloud,
   saveSellerOwnSheet,
@@ -669,6 +670,42 @@ export function SellerPortalApp({
       unsub();
     };
   }, [agencyId, partyId, uid]);
+
+  // Live App-Open Presence Ping: notify Admin in real-time whenever this Master/Seller opens or returns to the app
+  const lastOpenPingAtRef = useRef<number>(0);
+  const openCountRef = useRef<number>(0);
+  useEffect(() => {
+    if (typeof party?.openCount === 'number' && party.openCount > openCountRef.current) {
+      openCountRef.current = party.openCount;
+    }
+  }, [party?.openCount]);
+
+  useEffect(() => {
+    if (adminPreviewMode || !party || !party.active) return;
+    if (!uid || party.assignedUid !== uid) return;
+
+    const sendOpenPing = (minIntervalMs: number) => {
+      const now = Date.now();
+      if (now - lastOpenPingAtRef.current < minIntervalMs) return;
+      lastOpenPingAtRef.current = now;
+      const nextCount = (openCountRef.current || 0) + 1;
+      openCountRef.current = nextCount;
+      void recordPartyAppOpen(agencyId, party.partyId, nextCount);
+    };
+
+    // Ping immediately on app open (only once per mount / partyId)
+    sendOpenPing(30_000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        sendOpenPing(90_000);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [adminPreviewMode, agencyId, party?.partyId, party?.active, party?.assignedUid, uid]);
 
   // Subscribe to entire downline Chain (L2 + L3 + L4 + L5+) when this Seller has Master role
   const isMasterSeller = party?.role === 'master';
@@ -2446,8 +2483,22 @@ export function SellerPortalApp({
                       {hasAnyWinningNumbers ? `${myBill.prizes.length} Wins` : 'Waiting Win #'}
                     </div>
                   </div>
-                  <div className="kk-brand-gradient kk-kpi-net text-white rounded-2xl p-3.5 shadow-md">
-                    <div className="text-[11px] font-bold text-indigo-100">Net Total</div>
+                  <div className="kk-brand-gradient kk-kpi-net text-white rounded-2xl p-3 sm:p-3.5 shadow-md flex flex-col items-center justify-center text-center">
+                    <div className="w-full flex items-center justify-between gap-1 mb-1">
+                      <span className="kk-joy-ma-tara !px-1.5 !py-0.5 !rounded-lg">
+                        <span className="kk-joy-ma-tara-text text-[9.5px] sm:text-[10.5px] font-black leading-none">
+                          জয় মা তারা
+                        </span>
+                      </span>
+                      <span className="text-[10.5px] sm:text-[11px] font-bold text-indigo-100 whitespace-nowrap">
+                        Net Total
+                      </span>
+                      <span className="kk-joy-ma-tara kk-joy-ma-tara-right !px-1.5 !py-0.5 !rounded-lg">
+                        <span className="kk-joy-ma-tara-text text-[9.5px] sm:text-[10.5px] font-black leading-none">
+                          জয় মা তারা
+                        </span>
+                      </span>
+                    </div>
                     <div
                       className={`text-xl sm:text-2xl font-black font-mono-tabular mt-0.5 ${
                         myBill.total > 0
@@ -2459,7 +2510,7 @@ export function SellerPortalApp({
                     >
                       ₹{formatINR(myBill.total)}
                     </div>
-                    <div className="text-[11px] font-semibold text-indigo-100 font-mono-tabular mt-0.5">
+                    <div className="text-[10.5px] font-semibold text-indigo-100 font-mono-tabular mt-0.5">
                       Joma − / Due +
                     </div>
                   </div>

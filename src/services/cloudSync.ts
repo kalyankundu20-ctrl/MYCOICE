@@ -118,6 +118,8 @@ export interface CloudPartyDoc {
   active: boolean;
   accessKey: string;
   assignedUid: string;
+  lastOpenedAt?: unknown;
+  openCount?: number;
 }
 
 export interface CloudPartyPrivateDoc {
@@ -2257,6 +2259,54 @@ export function subscribeSellerPortal(
     unsubParty();
     unsubSheet();
   };
+}
+
+/**
+ * Safely extract epoch milliseconds from a Firestore Timestamp, Date, or serialized object.
+ */
+export function getFirestoreTimestampMs(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (ts instanceof Date) return ts.getTime();
+  if (typeof ts === 'object') {
+    const obj = ts as { toMillis?: () => number; seconds?: number; nanoseconds?: number };
+    if (typeof obj.toMillis === 'function') {
+      try {
+        const ms = obj.toMillis();
+        return Number.isFinite(ms) ? ms : 0;
+      } catch {
+        return 0;
+      }
+    }
+    if (typeof obj.seconds === 'number') {
+      return obj.seconds * 1000 + Math.floor((obj.nanoseconds || 0) / 1_000_000);
+    }
+  }
+  return 0;
+}
+
+/**
+ * Record when an active assigned Master/Client opens the application using serverTimestamp()
+ * so the Admin immediately sees live app-open status and timestamps.
+ */
+export async function recordPartyAppOpen(
+  agencyId: string,
+  partyId: string,
+  nextOpenCount: number
+): Promise<void> {
+  const cleanAgency = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const cleanParty = sanitizeId(partyId, '');
+  if (!cleanParty || !auth.currentUser) return;
+  const safeCount = Math.max(1, Math.min(1_000_000, Math.floor(Number(nextOpenCount) || 1)));
+  try {
+    await updateDoc(doc(db, 'agencies', cleanAgency, 'parties', cleanParty), {
+      lastOpenedAt: serverTimestamp(),
+      openCount: safeCount,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking presence update (e.g. offline or admin preview) — never interrupt user session
+  }
 }
 
 /**

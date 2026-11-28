@@ -196,7 +196,7 @@ export function ArchiveView({
                           setEditingDateSnap(snap);
                           setEditingDateValue(snap.date);
                         }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl cursor-pointer transition-colors"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-100 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600/70 rounded-xl cursor-pointer transition-colors"
                       >
                         <Calendar className="w-3.5 h-3.5" />
                         <span className="hidden sm:inline">Date</span>
@@ -217,7 +217,7 @@ export function ArchiveView({
                               setSyncingSnapId((cur) => (cur === snap.id ? null : cur));
                             }
                           }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl transition-colors cursor-pointer disabled:opacity-60"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/30 border border-emerald-200 dark:border-emerald-400/45 rounded-xl transition-colors cursor-pointer disabled:opacity-60"
                         >
                           <RefreshCw
                             className={`w-3.5 h-3.5 ${syncingSnapId === snap.id ? 'animate-spin' : ''}`}
@@ -233,7 +233,7 @@ export function ArchiveView({
                             AppSounds.tap();
                             setPendingRestoreSnap(snap);
                           }}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-[var(--kk-brand)] bg-[var(--kk-tint)] hover:opacity-90 border border-[var(--kk-tint-border)] rounded-xl transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-[var(--kk-brand)] dark:text-teal-200 bg-[var(--kk-tint)] dark:bg-teal-500/20 hover:opacity-90 dark:hover:bg-teal-500/30 border border-[var(--kk-tint-border)] dark:border-teal-400/50 rounded-xl transition-colors cursor-pointer"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>Restore</span>
@@ -247,7 +247,7 @@ export function ArchiveView({
                           setPendingDeleteSnap(snap);
                         }}
                         title="Move archived record to Recycle Bin"
-                        className="p-1.5 text-slate-600 hover:text-red-700 hover:bg-red-50 border border-slate-200 rounded-xl transition-colors cursor-pointer"
+                        className="p-1.5 text-slate-600 dark:text-slate-300 hover:text-red-700 dark:hover:text-rose-300 hover:bg-red-50 dark:hover:bg-rose-500/20 border border-slate-200 dark:border-slate-600/70 rounded-xl transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -264,13 +264,13 @@ export function ArchiveView({
                       transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                       className="overflow-hidden"
                     >
-                      <div className="border-t border-slate-200 p-4 space-y-4 bg-slate-50/70">
+                      <div className="border-t border-slate-200 dark:border-slate-700/60 p-4 space-y-4 bg-slate-50/70 dark:bg-[#081122]/85">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-700 font-mono-tabular">
-                        <span>1PM Limit: <strong className="text-slate-950">{formatINR(overLimits['1PM'] || 0)}</strong></span>
-                        <span>6PM Limit: <strong className="text-slate-950">{formatINR(overLimits['6PM'] || 0)}</strong></span>
-                        <span>8PM Limit: <strong className="text-slate-950">{formatINR(overLimits['8PM'] || 0)}</strong></span>
-                        <span>Prize Matches: <strong className="text-slate-950">{prizeList.length}</strong></span>
+                      <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-700 dark:text-slate-300 font-mono-tabular">
+                        <span>1PM Limit: <strong className="text-slate-950 dark:text-white">{formatINR(overLimits['1PM'] || 0)}</strong></span>
+                        <span>6PM Limit: <strong className="text-slate-950 dark:text-white">{formatINR(overLimits['6PM'] || 0)}</strong></span>
+                        <span>8PM Limit: <strong className="text-slate-950 dark:text-white">{formatINR(overLimits['8PM'] || 0)}</strong></span>
+                        <span>Prize Matches: <strong className="text-slate-950 dark:text-white">{prizeList.length}</strong></span>
                       </div>
                       {sellerSummaries.length > 0 && (
                         <NameFilterPopover
@@ -354,9 +354,9 @@ export function ArchiveView({
                           {visibleSummaries.map((s) => (
                             <div
                               key={s.name}
-                              className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs"
+                              className="bg-white dark:bg-[#0D1A32] border border-slate-200 dark:border-slate-700/70 rounded-xl overflow-hidden shadow-2xs"
                             >
-                              <div className="bg-[var(--kk-brand)] text-white px-3 py-1.5 flex items-center justify-between text-xs font-bold">
+                              <div className="bg-[var(--kk-brand)] kk-table-head text-white px-3 py-1.5 flex items-center justify-between text-xs font-bold">
                                 <span>{s.name}</span>
                                 <span
                                   className={`font-mono-tabular ${
@@ -370,42 +370,42 @@ export function ArchiveView({
                                   Total: ₹{formatINR(s.total)}
                                 </span>
                               </div>
-                              <div className="grid grid-cols-4 text-center border-b border-slate-200 bg-slate-50 font-mono-tabular text-[11px]">
-                                <div className="p-1.5 border-r border-slate-200">
-                                  <div className="font-sans text-[9px] font-bold text-amber-800">MOR</div>
-                                  <div className="font-bold text-slate-950">{formatINR(s.mor)}</div>
+                              <div className="grid grid-cols-4 text-center border-b border-slate-200 dark:border-slate-700/60 bg-slate-50 dark:bg-slate-900/70 font-mono-tabular text-[11px]">
+                                <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
+                                  <div className="font-sans text-[9px] font-bold text-amber-800 dark:text-amber-300">MOR</div>
+                                  <div className="font-bold text-slate-950 dark:text-white">{formatINR(s.mor)}</div>
                                 </div>
-                                <div className="p-1.5 border-r border-slate-200">
-                                  <div className="font-sans text-[9px] font-bold text-sky-800">DAY</div>
-                                  <div className="font-bold text-slate-950">{formatINR(s.day)}</div>
+                                <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
+                                  <div className="font-sans text-[9px] font-bold text-sky-800 dark:text-sky-300">DAY</div>
+                                  <div className="font-bold text-slate-950 dark:text-white">{formatINR(s.day)}</div>
                                 </div>
-                                <div className="p-1.5 border-r border-slate-200">
-                                  <div className="font-sans text-[9px] font-bold text-violet-800">EVE</div>
-                                  <div className="font-bold text-slate-950">{formatINR(s.eve)}</div>
+                                <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
+                                  <div className="font-sans text-[9px] font-bold text-violet-800 dark:text-violet-300">EVE</div>
+                                  <div className="font-bold text-slate-950 dark:text-white">{formatINR(s.eve)}</div>
                                 </div>
-                                <div className="p-1.5 bg-indigo-50/70">
-                                  <div className="font-sans text-[9px] font-bold text-[var(--kk-brand)]">SOLD</div>
-                                  <div className="font-bold text-[var(--kk-brand)]">{formatINR(s.sold)}</div>
+                                <div className="p-1.5 bg-indigo-50/70 dark:bg-sky-500/15">
+                                  <div className="font-sans text-[9px] font-bold text-[var(--kk-brand)] dark:text-sky-300">SOLD</div>
+                                  <div className="font-bold text-[var(--kk-brand)] dark:text-sky-200">{formatINR(s.sold)}</div>
                                 </div>
                               </div>
-                              <div className="grid grid-cols-3 text-center border-b border-slate-200 font-mono-tabular text-[11px]">
-                                <div className="p-1.5 border-r border-slate-200">
-                                  <div className="font-sans text-[9px] font-bold text-slate-600">BILL</div>
-                                  <div className="font-bold text-slate-950">₹{formatINR(s.bill)}</div>
+                              <div className="grid grid-cols-3 text-center border-b border-slate-200 dark:border-slate-700/60 font-mono-tabular text-[11px]">
+                                <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
+                                  <div className="font-sans text-[9px] font-bold text-slate-600 dark:text-slate-300">BILL</div>
+                                  <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(s.bill)}</div>
                                 </div>
-                                <div className="p-1.5 border-r border-slate-200 bg-emerald-50/50">
-                                  <div className="font-sans text-[9px] font-bold text-emerald-800">PRIZE</div>
-                                  <div className="font-bold text-emerald-700">₹{formatINR(s.prizeTotal)}</div>
+                                <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60 bg-emerald-50/50 dark:bg-emerald-500/12">
+                                  <div className="font-sans text-[9px] font-bold text-emerald-800 dark:text-emerald-300">PRIZE</div>
+                                  <div className="font-bold text-emerald-700 dark:text-emerald-300">₹{formatINR(s.prizeTotal)}</div>
                                 </div>
                                 <div className="p-1.5">
-                                  <div className="font-sans text-[9px] font-bold text-slate-600">FRESH</div>
+                                  <div className="font-sans text-[9px] font-bold text-slate-600 dark:text-slate-300">FRESH</div>
                                   <div
                                     className={`font-bold ${
                                       s.fresh > 0
-                                        ? 'text-emerald-700'
+                                        ? 'text-emerald-700 dark:text-emerald-300'
                                         : s.fresh < 0
-                                          ? 'text-rose-600'
-                                          : 'text-slate-950'
+                                          ? 'text-rose-600 dark:text-rose-400'
+                                          : 'text-slate-950 dark:text-white'
                                     }`}
                                   >
                                     ₹{formatINR(s.fresh)}
@@ -413,23 +413,23 @@ export function ArchiveView({
                                 </div>
                               </div>
                               <div className="grid grid-cols-3 text-center font-mono-tabular text-[11px]">
-                                <div className="p-1.5 border-r border-slate-200">
-                                  <div className="font-sans text-[9px] font-bold text-sky-800">JOMA</div>
-                                  <div className="font-bold text-slate-950">₹{formatINR(s.joma)}</div>
+                                <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
+                                  <div className="font-sans text-[9px] font-bold text-sky-800 dark:text-sky-300">JOMA</div>
+                                  <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(s.joma)}</div>
                                 </div>
-                                <div className="p-1.5 border-r border-slate-200">
-                                  <div className="font-sans text-[9px] font-bold text-amber-800">DUE</div>
-                                  <div className="font-bold text-slate-950">₹{formatINR(s.due)}</div>
+                                <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
+                                  <div className="font-sans text-[9px] font-bold text-amber-800 dark:text-amber-300">DUE</div>
+                                  <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(s.due)}</div>
                                 </div>
-                                <div className="p-1.5 bg-indigo-50/70">
-                                  <div className="font-sans text-[9px] font-bold text-[var(--kk-brand)]">TOTAL</div>
+                                <div className="p-1.5 bg-indigo-50/70 dark:bg-teal-500/15">
+                                  <div className="font-sans text-[9px] font-bold text-[var(--kk-brand)] dark:text-teal-200">TOTAL</div>
                                   <div
                                     className={`font-extrabold ${
                                       s.total > 0
-                                        ? 'text-emerald-700'
+                                        ? 'text-emerald-700 dark:text-emerald-300'
                                         : s.total < 0
-                                          ? 'text-rose-600'
-                                          : 'text-slate-950'
+                                          ? 'text-rose-600 dark:text-rose-400'
+                                          : 'text-slate-950 dark:text-white'
                                     }`}
                                   >
                                     ₹{formatINR(s.total)}
@@ -554,38 +554,38 @@ export function ArchiveView({
                                 <th className="px-2.5 py-2.5 text-right">Total</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-200/80 font-mono-tabular text-slate-950">
+                            <tbody className="divide-y divide-slate-200/80 dark:divide-slate-700/50 font-mono-tabular text-slate-950 dark:text-slate-100">
                               {visibleSummaries.map((s) => (
-                                <tr key={s.name} className="even:bg-slate-50/55 odd:bg-white hover:bg-indigo-50/35 transition-colors">
-                                  <td className="px-2.5 py-2 font-sans font-bold text-slate-900 border-r border-slate-200/70">
+                                <tr key={s.name} className="even:bg-slate-50/55 dark:even:bg-slate-800/40 odd:bg-white dark:odd:bg-[#0B1528]/90 hover:bg-indigo-50/35 dark:hover:bg-teal-500/12 transition-colors">
+                                  <td className="px-2.5 py-2 font-sans font-bold text-slate-900 dark:text-white border-r border-slate-200/70 dark:border-slate-700/50">
                                     {s.name}
                                   </td>
-                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70">{formatINR(s.mor)}</td>
-                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70">{formatINR(s.day)}</td>
-                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70">{formatINR(s.eve)}</td>
-                                  <td className="px-2.5 py-2 text-right font-bold border-r border-slate-200/70">{formatINR(s.sold)}</td>
-                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70">₹{formatINR(s.bill)}</td>
-                                  <td className="px-2.5 py-2 text-right font-semibold text-emerald-700 border-r border-slate-200/70">₹{formatINR(s.prizeTotal)}</td>
+                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.mor)}</td>
+                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.day)}</td>
+                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.eve)}</td>
+                                  <td className="px-2.5 py-2 text-right font-bold dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.sold)}</td>
+                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.bill)}</td>
+                                  <td className="px-2.5 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-300 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.prizeTotal)}</td>
                                   <td
-                                    className={`px-2.5 py-2 text-right font-bold border-r border-slate-200/70 ${
+                                    className={`px-2.5 py-2 text-right font-bold border-r border-slate-200/70 dark:border-slate-700/50 ${
                                       s.fresh > 0
-                                        ? 'text-emerald-700'
+                                        ? 'text-emerald-700 dark:text-emerald-300'
                                         : s.fresh < 0
-                                          ? 'text-rose-600'
-                                          : 'text-slate-900'
+                                          ? 'text-rose-600 dark:text-rose-400'
+                                          : 'text-slate-900 dark:text-white'
                                     }`}
                                   >
                                     ₹{formatINR(s.fresh)}
                                   </td>
-                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70">₹{formatINR(s.joma)}</td>
-                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70">₹{formatINR(s.due)}</td>
+                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.joma)}</td>
+                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.due)}</td>
                                   <td
                                     className={`px-2.5 py-2 text-right font-bold ${
                                       s.total > 0
-                                        ? 'text-emerald-700'
+                                        ? 'text-emerald-700 dark:text-emerald-300'
                                         : s.total < 0
-                                          ? 'text-rose-600'
-                                          : 'text-slate-900'
+                                          ? 'text-rose-600 dark:text-rose-400'
+                                          : 'text-slate-900 dark:text-white'
                                     }`}
                                   >
                                     ₹{formatINR(s.total)}
@@ -634,8 +634,8 @@ export function ArchiveView({
                     )}
 
                     {limitGroups.length > 0 && (
-                      <div className="text-xs text-slate-900 space-y-1">
-                        <div className="font-bold">Limit Prize Breakdown</div>
+                      <div className="text-xs text-slate-900 dark:text-slate-200 space-y-1">
+                        <div className="font-bold dark:text-white">Limit Prize Breakdown</div>
                         <div className="font-mono-tabular font-semibold space-y-0.5">
                           {limitGroups.map((g) => (
                             <div key={g.sessionId}>
@@ -668,16 +668,16 @@ export function ArchiveView({
               className="flex items-center gap-2.5 text-left cursor-pointer min-w-0"
             >
               {recycleBinOpen ? (
-                <ChevronDown className="w-4 h-4 text-slate-600 shrink-0" />
+                <ChevronDown className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0" />
               ) : (
-                <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
+                <ChevronRight className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0" />
               )}
-              <Trash2 className="w-4 h-4 text-rose-600 shrink-0" />
+              <Trash2 className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
               <div>
-                <div className="text-sm font-bold text-slate-950">
+                <div className="text-sm font-bold text-slate-950 dark:text-white">
                   Recycle Bin ({recycleBin.length})
                 </div>
-                <div className="text-[11px] font-medium text-slate-600">
+                <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
                   Delete ki gayi archive dates yahan safe rehti hain — jab chahein Recover karein
                 </div>
               </div>
@@ -690,7 +690,7 @@ export function ArchiveView({
                   AppSounds.warning();
                   setConfirmEmptyBin(true);
                 }}
-                className="px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl cursor-pointer transition-colors shrink-0"
+                className="px-3 py-1.5 text-xs font-bold text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/30 border border-rose-200 dark:border-rose-400/45 rounded-xl cursor-pointer transition-colors shrink-0"
               >
                 Empty Bin
               </button>
@@ -704,10 +704,10 @@ export function ArchiveView({
                 animate={{ opacity: 1, height: 'auto' }}
                 exit={{ opacity: 0, height: 0 }}
                 transition={{ duration: 0.18 }}
-                className="overflow-hidden border-t border-slate-200 bg-slate-50/70"
+                className="overflow-hidden border-t border-slate-200 dark:border-slate-700/60 bg-slate-50/70 dark:bg-[#081122]/85"
               >
                 {recycleBin.length === 0 ? (
-                  <div className="px-4 py-6 text-center text-xs font-semibold text-slate-500">
+                  <div className="px-4 py-6 text-center text-xs font-semibold text-slate-500 dark:text-slate-300">
                     Recycle Bin khali hai.
                   </div>
                 ) : (
@@ -715,12 +715,12 @@ export function ArchiveView({
                     {recycleBin.map((binSnap) => (
                       <div
                         key={binSnap.id}
-                        className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
+                        className="bg-white dark:bg-[#0D1A32] border border-slate-200 dark:border-slate-700/70 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
                       >
                         <div className="min-w-0">
-                          <div className="text-xs font-bold text-slate-950 flex flex-wrap items-center gap-1.5">
+                          <div className="text-xs font-bold text-slate-950 dark:text-white flex flex-wrap items-center gap-1.5">
                             <span>{formatDateDDMMYYYY(binSnap.date)}</span>
-                            <span className="text-[11px] font-semibold text-slate-500">
+                            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                               · Deleted{' '}
                               {binSnap.deletedAt
                                 ? new Date(binSnap.deletedAt).toLocaleDateString('en-IN', {
@@ -735,14 +735,14 @@ export function ArchiveView({
                                 : ''}
                             </span>
                           </div>
-                          <div className="text-[11px] font-semibold text-slate-600 font-mono-tabular mt-0.5">
+                          <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 font-mono-tabular mt-0.5">
                             Sold: {formatINR(binSnap.totalSold)} · Bill: ₹{formatINR(binSnap.totalBill)} · Prize: ₹{formatINR(binSnap.totalPrize)} · Net:{' '}
                             <span
                               className={
                                 binSnap.totalNetPayable > 0
-                                  ? 'text-emerald-700 font-bold'
+                                  ? 'text-emerald-700 dark:text-emerald-300 font-bold'
                                   : binSnap.totalNetPayable < 0
-                                    ? 'text-rose-600 font-bold'
+                                    ? 'text-rose-600 dark:text-rose-400 font-bold'
                                     : ''
                               }
                             >
@@ -771,7 +771,7 @@ export function ArchiveView({
                                 setPendingPermDeleteSnap(binSnap);
                               }}
                               title="Delete permanently"
-                              className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 border border-rose-200 rounded-xl cursor-pointer transition-colors"
+                              className="p-1.5 text-rose-600 dark:text-rose-300 hover:text-rose-800 dark:hover:text-rose-200 hover:bg-rose-50 dark:hover:bg-rose-500/20 border border-rose-200 dark:border-rose-500/40 rounded-xl cursor-pointer transition-colors"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -806,36 +806,36 @@ export function ArchiveView({
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
               transition={{ type: 'spring', stiffness: 460, damping: 32 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden"
+              className="w-full max-w-sm bg-white dark:bg-[#0D1A32] border border-slate-200 dark:border-teal-400/35 rounded-2xl shadow-2xl overflow-hidden"
             >
-              <div className="px-4 py-3.5 bg-indigo-50 border-b border-indigo-200 flex items-center gap-2.5">
-                <span className="p-2 rounded-xl bg-indigo-100 text-indigo-700 shrink-0">
+              <div className="px-4 py-3.5 bg-indigo-50 dark:bg-teal-500/15 border-b border-indigo-200 dark:border-teal-400/30 flex items-center gap-2.5">
+                <span className="p-2 rounded-xl bg-indigo-100 dark:bg-teal-500/25 text-indigo-700 dark:text-teal-200 shrink-0">
                   <RotateCcw className="w-4 h-4" />
                 </span>
                 <div>
-                  <h3 className="text-sm font-extrabold text-indigo-950">
+                  <h3 className="text-sm font-extrabold text-indigo-950 dark:text-white">
                     Confirm Restore Archive?
                   </h3>
-                  <p className="text-[11px] font-semibold text-indigo-800">
+                  <p className="text-[11px] font-semibold text-indigo-800 dark:text-teal-200/90">
                     Confirm karein tabhi date restore hogi
                   </p>
                 </div>
               </div>
 
               <div className="p-4 space-y-3">
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
-                  <div className="font-bold font-mono-tabular text-slate-950">
+                <div className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700/70 rounded-xl p-3 text-xs space-y-1">
+                  <div className="font-bold font-mono-tabular text-slate-950 dark:text-white">
                     Date: {formatDateDDMMYYYY(pendingRestoreSnap.date)}
                   </div>
-                  <div className="font-mono-tabular text-slate-700">
+                  <div className="font-mono-tabular text-slate-700 dark:text-slate-300">
                     Sold: {formatINR(pendingRestoreSnap.totalSold)} · Bill: ₹{formatINR(pendingRestoreSnap.totalBill)}
                   </div>
-                  <div className="font-mono-tabular text-slate-700">
+                  <div className="font-mono-tabular text-slate-700 dark:text-slate-300">
                     Prize: ₹{formatINR(pendingRestoreSnap.totalPrize)} · Net: ₹{formatINR(pendingRestoreSnap.totalNetPayable)}
                   </div>
                 </div>
-                <p className="text-xs font-medium text-slate-600">
-                  Kya aap <strong>{formatDateDDMMYYYY(pendingRestoreSnap.date)}</strong> ka archive data restore karke dekhna chahte hain?
+                <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Kya aap <strong className="dark:text-white">{formatDateDDMMYYYY(pendingRestoreSnap.date)}</strong> ka archive data restore karke dekhna chahte hain?
                 </p>
                 <div className="flex items-center justify-end gap-2 pt-1">
                   <button
@@ -844,7 +844,7 @@ export function ArchiveView({
                       AppSounds.tap();
                       setPendingRestoreSnap(null);
                     }}
-                    className="px-3.5 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer transition-colors"
+                    className="px-3.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl cursor-pointer transition-colors"
                   >
                     Cancel
                   </button>
@@ -885,18 +885,18 @@ export function ArchiveView({
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
               transition={{ type: 'spring', stiffness: 460, damping: 32 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-xs bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden"
+              className="w-full max-w-xs bg-white dark:bg-[#0D1A32] border border-slate-200 dark:border-teal-400/35 rounded-2xl shadow-2xl overflow-hidden"
             >
-              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-[var(--kk-brand)] shrink-0" />
-                <h3 className="text-sm font-extrabold text-slate-950">Change Archive Date</h3>
+              <div className="px-4 py-3 bg-slate-50 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-700/70 flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-[var(--kk-brand)] dark:text-teal-300 shrink-0" />
+                <h3 className="text-sm font-extrabold text-slate-950 dark:text-white">Change Archive Date</h3>
               </div>
               <div className="p-4 space-y-3">
                 <input
                   type="date"
                   value={editingDateValue}
                   onChange={(e) => setEditingDateValue(e.target.value)}
-                  className="w-full px-3 py-2.5 text-sm font-bold font-mono-tabular text-slate-950 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:border-[var(--kk-brand)] focus:outline-none"
+                  className="w-full px-3 py-2.5 text-sm font-bold font-mono-tabular text-slate-950 dark:text-white bg-slate-50 dark:bg-slate-950/80 border border-slate-300 dark:border-slate-600 rounded-xl focus:bg-white dark:focus:bg-slate-900 focus:border-[var(--kk-brand)] dark:focus:border-teal-400 focus:outline-none"
                 />
                 <div className="flex items-center justify-end gap-2">
                   <button
@@ -905,7 +905,7 @@ export function ArchiveView({
                       AppSounds.tap();
                       setEditingDateSnap(null);
                     }}
-                    className="px-3.5 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
+                    className="px-3.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -949,17 +949,17 @@ export function ArchiveView({
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
               transition={{ type: 'spring', stiffness: 460, damping: 32 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden"
+              className="w-full max-w-sm bg-white dark:bg-[#0D1A32] border border-slate-200 dark:border-rose-500/40 rounded-2xl shadow-2xl overflow-hidden"
             >
-              <div className="px-4 py-3.5 bg-rose-50 border-b border-rose-200 flex items-center gap-2.5">
-                <span className="p-2 rounded-xl bg-rose-100 text-rose-700 shrink-0">
+              <div className="px-4 py-3.5 bg-rose-50 dark:bg-rose-950/75 border-b border-rose-200 dark:border-rose-500/35 flex items-center gap-2.5">
+                <span className="p-2 rounded-xl bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 shrink-0">
                   <AlertTriangle className="w-4 h-4" />
                 </span>
                 <div>
-                  <h3 className="text-sm font-extrabold text-rose-950">
+                  <h3 className="text-sm font-extrabold text-rose-950 dark:text-rose-100">
                     {onRecoverFromBin ? 'Move Archive to Recycle Bin?' : 'Delete Archived Record?'}
                   </h3>
-                  <p className="text-[11px] font-semibold text-rose-800">
+                  <p className="text-[11px] font-semibold text-rose-800 dark:text-rose-200/90">
                     {onRecoverFromBin
                       ? 'Deleted record Recycle Bin me safe rahega'
                       : 'Permission required before deleting'}
@@ -968,18 +968,18 @@ export function ArchiveView({
               </div>
 
               <div className="p-4 space-y-3">
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
-                  <div className="font-bold font-mono-tabular text-slate-950">
+                <div className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700/70 rounded-xl p-3 text-xs space-y-1">
+                  <div className="font-bold font-mono-tabular text-slate-950 dark:text-white">
                     Date: {formatDateDDMMYYYY(pendingDeleteSnap.date)}
                   </div>
-                  <div className="font-mono-tabular text-slate-700">
+                  <div className="font-mono-tabular text-slate-700 dark:text-slate-300">
                     Sold: {formatINR(pendingDeleteSnap.totalSold)} · Bill: ₹{formatINR(pendingDeleteSnap.totalBill)}
                   </div>
-                  <div className="font-mono-tabular text-slate-700">
+                  <div className="font-mono-tabular text-slate-700 dark:text-slate-300">
                     Prize: ₹{formatINR(pendingDeleteSnap.totalPrize)} · Net: ₹{formatINR(pendingDeleteSnap.totalNetPayable)}
                   </div>
                 </div>
-                <p className="text-xs font-medium text-slate-600">
+                <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
                   {onRecoverFromBin
                     ? 'Is archive date ko delete karne ke baad yeh Recycle Bin me chala jayega — aap jab chahein wapas Recover kar sakte hain.'
                     : 'Kya aap sach me is archive record ko delete karna chahte hain?'}
@@ -991,7 +991,7 @@ export function ArchiveView({
                       AppSounds.tap();
                       setPendingDeleteSnap(null);
                     }}
-                    className="px-3.5 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer transition-colors"
+                    className="px-3.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl cursor-pointer transition-colors"
                   >
                     Cancel
                   </button>
@@ -1032,24 +1032,24 @@ export function ArchiveView({
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
               transition={{ type: 'spring', stiffness: 460, damping: 32 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden"
+              className="w-full max-w-sm bg-white dark:bg-[#0D1A32] border border-slate-200 dark:border-rose-500/40 rounded-2xl shadow-2xl overflow-hidden"
             >
-              <div className="px-4 py-3.5 bg-rose-50 border-b border-rose-200 flex items-center gap-2.5">
-                <span className="p-2 rounded-xl bg-rose-100 text-rose-700 shrink-0">
+              <div className="px-4 py-3.5 bg-rose-50 dark:bg-rose-950/75 border-b border-rose-200 dark:border-rose-500/35 flex items-center gap-2.5">
+                <span className="p-2 rounded-xl bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 shrink-0">
                   <AlertTriangle className="w-4 h-4" />
                 </span>
                 <div>
-                  <h3 className="text-sm font-extrabold text-rose-950">
+                  <h3 className="text-sm font-extrabold text-rose-950 dark:text-rose-100">
                     Delete Permanently?
                   </h3>
-                  <p className="text-[11px] font-semibold text-rose-800">
+                  <p className="text-[11px] font-semibold text-rose-800 dark:text-rose-200/90">
                     Recycle Bin se hamesha ke liye hat jayega
                   </p>
                 </div>
               </div>
               <div className="p-4 space-y-3">
-                <p className="text-xs font-medium text-slate-600">
-                  Kya aap <strong>{formatDateDDMMYYYY(pendingPermDeleteSnap.date)}</strong> ko Recycle Bin se permanently delete karna chahte hain?
+                <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Kya aap <strong className="dark:text-white">{formatDateDDMMYYYY(pendingPermDeleteSnap.date)}</strong> ko Recycle Bin se permanently delete karna chahte hain?
                 </p>
                 <div className="flex items-center justify-end gap-2">
                   <button
@@ -1058,7 +1058,7 @@ export function ArchiveView({
                       AppSounds.tap();
                       setPendingPermDeleteSnap(null);
                     }}
-                    className="px-3.5 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
+                    className="px-3.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -1099,21 +1099,21 @@ export function ArchiveView({
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
               transition={{ type: 'spring', stiffness: 460, damping: 32 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden"
+              className="w-full max-w-sm bg-white dark:bg-[#0D1A32] border border-slate-200 dark:border-rose-500/40 rounded-2xl shadow-2xl overflow-hidden"
             >
-              <div className="px-4 py-3.5 bg-rose-50 border-b border-rose-200 flex items-center gap-2.5">
-                <span className="p-2 rounded-xl bg-rose-100 text-rose-700 shrink-0">
+              <div className="px-4 py-3.5 bg-rose-50 dark:bg-rose-950/75 border-b border-rose-200 dark:border-rose-500/35 flex items-center gap-2.5">
+                <span className="p-2 rounded-xl bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 shrink-0">
                   <AlertTriangle className="w-4 h-4" />
                 </span>
                 <div>
-                  <h3 className="text-sm font-extrabold text-rose-950">Empty Recycle Bin?</h3>
-                  <p className="text-[11px] font-semibold text-rose-800">
+                  <h3 className="text-sm font-extrabold text-rose-950 dark:text-rose-100">Empty Recycle Bin?</h3>
+                  <p className="text-[11px] font-semibold text-rose-800 dark:text-rose-200/90">
                     Saare {recycleBin.length} deleted archives permanently hat jayenge
                   </p>
                 </div>
               </div>
               <div className="p-4 space-y-3">
-                <p className="text-xs font-medium text-slate-600">
+                <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
                   Kya aap Recycle Bin ko poori tarah khali karna chahte hain?
                 </p>
                 <div className="flex items-center justify-end gap-2">
@@ -1123,7 +1123,7 @@ export function ArchiveView({
                       AppSounds.tap();
                       setConfirmEmptyBin(false);
                     }}
-                    className="px-3.5 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
+                    className="px-3.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl cursor-pointer"
                   >
                     Cancel
                   </button>

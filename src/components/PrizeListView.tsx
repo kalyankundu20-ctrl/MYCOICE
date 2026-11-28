@@ -72,10 +72,13 @@ function useAnimatedValue(target: number, triggerKey: number, durationMs = 680):
 
 function getRankBadgeClass(rank: string): string {
   const r = rank.toLowerCase();
-  if (r.startsWith('1')) return 'bg-amber-100 text-amber-900 border-amber-300';
-  if (r.startsWith('2')) return 'bg-emerald-100 text-emerald-900 border-emerald-300';
-  if (r.startsWith('3')) return 'bg-sky-100 text-sky-900 border-sky-300';
-  return 'bg-slate-100 text-slate-800 border-slate-200';
+  if (r.startsWith('1'))
+    return 'bg-amber-100 dark:bg-amber-400/20 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-400/45';
+  if (r.startsWith('2'))
+    return 'bg-emerald-100 dark:bg-emerald-400/20 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-400/45';
+  if (r.startsWith('3'))
+    return 'bg-sky-100 dark:bg-sky-400/20 text-sky-900 dark:text-sky-200 border-sky-300 dark:border-sky-400/45';
+  return 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-600/80';
 }
 
 export const PrizeListView = memo(function PrizeListView({
@@ -439,11 +442,11 @@ export const PrizeListView = memo(function PrizeListView({
                     <button
                       type="button"
                       onClick={() => handleCopyPrizeMessage(d.sellerKey, d.waMessage)}
-                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
+                      className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-transparent dark:border-slate-700/70 transition-colors cursor-pointer"
                       title={`Copy ${d.time} ${d.name} prize message`}
                     >
                       {isCopied ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-700" />
+                        <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" />
                       ) : (
                         <Copy className="w-3.5 h-3.5" />
                       )}
@@ -460,7 +463,7 @@ export const PrizeListView = memo(function PrizeListView({
                           d.waUrl
                         );
                       }}
-                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
+                      className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-transparent dark:border-slate-700/70 transition-colors cursor-pointer"
                       title={`Preview ${d.time} ${d.name} prize message`}
                     >
                       <Eye className="w-3.5 h-3.5" />
@@ -478,15 +481,15 @@ export const PrizeListView = memo(function PrizeListView({
         <table className="w-full table-fixed border-collapse">
           <thead>
             <tr className="bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-800 text-emerald-50 text-[9px] sm:text-xs font-bold uppercase tracking-normal sm:tracking-[0.03em]">
-              <th className="w-[8%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-left border-r border-white/10 truncate">TIME</th>
-              <th className="w-[16.5%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-left border-r border-white/10">NAME</th>
-              <th className="w-[11.5%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">NUMBER</th>
-              <th className="w-[8.5%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">RANK</th>
-              <th className="w-[7%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">ITEM</th>
-              <th className="w-[12.5%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-right border-r border-white/10 truncate">PRIZE</th>
-              <th className="w-[10%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-right border-r border-white/10 truncate">VC</th>
-              <th className="w-[9.5%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-right border-r border-white/10 truncate">SVC</th>
-              <th className="w-[16.5%] px-1 sm:px-3 py-2.5 sm:py-3 text-right truncate">TOTAL</th>
+              <th className="w-[7.5%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-left border-r border-white/10 truncate">TIME</th>
+              <th className="w-[15%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-left border-r border-white/10">NAME</th>
+              <th className="w-[11%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">NUMBER</th>
+              <th className="w-[8%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">RANK</th>
+              <th className="w-[6.5%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">ITEM</th>
+              <th className="w-[14.5%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-right border-r border-white/10 truncate">PRIZE</th>
+              <th className="w-[11.5%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-right border-r border-white/10 truncate">VC</th>
+              <th className="w-[9%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-right border-r border-white/10 truncate">SVC</th>
+              <th className="w-[17%] px-1 sm:px-3 py-2.5 sm:py-3 text-right truncate">TOTAL</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200/80 dark:divide-slate-700/45 text-slate-950 dark:text-slate-100 text-[10.5px] sm:text-[13.5px] font-mono-tabular">
@@ -571,20 +574,20 @@ export const PrizeListView = memo(function PrizeListView({
           </tbody>
           {filtered.length > 0 && (
             <tfoot>
-              <tr className="bg-slate-100 dark:bg-slate-800/70 font-extrabold text-[10.5px] sm:text-[13.5px] font-mono-tabular text-slate-950 dark:text-white border-t border-slate-200 dark:border-slate-700/60 align-middle">
+              <tr className="bg-slate-100 dark:bg-[#0D1A32] font-extrabold text-[9.5px] sm:text-[13.5px] font-mono-tabular text-slate-950 dark:text-white border-t border-slate-200 dark:border-slate-700/70 align-middle">
                 <td colSpan={5} className="px-1.5 sm:px-3 py-2.5 sm:py-3 font-sans text-left border-r border-slate-200 dark:border-slate-700/60 truncate">
                   TOTAL ({filtered.length})
                 </td>
-                <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-right border-r border-slate-200 dark:border-slate-700/60 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
+                <td className="px-1 sm:px-2.5 py-2.5 sm:py-3 text-right border-r border-slate-200 dark:border-slate-700/60 tracking-[-0.04em] sm:tracking-normal whitespace-nowrap">
                   {formatINR(totals.prize)}
                 </td>
-                <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-right border-r border-slate-200 dark:border-slate-700/60 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
+                <td className="px-1 sm:px-2.5 py-2.5 sm:py-3 text-right border-r border-slate-200 dark:border-slate-700/60 tracking-[-0.04em] sm:tracking-normal whitespace-nowrap">
                   {formatINR(totals.vc)}
                 </td>
-                <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-right border-r border-slate-200 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
+                <td className="px-1 sm:px-2.5 py-2.5 sm:py-3 text-right border-r border-slate-200 dark:border-slate-700/60 tracking-[-0.04em] sm:tracking-normal whitespace-nowrap">
                   {formatINR(totals.svc)}
                 </td>
-                <td className="px-1 sm:px-3 py-2.5 sm:py-3 text-right text-emerald-800 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
+                <td className="px-1 sm:px-3 py-2.5 sm:py-3 text-right text-emerald-800 dark:text-emerald-300 tracking-[-0.04em] sm:tracking-normal whitespace-nowrap">
                   <span className="hidden sm:inline">₹</span>{formatINR(totals.total)}
                 </td>
               </tr>
@@ -592,14 +595,14 @@ export const PrizeListView = memo(function PrizeListView({
           )}
         </table>
         {filtered.length > visibleLimit && (
-          <div className="px-3 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-center gap-2">
-            <span className="text-xs font-semibold text-slate-600 font-mono-tabular">
+          <div className="px-3 py-2.5 bg-slate-50 dark:bg-slate-950/70 border-t border-slate-200 dark:border-slate-700/60 flex flex-wrap items-center justify-center gap-2">
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 font-mono-tabular">
               Showing {visibleLimit} of {filtered.length} winning tickets
             </span>
             <button
               type="button"
               onClick={() => setVisibleLimit((cur) => cur + 200)}
-              className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-900 cursor-pointer"
+              className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 text-xs font-bold text-slate-900 dark:text-slate-100 cursor-pointer"
             >
               Show +200 more
             </button>
