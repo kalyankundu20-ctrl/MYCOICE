@@ -35,9 +35,10 @@ const FIRESTORE_DATABASE_ID =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
   'ai-studio-kkagencyledger-4009c142-a714-4d4b-9dd5-d98e312a9f6e';
 
-// Use memoryLocalCache() with Firebase v13 default auto-detect transport:
+// Use memoryLocalCache() + HTTP long-polling with 20s timeout:
 // 1. Eliminates IndexedDB multi-tab owner-lease deadlocks on iOS Safari / Android PWA
-// 2. Avoids performance degradation and Safari 6-connection stalls caused by forced long polling
+// 2. Prevents WebChannel streaming stalls behind mobile 5G NATs, proxies, and preview iframes
+//    that otherwise cause "Could not reach Cloud Firestore backend. Backend didn't respond within 10 seconds."
 // (App-level IndexedDB in src/utils/storage.ts already handles 100% of offline local ledger caching.)
 let firestoreInstance: Firestore;
 try {
@@ -45,6 +46,10 @@ try {
     app,
     {
       localCache: memoryLocalCache(),
+      experimentalForceLongPolling: true,
+      experimentalLongPollingOptions: {
+        timeoutSeconds: 20,
+      },
     },
     FIRESTORE_DATABASE_ID
   );
@@ -446,6 +451,15 @@ export const FIRESTORE_FREE_DAILY_WRITE_LIMIT = 20_000;
 export const FIRESTORE_FREE_DAILY_READ_LIMIT = 50_000;
 const FIRESTORE_USAGE_STORAGE_KEY = 'kk_firestore_daily_usage_v1';
 
+export type FirestoreWriteSource =
+  | 'sheets'
+  | 'archives'
+  | 'backup'
+  | 'agency'
+  | 'config'
+  | 'presence'
+  | 'other';
+
 export interface FirestoreDailyUsage {
   quotaDatePst: string;
   writeUnits: number;
@@ -456,6 +470,7 @@ export interface FirestoreDailyUsage {
   lastActivityAt: number;
   quotaExhausted: boolean;
   quotaExhaustedAt: number;
+  bySource: Partial<Record<FirestoreWriteSource, number>>;
 }
 
 export interface FirestoreQuotaResetInfo {
@@ -550,6 +565,7 @@ function createEmptyDailyUsage(quotaDatePst: string): FirestoreDailyUsage {
     lastActivityAt: 0,
     quotaExhausted: false,
     quotaExhaustedAt: 0,
+    bySource: {},
   };
 }
 
@@ -578,7 +594,7 @@ function scheduleUsagePersist(): void {
 export function getFirestoreDailyUsage(): FirestoreDailyUsage {
   const { quotaDatePst } = getFirestoreQuotaResetInfo();
   if (cachedDailyUsage && cachedDailyUsage.quotaDatePst === quotaDatePst) {
-    return { ...cachedDailyUsage };
+    return { ...cachedDailyUsage, bySource: { ...(cachedDailyUsage.bySource || {}) } };
   }
   if (typeof window !== 'undefined') {
     try {
@@ -586,6 +602,13 @@ export function getFirestoreDailyUsage(): FirestoreDailyUsage {
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<FirestoreDailyUsage>;
         if (parsed && parsed.quotaDatePst === quotaDatePst) {
+          const parsedBySource: Partial<Record<FirestoreWriteSource, number>> = {};
+          if (parsed.bySource && typeof parsed.bySource === 'object') {
+            for (const [k, v] of Object.entries(parsed.bySource)) {
+              const num = Math.max(0, Math.floor(Number(v) || 0));
+              if (num > 0) parsedBySource[k as FirestoreWriteSource] = num;
+            }
+          }
           cachedDailyUsage = {
             quotaDatePst,
             writeUnits: Math.max(0, Math.floor(Number(parsed.writeUnits) || 0)),
@@ -596,8 +619,9 @@ export function getFirestoreDailyUsage(): FirestoreDailyUsage {
             lastActivityAt: Number(parsed.lastActivityAt) || 0,
             quotaExhausted: Boolean(parsed.quotaExhausted),
             quotaExhaustedAt: Number(parsed.quotaExhaustedAt) || 0,
+            bySource: parsedBySource,
           };
-          return { ...cachedDailyUsage };
+          return { ...cachedDailyUsage, bySource: { ...parsedBySource } };
         }
       }
     } catch {
@@ -605,22 +629,31 @@ export function getFirestoreDailyUsage(): FirestoreDailyUsage {
     }
   }
   cachedDailyUsage = createEmptyDailyUsage(quotaDatePst);
-  return { ...cachedDailyUsage };
+  return { ...cachedDailyUsage, bySource: {} };
 }
 
-export function recordFirestoreWriteUnits(approxBytes: number, opCount = 1): void {
+export function recordFirestoreWriteUnits(
+  approxBytes: number,
+  opCount = 1,
+  source: FirestoreWriteSource = 'other'
+): void {
   const current = getFirestoreDailyUsage();
   const units = Math.max(opCount, Math.ceil(Math.max(256, approxBytes) / 1024));
   const now = Date.now();
+  const nextBySource: Partial<Record<FirestoreWriteSource, number>> = {
+    ...(current.bySource || {}),
+    [source]: (current.bySource?.[source] || 0) + units,
+  };
   cachedDailyUsage = {
     ...current,
     writeUnits: current.writeUnits + units,
     writeOps: current.writeOps + Math.max(1, opCount),
     firstActivityAt: current.firstActivityAt || now,
     lastActivityAt: now,
+    bySource: nextBySource,
   };
   scheduleUsagePersist();
-  notifyUsageListeners({ ...cachedDailyUsage });
+  notifyUsageListeners({ ...cachedDailyUsage, bySource: { ...nextBySource } });
 }
 
 export function recordFirestoreReadUnits(approxBytes: number, docCount = 1): void {
@@ -636,7 +669,7 @@ export function recordFirestoreReadUnits(approxBytes: number, docCount = 1): voi
     lastActivityAt: now,
   };
   scheduleUsagePersist();
-  notifyUsageListeners({ ...cachedDailyUsage });
+  notifyUsageListeners({ ...cachedDailyUsage, bySource: { ...(cachedDailyUsage.bySource || {}) } });
 }
 
 export function resetLocalFirestoreUsageCounter(): FirestoreDailyUsage {
@@ -649,8 +682,8 @@ export function resetLocalFirestoreUsageCounter(): FirestoreDailyUsage {
       // Ignore storage error
     }
   }
-  notifyUsageListeners({ ...cachedDailyUsage });
-  return { ...cachedDailyUsage };
+  notifyUsageListeners({ ...cachedDailyUsage, bySource: {} });
+  return { ...cachedDailyUsage, bySource: {} };
 }
 
 export function subscribeFirestoreDailyUsage(
@@ -822,14 +855,21 @@ async function testConnection(attempt = 0) {
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       if (attempt < 1) {
+        await recoverFirestoreNetwork();
         window.setTimeout(() => {
           void testConnection(attempt + 1);
-        }, 2500);
+        }, 1500);
         return;
       }
       console.error('Please check your Firebase configuration.');
     }
   }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    void recoverFirestoreNetwork();
+  });
 }
 
 void testConnection();

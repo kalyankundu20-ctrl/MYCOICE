@@ -591,6 +591,25 @@ export function serializeSheetEntries(
 }
 
 /**
+ * Order-independent canonical signature for Seller sheet rows (sorted by row ID).
+ * Prevents ping-pong Firestore writes when Admin & Seller merge rows in different order.
+ */
+export function serializeSheetEntriesCanonical(rows: TicketEntryRow[]): string {
+  const norm = (Array.isArray(rows) ? rows : [])
+    .map((r) => [
+      String(r?.id || ''),
+      String(r?.name || ''),
+      String(r?.item || ''),
+      String(r?.start || ''),
+      String(r?.end || ''),
+      String(r?.qtyOverride || ''),
+      String(r?.rangeOverride || ''),
+    ])
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[3] < b[3] ? -1 : a[3] > b[3] ? 1 : 0));
+  return JSON.stringify(norm);
+}
+
+/**
  * Resolve the signed-in user's role & active session from Firestore.
  */
 export async function loadUserCloudSession(
@@ -847,7 +866,7 @@ export async function syncAdminAgencyState(state: AppState): Promise<void> {
       String(state.winningRaw['1PM'] || '').length +
       String(state.winningRaw['6PM'] || '').length +
       String(state.winningRaw['8PM'] || '').length;
-    recordFirestoreWriteUnits(approxBytes, 1);
+    recordFirestoreWriteUnits(approxBytes, 1, 'agency');
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -1568,7 +1587,7 @@ export async function pushAdminSheetRowsForParty(
       );
     }
     const approxBytes = (e1.length + e6.length + e8.length) * 68 + 512;
-    recordFirestoreWriteUnits(approxBytes, 1);
+    recordFirestoreWriteUnits(approxBytes, 1, 'sheets');
   } catch (err) {
     handleFirestoreError(err, sheetExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -2153,7 +2172,7 @@ export async function saveSellerOwnSheet(
       await setDoc(sheetRef, buildCreatePayload());
     }
     const approxBytes = (e1.length + e6.length + e8.length) * 68 + 512;
-    recordFirestoreWriteUnits(approxBytes, 1);
+    recordFirestoreWriteUnits(approxBytes, 1, 'sheets');
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -2423,7 +2442,7 @@ export async function recordPartyAppOpen(
       openCount: safeCount,
       updatedAt: serverTimestamp(),
     });
-    recordFirestoreWriteUnits(768, 1);
+    recordFirestoreWriteUnits(768, 1, 'presence');
   } catch (err) {
     if (isFirestoreQuotaExceededError(err)) {
       markFirestoreQuotaExceeded();
@@ -5450,9 +5469,10 @@ function buildDesiredLedgerChunks(
 
   for (const sid of sessions) {
     const cleaned = sanitizeChunkRowsForCloud(entries[sid] || []);
+    if (cleaned.length === 0) continue;
     const totalChunks = Math.min(
       ADMIN_LEDGER_MAX_CHUNKS_PER_SESSION,
-      Math.max(1, Math.ceil(cleaned.length / ADMIN_LEDGER_CHUNK_SIZE))
+      Math.ceil(cleaned.length / ADMIN_LEDGER_CHUNK_SIZE)
     );
     for (let idx = 0; idx < totalChunks; idx += 1) {
       const start = idx * ADMIN_LEDGER_CHUNK_SIZE;
@@ -5543,23 +5563,19 @@ function buildSafeArchivePayload(
 }
 
 function computeArchiveSignature(snap: DaySnapshot, inRecycleBin: boolean): string {
-  const e1 = snap.entries?.['1PM']?.length || 0;
-  const e6 = snap.entries?.['6PM']?.length || 0;
-  const e8 = snap.entries?.['8PM']?.length || 0;
+  // Archive snapshots are immutable once saved; omit raw entries.length because local rows
+  // can contain trailing blank rows or >760KB uncapped rows while cloud docs store sanitized/capped rows.
   return JSON.stringify([
     snap.id,
-    snap.date,
-    snap.savedAt,
+    sanitizeIsoDate(snap.date),
+    String(snap.savedAt || '').slice(0, 64),
     snap.deletedAt || '',
-    snap.trigger,
+    sanitizeArchiveTrigger(snap.trigger),
     inRecycleBin ? 1 : 0,
-    snap.totalSold,
-    snap.totalBill,
-    snap.totalPrize,
-    snap.totalNetPayable,
-    e1,
-    e6,
-    e8,
+    Number(snap.totalSold) || 0,
+    Number(snap.totalBill) || 0,
+    Number(snap.totalPrize) || 0,
+    Number(snap.totalNetPayable) || 0,
   ]);
 }
 
@@ -5824,11 +5840,34 @@ export async function syncAdminPrivateConfigCloud(
   const extraNames = sanitizeStringList(state.extraNames, 100);
 
   let existsNow = false;
+  let existingData: Record<string, unknown> | null = null;
   try {
     const snap = await getDoc(ref);
     existsNow = snap.exists();
+    if (existsNow) {
+      existingData = snap.data() as Record<string, unknown>;
+    }
   } catch {
     existsNow = false;
+  }
+
+  // Skip Firestore write completely if remote private config already matches 100%
+  if (existsNow && existingData) {
+    const remoteWhatsapp = typeof existingData.whatsappNumber === 'string' ? existingData.whatsappNumber : '';
+    const remoteAutoArchive = Boolean(existingData.autoArchiveDaily);
+    const remotePaused =
+      typeof existingData.pausedAutoArchiveDate === 'string' ? existingData.pausedAutoArchiveDate : '';
+    const remoteExtras = Array.isArray(existingData.extraNames)
+      ? existingData.extraNames.map((n) => String(n || '').trim()).filter(Boolean)
+      : [];
+    if (
+      remoteWhatsapp === whatsappNumber &&
+      remoteAutoArchive === autoArchiveDaily &&
+      remotePaused === pausedAutoArchiveDate &&
+      JSON.stringify(remoteExtras) === JSON.stringify(extraNames)
+    ) {
+      return;
+    }
   }
 
   try {
@@ -5851,6 +5890,7 @@ export async function syncAdminPrivateConfigCloud(
         updatedAt: serverTimestamp(),
       });
     }
+    recordFirestoreWriteUnits(768 + JSON.stringify(extraNames).length, 1, 'config');
   } catch (err) {
     handleFirestoreError(err, existsNow ? OperationType.UPDATE : OperationType.CREATE, ref.path);
   }
@@ -5953,7 +5993,7 @@ export async function syncAdminLedgerChunksCloud(
           }
           knownChunkIds.add(chunk.chunkId);
           knownChunkSigs[chunk.chunkId] = chunk.sig;
-          recordFirestoreWriteUnits(compactRows.length * 90 + 640, 1);
+          recordFirestoreWriteUnits(compactRows.length * 90 + 640, 1, 'backup');
         } catch (err) {
           handleFirestoreError(err, existed ? OperationType.UPDATE : OperationType.CREATE, ref.path);
         }
@@ -6106,7 +6146,7 @@ export async function syncAdminArchivesCloud(
           }
           knownArchiveDocIds.add(docId);
           knownArchiveSigs[docId] = sig;
-          recordFirestoreWriteUnits(JSON.stringify(payload).length + 640, 1);
+          recordFirestoreWriteUnits(JSON.stringify(payload).length + 640, 1, 'archives');
         } catch (err) {
           handleFirestoreError(err, existed ? OperationType.UPDATE : OperationType.CREATE, ref.path);
         }

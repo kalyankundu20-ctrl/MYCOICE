@@ -89,6 +89,7 @@ import {
   savePartyArchiveCloud,
   savePublicAnnouncementCloud,
   serializeSheetEntries,
+  serializeSheetEntriesCanonical,
   subscribeAdminParties,
   subscribeAdminPartyPrivates,
   subscribeAdminSheets,
@@ -1962,6 +1963,12 @@ export default function App() {
       for (const staleSheet of staleSheetsToClear) {
         const party = partyById.get(staleSheet.partyId);
         if (!party) continue;
+        // Skip Firestore write if the stale previous-day sheet is already empty (0 rows)
+        const hasAnyStaleRows =
+          (staleSheet.entries1PM?.length || 0) > 0 ||
+          (staleSheet.entries6PM?.length || 0) > 0 ||
+          (staleSheet.entries8PM?.length || 0) > 0;
+        if (!hasAnyStaleRows) continue;
         void pushAdminSheetRowsForParty(
           adminUid,
           party,
@@ -2120,8 +2127,10 @@ export default function App() {
       window.localStorage.setItem(
         `kk-admin-vault-meta:v1:${agencyId}`,
         JSON.stringify({
+          sigVersion: 2,
           ownerUid,
           syncedAtMs: Date.now(),
+          privateConfigSig: lastPrivateConfigSigRef.current || '',
           chunkSigs: adminChunkSigsRef.current,
           chunkIds: Array.from(adminChunkIdsRef.current),
           archiveSigs: adminArchiveSigsRef.current,
@@ -2191,8 +2200,10 @@ export default function App() {
             const rawMeta = window.localStorage.getItem(`kk-admin-vault-meta:v1:${agencyId}`);
             if (rawMeta) {
               const meta = JSON.parse(rawMeta) as {
+                sigVersion?: number;
                 ownerUid?: string;
                 syncedAtMs?: number;
+                privateConfigSig?: string;
                 chunkSigs?: Record<string, string>;
                 chunkIds?: string[];
                 archiveSigs?: Record<string, string>;
@@ -2205,6 +2216,7 @@ export default function App() {
               const metaArchiveCount = metaDocIds.length;
               if (
                 meta &&
+                meta.sigVersion === 2 &&
                 meta.ownerUid === ownerUid &&
                 typeof meta.syncedAtMs === 'number' &&
                 meta.syncedAtMs > 0 &&
@@ -2219,6 +2231,9 @@ export default function App() {
                   adminChunkIdsRef.current = new Set(Array.isArray(meta.chunkIds) ? meta.chunkIds : []);
                   adminArchiveSigsRef.current = { ...(meta.archiveSigs || {}) };
                   adminArchiveDocIdsRef.current = new Set(metaDocIds);
+                  if (typeof meta.privateConfigSig === 'string' && meta.privateConfigSig) {
+                    lastPrivateConfigSigRef.current = meta.privateConfigSig;
+                  }
                   vaultHydratedKeyRef.current = sessionVaultKey;
                   setAdminVaultHydrated(true);
                   return;
@@ -2264,11 +2279,20 @@ export default function App() {
         vault.history = cleanVaultHistory;
         vault.recycleBin = cleanVaultRecycleBin;
 
-        // Seed incremental chunk & archive tracking maps from Firestore snapshot
+        // Seed incremental chunk, archive & private-config tracking maps from Firestore snapshot
+        // so opening the app to view never triggers redundant writes.
         adminChunkSigsRef.current = { ...vault.chunkSigs };
         adminChunkIdsRef.current = new Set(vault.chunkIds);
         adminArchiveSigsRef.current = { ...vault.archiveSigs };
         adminArchiveDocIdsRef.current = new Set(vault.archiveDocIds);
+        if (vault.privateConfig) {
+          lastPrivateConfigSigRef.current = JSON.stringify({
+            whatsappNumber: vault.privateConfig.whatsappNumber || '',
+            autoArchiveDaily: Boolean(vault.privateConfig.autoArchiveDaily),
+            pausedAutoArchiveDate: vault.privateConfig.pausedAutoArchiveDate || '',
+            extraNames: vault.privateConfig.extraNames || [],
+          });
+        }
         if (zombieIdsToDelete.length > 0) {
           void deleteAdminArchivesByIdCloud(
             zombieIdsToDelete,
@@ -2568,7 +2592,7 @@ export default function App() {
       return;
     }
     const resolvedTheme = resolveThemeOption(state.config.theme).id;
-    const sig = JSON.stringify({
+    const sigPayload = {
       date: state.date,
       limitThreshold: state.config.limitThreshold,
       sellerLimitThreshold: state.config.sellerLimitThreshold ?? 20,
@@ -2578,7 +2602,24 @@ export default function App() {
       winning6PM: state.winningRaw['6PM'],
       winning8PM: state.winningRaw['8PM'],
       theme: resolvedTheme,
+    };
+    const sig = JSON.stringify(sigPayload);
+    const remoteAgencySig = JSON.stringify({
+      date: cloudAgency.date || '',
+      limitThreshold: cloudAgency.limitThreshold,
+      sellerLimitThreshold: cloudAgency.sellerLimitThreshold ?? 20,
+      excludedPrizeNames: cloudAgency.excludedPrizeNames || [],
+      itemOptions: cloudAgency.itemOptions || [],
+      winning1PM: cloudAgency.winning1PM || '',
+      winning6PM: cloudAgency.winning6PM || '',
+      winning8PM: cloudAgency.winning8PM || '',
+      theme: resolveThemeOption(cloudAgency.theme).id,
     });
+    // Zero writes on view/reload when Firestore agency doc already matches local state
+    if (sig === remoteAgencySig) {
+      lastAgencySigRef.current = sig;
+      return;
+    }
     const agencyDateDrifted = Boolean(cloudAgency.date && state.date && cloudAgency.date !== state.date);
     const agencyThemeDrifted = !cloudAgency.theme || cloudAgency.theme !== resolvedTheme;
     if (sig === lastAgencySigRef.current && !agencyDateDrifted && !agencyThemeDrifted) return;
@@ -2592,10 +2633,27 @@ export default function App() {
       ) {
         return;
       }
-      void syncAdminAgencyState(latestStateRef.current)
+      const snapshotState = latestStateRef.current;
+      const syncedTheme = resolveThemeOption(snapshotState.config.theme).id;
+      void syncAdminAgencyState(snapshotState)
         .then(() => {
           lastAgencySigRef.current = sig;
-          setCloudAgency((prev) => (prev ? { ...prev, theme: resolvedTheme } : prev));
+          setCloudAgency((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  date: snapshotState.date,
+                  limitThreshold: snapshotState.config.limitThreshold,
+                  sellerLimitThreshold: snapshotState.config.sellerLimitThreshold ?? 20,
+                  excludedPrizeNames: snapshotState.config.excludedPrizeNames,
+                  itemOptions: snapshotState.config.itemOptions,
+                  winning1PM: snapshotState.winningRaw['1PM'],
+                  winning6PM: snapshotState.winningRaw['6PM'],
+                  winning8PM: snapshotState.winningRaw['8PM'],
+                  theme: syncedTheme,
+                }
+              : prev
+          );
         })
         .catch((err) => {
           if (!isFirestoreQuotaExceededError(err)) {
@@ -2651,7 +2709,11 @@ export default function App() {
         cloudSession.ownerUid,
         latestStateRef.current,
         cloudSession.agencyId
-      ).catch(() => {});
+      )
+        .then(() => {
+          persistAdminVaultMetaLocal(cloudSession.agencyId, cloudSession.ownerUid);
+        })
+        .catch(() => {});
     }, 1000);
 
     return () => window.clearTimeout(timer);
@@ -2664,6 +2726,7 @@ export default function App() {
     state.config.autoArchiveDaily,
     state.config.pausedAutoArchiveDate,
     state.extraNames,
+    persistAdminVaultMetaLocal,
   ]);
 
   // Admin -> Cloud Vault Sync: Admin-owned 1PM, 6PM & 8PM Ledger Backup (Chunked, Incremental)
@@ -3393,22 +3456,29 @@ export default function App() {
         const clean6 = sanitizeSheetEntriesForCloud(sliced['6PM'], party.name);
         const clean8 = sanitizeSheetEntriesForCloud(sliced['8PM'], party.name);
         const sig = serializeSheetEntries(clean1, clean6, clean8);
+        const localHasRows = clean1.length > 0 || clean6.length > 0 || clean8.length > 0;
         const remoteSheet = cloudSheetsByPartyId.get(party.partyId);
-        const dateChanged = Boolean(remoteSheet && remoteSheet.date !== currState.date);
-        const nameChanged = Boolean(remoteSheet && remoteSheet.partyName !== party.name);
 
         if (remoteSheet) {
           const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], party.name);
           const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], party.name);
           const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], party.name);
+          const remoteHasRows = rem1.length > 0 || rem6.length > 0 || rem8.length > 0;
+          // Don't waste a write just to stamp a new date onto an already-empty sheet
+          const dateChanged = Boolean(
+            remoteSheet.date !== currState.date && (localHasRows || remoteHasRows)
+          );
+          const nameChanged = Boolean(remoteSheet.partyName !== party.name);
+
+          // Compare order-insensitively by row ID so Admin/Seller merge order never causes view-time ping-pong writes
           const changedSessions: SessionId[] = [];
-          if (serializeSheetEntries(clean1, [], []) !== serializeSheetEntries(rem1, [], [])) {
+          if (serializeSheetEntriesCanonical(clean1) !== serializeSheetEntriesCanonical(rem1)) {
             changedSessions.push('1PM');
           }
-          if (serializeSheetEntries([], clean6, []) !== serializeSheetEntries([], rem6, [])) {
+          if (serializeSheetEntriesCanonical(clean6) !== serializeSheetEntriesCanonical(rem6)) {
             changedSessions.push('6PM');
           }
-          if (serializeSheetEntries([], [], clean8) !== serializeSheetEntries([], [], rem8)) {
+          if (serializeSheetEntriesCanonical(clean8) !== serializeSheetEntriesCanonical(rem8)) {
             changedSessions.push('8PM');
           }
           // Skip write completely if remote Firestore sheet already matches 100%
@@ -3434,7 +3504,7 @@ export default function App() {
               changedSessions.length > 0 ? changedSessions : undefined
             ).catch(() => {});
           }
-        } else {
+        } else if (localHasRows) {
           lastCloudSheetSigRef.current[party.partyId] = sig;
           lastAdminPushSigRef.current[party.partyId] = sig;
           void pushAdminSheetRowsForParty(

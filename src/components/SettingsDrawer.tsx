@@ -258,6 +258,22 @@ export function SettingsDrawer({
                       <span>{writeRemaining.toLocaleString()} WU bacha</span>
                       <span>{usage.writeOps.toLocaleString()} saves today</span>
                     </div>
+                    {(() => {
+                      const src = usage.bySource || {};
+                      const parts: string[] = [];
+                      if ((src.sheets || 0) > 0) parts.push(`Sheets: ${(src.sheets || 0).toLocaleString()}`);
+                      if ((src.archives || 0) > 0) parts.push(`Archives: ${(src.archives || 0).toLocaleString()}`);
+                      if ((src.backup || 0) > 0) parts.push(`Backup: ${(src.backup || 0).toLocaleString()}`);
+                      const settingsWu = (src.agency || 0) + (src.config || 0);
+                      if (settingsWu > 0) parts.push(`Settings: ${settingsWu.toLocaleString()}`);
+                      if ((src.presence || 0) > 0) parts.push(`Opens: ${(src.presence || 0).toLocaleString()}`);
+                      if (parts.length === 0) return null;
+                      return (
+                        <div className="text-[10px] font-mono-tabular text-slate-500 dark:text-slate-400 pt-0.5 truncate">
+                          {parts.join(' · ')}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Quick Stats Grid */}
