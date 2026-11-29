@@ -321,24 +321,7 @@ export const AppShell = memo(function AppShell({
                 </label>
               </div>
 
-              {/* Animated Maa Kali PNG beside KK Agency (matches Google Sheet icon size) */}
-              <div
-                className="lg:hidden kk-kali-emblem w-9 h-9 min-[390px]:w-9.5 min-[390px]:h-9.5 sm:w-10 sm:h-10 shrink-0 ml-0.5"
-                title="Maa Kali"
-              >
-                <span className="kk-kali-aura" aria-hidden="true" />
-                <span className="kk-kali-rays" aria-hidden="true" />
-                <img
-                  src="/maa-kali-face.png"
-                  alt="Maa Kali"
-                  decoding="async"
-                  className="kk-kali-img"
-                />
-              </div>
-            </div>
-
-            {/* Right Action Cluster: Uniform Glass Tiles (Ad · Sheet · IDs · Settings) */}
-            <div className="flex items-center gap-1 min-[390px]:gap-1.5 sm:gap-2 shrink-0">
+              {/* Advertisement / Broadcast Button swapped into Maa Tara position beside KK Agency */}
               {onOpenAnnouncement && (
                 <button
                   type="button"
@@ -348,10 +331,50 @@ export const AppShell = memo(function AppShell({
                   }}
                   aria-label="Advertisement & Urgent Message"
                   title="Advertisement, Offer & Urgent Message"
-                  className="relative inline-flex items-center justify-center gap-1 w-9 min-[390px]:w-9.5 sm:w-auto h-9 min-[390px]:h-9.5 sm:h-10 sm:px-3 text-xs font-extrabold text-amber-200 bg-amber-400/16 hover:bg-amber-400/26 border border-amber-300/35 rounded-xl transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+                  className="lg:hidden relative inline-flex items-center justify-center gap-1 w-9 min-[390px]:w-9.5 sm:w-auto h-9 min-[390px]:h-9.5 sm:h-10 sm:px-3 text-xs font-extrabold text-amber-200 bg-amber-400/16 hover:bg-amber-400/26 border border-amber-300/35 rounded-xl transition-colors duration-100 whitespace-nowrap shrink-0 ml-0.5 cursor-pointer shadow-xs"
                 >
                   <Megaphone className="w-[17px] h-[17px] shrink-0 text-amber-300" aria-hidden="true" />
                   <span className="hidden sm:inline">Ad</span>
+                  {announcementActive && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-300 animate-pulse"
+                    />
+                  )}
+                </button>
+              )}
+            </div>
+
+            {/* Right Action Cluster: Maa Tara (swapped) · Sheet · IDs · Settings */}
+            <div className="flex items-center gap-1 min-[390px]:gap-1.5 sm:gap-2 shrink-0">
+              {/* Animated Maa Tara Emblem swapped into Advertisement button position */}
+              <div
+                className="lg:hidden kk-kali-emblem w-9 h-9 min-[390px]:w-9.5 min-[390px]:h-9.5 sm:w-10 sm:h-10 shrink-0"
+                title="জয় মা তারা"
+              >
+                <span className="kk-kali-aura" aria-hidden="true" />
+                <span className="kk-kali-rays" aria-hidden="true" />
+                <img
+                  src="/maa-kali-face.png"
+                  alt="জয় মা তারা"
+                  decoding="async"
+                  className="kk-kali-img"
+                />
+              </div>
+
+              {onOpenAnnouncement && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    onOpenAnnouncement();
+                  }}
+                  aria-label="Advertisement & Urgent Message"
+                  title="Advertisement, Offer & Urgent Message"
+                  className="hidden lg:inline-flex relative items-center justify-center gap-1 h-10 px-3 text-xs font-extrabold text-amber-200 bg-amber-400/16 hover:bg-amber-400/26 border border-amber-300/35 rounded-xl transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+                >
+                  <Megaphone className="w-[17px] h-[17px] shrink-0 text-amber-300" aria-hidden="true" />
+                  <span>Ad</span>
                   {announcementActive && (
                     <span
                       aria-hidden="true"

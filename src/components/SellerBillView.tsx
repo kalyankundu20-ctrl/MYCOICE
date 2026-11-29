@@ -359,16 +359,23 @@ export const SellerBillView = memo(function SellerBillView({
             ₹{formatINR(totals.fresh)}
           </div>
         </div>
-        <div className="col-span-2 lg:col-span-1 kk-brand-gradient kk-kpi-net text-white rounded-xl sm:rounded-2xl px-2.5 py-2.5 sm:px-4 sm:py-3.5 flex items-center justify-between gap-1.5 sm:gap-2.5 text-center">
+        <div className="col-span-2 lg:col-span-1 kk-brand-gradient kk-kpi-net text-white rounded-xl sm:rounded-2xl px-2 py-2 sm:px-4 sm:py-3 flex items-center justify-between gap-1.5 sm:gap-2.5 text-center">
           <div
-            aria-label="জয় মা তারা"
-            className="kk-joy-ma-tara shrink-0 lg:px-1.5 lg:py-0.5"
+            aria-label="জয় মা তারা"
+            className="kk-joy-ma-tara shrink-0 !px-2 !py-1 lg:!px-1.5 lg:!py-0.5"
           >
-            <span className="flex items-center gap-1">
-              <span className="kk-joy-ma-tara-dot" aria-hidden="true" />
-              <span className="kk-joy-ma-tara-text text-[11px] sm:text-[13px] lg:text-[10px] xl:text-[11px] font-black leading-tight tracking-wide">
-                জয় মা তারা
-              </span>
+            <span className="kk-kali-emblem w-6 h-6 min-[390px]:w-7 min-[390px]:h-7 sm:w-8 sm:h-8 lg:w-6 lg:h-6 xl:w-7 xl:h-7 shrink-0" aria-hidden="true">
+              <span className="kk-kali-aura" />
+              <span className="kk-kali-rays" />
+              <img
+                src="/maa-kali-face.png"
+                alt=""
+                decoding="async"
+                className="kk-kali-img"
+              />
+            </span>
+            <span className="kk-joy-ma-tara-text text-[10px] min-[390px]:text-[10.5px] sm:text-[12px] lg:text-[9px] xl:text-[10.5px] font-black leading-tight tracking-wide">
+              জয় মা তারা
             </span>
           </div>
 
@@ -390,14 +397,21 @@ export const SellerBillView = memo(function SellerBillView({
           </div>
 
           <div
-            aria-label="জয় মা তারা"
-            className="kk-joy-ma-tara kk-joy-ma-tara-right shrink-0 lg:px-1.5 lg:py-0.5"
+            aria-label="জয় মা তারা"
+            className="kk-joy-ma-tara kk-joy-ma-tara-right shrink-0 !px-2 !py-1 lg:!px-1.5 lg:!py-0.5"
           >
-            <span className="flex items-center gap-1">
-              <span className="kk-joy-ma-tara-text text-[11px] sm:text-[13px] lg:text-[10px] xl:text-[11px] font-black leading-tight tracking-wide">
-                জয় মা তারা
-              </span>
-              <span className="kk-joy-ma-tara-dot" aria-hidden="true" />
+            <span className="kk-kali-emblem w-6 h-6 min-[390px]:w-7 min-[390px]:h-7 sm:w-8 sm:h-8 lg:w-6 lg:h-6 xl:w-7 xl:h-7 shrink-0" aria-hidden="true">
+              <span className="kk-kali-aura" />
+              <span className="kk-kali-rays" />
+              <img
+                src="/maa-kali-face.png"
+                alt=""
+                decoding="async"
+                className="kk-kali-img"
+              />
+            </span>
+            <span className="kk-joy-ma-tara-text text-[10px] min-[390px]:text-[10.5px] sm:text-[12px] lg:text-[9px] xl:text-[10.5px] font-black leading-tight tracking-wide">
+              জয় মা তারা
             </span>
           </div>
         </div>
