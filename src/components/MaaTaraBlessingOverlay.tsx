@@ -4,7 +4,8 @@ import { AppSounds, isSoundEnabled } from '../utils/sound';
 
 const BLESSING_EVENT_NAME = 'kk-maa-tara-blessing';
 const MAA_TARA_YT_VIDEO_ID = 'BDpSAqm_h7Q';
-const OVERLAY_DURATION_MS = 5200;
+const FALLBACK_OVERLAY_DURATION_MS = 5200;
+const FADE_OUT_MS = 450;
 
 interface YTPlayerInstance {
   playVideo: () => void;
@@ -223,15 +224,29 @@ interface SparkleSpec {
 export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
   const [burstId, setBurstId] = useState(0);
   const [visible, setVisible] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [tonePlaying, setTonePlaying] = useState(false);
   const [needsDirectTap, setNeedsDirectTap] = useState(false);
 
   const hideTimerRef = useRef<number | null>(null);
+  const fadeTimerRef = useRef<number | null>(null);
   const playCheckTimerRef = useRef<number | null>(null);
   const ytHostRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
   const ytReadyRef = useRef(false);
   const pendingPlayRef = useRef(false);
+  const visibleRef = useRef(false);
+
+  const clearHideTimers = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+    if (fadeTimerRef.current !== null) {
+      window.clearTimeout(fadeTimerRef.current);
+      fadeTimerRef.current = null;
+    }
+  }, []);
 
   const clearPlayCheckTimer = useCallback(() => {
     if (playCheckTimerRef.current !== null) {
@@ -239,6 +254,29 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
       playCheckTimerRef.current = null;
     }
   }, []);
+
+  const dismissOverlaySmoothly = useCallback(() => {
+    clearHideTimers();
+    if (!visibleRef.current) return;
+    setClosing(true);
+    fadeTimerRef.current = window.setTimeout(() => {
+      fadeTimerRef.current = null;
+      visibleRef.current = false;
+      setVisible(false);
+      setClosing(false);
+    }, FADE_OUT_MS);
+  }, [clearHideTimers]);
+
+  const scheduleFallbackHide = useCallback(
+    (delayMs = FALLBACK_OVERLAY_DURATION_MS) => {
+      clearHideTimers();
+      hideTimerRef.current = window.setTimeout(() => {
+        hideTimerRef.current = null;
+        dismissOverlaySmoothly();
+      }, delayMs);
+    },
+    [clearHideTimers, dismissOverlaySmoothly]
+  );
 
   const stopTone = useCallback(() => {
     clearPlayCheckTimer();
@@ -250,19 +288,26 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
     } catch {
       // ignore
     }
-  }, [clearPlayCheckTimer]);
+    dismissOverlaySmoothly();
+  }, [clearPlayCheckTimer, dismissOverlaySmoothly]);
 
   const startTonePlayback = useCallback(() => {
-    if (!isSoundEnabled()) return;
+    if (!isSoundEnabled()) {
+      scheduleFallbackHide(FALLBACK_OVERLAY_DURATION_MS);
+      return;
+    }
     const player = ytPlayerRef.current;
     if (!player || !ytReadyRef.current) {
       pendingPlayRef.current = true;
+      // Safety net in case YouTube IFrame API is blocked/offline
+      scheduleFallbackHide(6500);
       return;
     }
 
     pendingPlayRef.current = false;
     setNeedsDirectTap(false);
     clearPlayCheckTimer();
+    clearHideTimers();
 
     try {
       player.unMute();
@@ -271,6 +316,7 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
       player.playVideo();
     } catch {
       AppSounds.maaTaraChime();
+      scheduleFallbackHide(FALLBACK_OVERLAY_DURATION_MS);
       return;
     }
 
@@ -287,7 +333,7 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
         setNeedsDirectTap(true);
       }
     }, 1500);
-  }, [clearPlayCheckTimer]);
+  }, [clearHideTimers, clearPlayCheckTimer, scheduleFallbackHide]);
 
   // Pre-mount official YouTube IFrame Player once so Maa Tara tone starts instantly on tap
   useEffect(() => {
@@ -320,14 +366,26 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
             },
             onStateChange: (ev) => {
               if (cancelled) return;
-              if (ev.data === 1) {
-                // PLAYING
-                clearPlayCheckTimer();
-                setNeedsDirectTap(false);
-                setTonePlaying(true);
+              if (ev.data === 1 || ev.data === 3) {
+                // PLAYING or BUFFERING — keep full-screen Joba Phul + Maa Tara photo alive for the entire tone!
+                clearHideTimers();
+                if (ev.data === 1) {
+                  clearPlayCheckTimer();
+                  setNeedsDirectTap(false);
+                  setTonePlaying(true);
+                  if (!visibleRef.current) {
+                    visibleRef.current = true;
+                    setClosing(false);
+                    setBurstId((prev) => prev + 1);
+                    setVisible(true);
+                  } else {
+                    setClosing(false);
+                  }
+                }
               } else if (ev.data === 0 || ev.data === 2) {
-                // ENDED or PAUSED
+                // ENDED or PAUSED — gracefully end full-screen Joba Phul + Maa Tara photo
                 setTonePlaying(false);
+                dismissOverlaySmoothly();
               }
             },
             onError: () => {
@@ -335,10 +393,11 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
               clearPlayCheckTimer();
               setTonePlaying(false);
               setNeedsDirectTap(false);
-              // Offline fallback: play gentle auspicious temple bell chime
-              if (pendingPlayRef.current) {
+              // Offline fallback: play gentle auspicious temple bell chime and auto-close after 5.2s
+              if (pendingPlayRef.current || visibleRef.current) {
                 pendingPlayRef.current = false;
                 AppSounds.maaTaraChime();
+                scheduleFallbackHide(FALLBACK_OVERLAY_DURATION_MS);
               }
             },
           },
@@ -352,6 +411,7 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
     return () => {
       cancelled = true;
       clearPlayCheckTimer();
+      clearHideTimers();
       ytReadyRef.current = false;
       try {
         ytPlayerRef.current?.destroy();
@@ -360,42 +420,35 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
       }
       ytPlayerRef.current = null;
     };
-  }, [clearPlayCheckTimer, startTonePlayback]);
+  }, [clearHideTimers, clearPlayCheckTimer, dismissOverlaySmoothly, scheduleFallbackHide, startTonePlayback]);
 
   useEffect(() => {
     const onTrigger = () => {
+      clearHideTimers();
+      visibleRef.current = true;
+      setClosing(false);
       setBurstId((prev) => prev + 1);
       setVisible(true);
       startTonePlayback();
-
-      if (hideTimerRef.current !== null) {
-        window.clearTimeout(hideTimerRef.current);
-      }
-      hideTimerRef.current = window.setTimeout(() => {
-        hideTimerRef.current = null;
-        setVisible(false);
-      }, OVERLAY_DURATION_MS);
     };
 
     window.addEventListener(BLESSING_EVENT_NAME, onTrigger);
     return () => {
       window.removeEventListener(BLESSING_EVENT_NAME, onTrigger);
-      if (hideTimerRef.current !== null) {
-        window.clearTimeout(hideTimerRef.current);
-      }
+      clearHideTimers();
     };
-  }, [startTonePlayback]);
+  }, [clearHideTimers, startTonePlayback]);
 
-  // Deterministic rich shower layout (38 full-screen falling hibiscus flowers + 14 center mandala burst flowers)
+  // Deterministic rich shower layout (38 full-screen continuously falling hibiscus flowers + 14 center mandala burst flowers)
   const fallingFlowers = useMemo<FallingFlowerSpec[]>(() => {
     const list: FallingFlowerSpec[] = [];
     const count = 38;
     for (let i = 0; i < count; i++) {
       const seed = (i * 37 + 13) % 100;
       const leftPct = ((i / count) * 96 + (seed % 7) * 0.6) % 98;
-      const size = 28 + ((i * 11) % 34);
-      const delayMs = (i % 10) * 180 + ((i * 29) % 220);
-      const durationMs = 2800 + ((i * 173) % 1600);
+      const size = 30 + ((i * 11) % 34);
+      const durationMs = 3600 + ((i * 197) % 2200);
+      const delayMs = ((i * 211) % durationMs);
       const swayPx = (i % 2 === 0 ? 1 : -1) * (18 + (seed % 34));
       const rotStart = -35 + (seed % 70);
       const rotEnd = rotStart + (i % 2 === 0 ? 1 : -1) * (160 + (seed % 180));
@@ -409,13 +462,13 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
     const count = 14;
     for (let i = 0; i < count; i++) {
       const angle = (i / count) * Math.PI * 2;
-      const radius = i % 2 === 0 ? 148 : 112;
+      const radius = i % 2 === 0 ? 175 : 138;
       list.push({
         id: i,
         tx: Math.round(Math.cos(angle) * radius),
         ty: Math.round(Math.sin(angle) * radius),
         size: i % 2 === 0 ? 44 : 34,
-        delayMs: (i % 4) * 55,
+        delayMs: (i % 4) * 160,
         rot: Math.round((angle * 180) / Math.PI) + 90,
       });
     }
@@ -470,17 +523,17 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
         />
       </div>
 
-      {/* Compact Stop Pill while "Jay Tara Jay Maa Tara" tone is actively playing */}
-      {tonePlaying && !needsDirectTap && (
-        <div className="fixed left-1/2 -translate-x-1/2 bottom-[calc(5.2rem+env(safe-area-inset-bottom))] lg:bottom-5 z-[125]">
+      {/* Compact Stop Pill while "Jay Tara Jay Maa Tara" tone & animation are active */}
+      {(tonePlaying || visible) && !needsDirectTap && (
+        <div className="fixed left-1/2 -translate-x-1/2 bottom-[calc(5.2rem+env(safe-area-inset-bottom))] lg:bottom-6 z-[126]">
           <button
             type="button"
             onClick={stopTone}
-            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#240914]/95 border border-amber-300/55 text-amber-100 shadow-lg text-xs font-extrabold cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#240914]/95 border border-amber-300/65 text-amber-100 shadow-2xl text-xs font-extrabold cursor-pointer active:scale-95 transition-transform"
           >
-            <HibiscusSvg size={16} />
+            <HibiscusSvg size={18} />
             <span>জয় মা তারা</span>
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600/90 text-white text-[10px]">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-600/95 text-white text-[10px]">
               <VolumeX className="w-3 h-3" />
               <span>Stop</span>
             </span>
@@ -488,14 +541,14 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
         </div>
       )}
 
-      {/* Full-screen GPU-Accelerated Hibiscus (🌺) Flower Shower Overlay */}
+      {/* Full-screen GPU-Accelerated Hibiscus (🌺 জবা ফুল) Shower + Maa Tara Portrait Overlay */}
       {visible && burstId > 0 && (
         <div
           key={burstId}
           aria-live="polite"
           aria-label="জয় মা তারা"
           style={{ contain: 'strict' }}
-          className="fixed inset-0 z-[120] pointer-events-none overflow-hidden select-none"
+          className={`kk-blessing-overlay ${closing ? 'kk-blessing-closing' : ''} fixed inset-0 z-[120] pointer-events-none overflow-hidden select-none`}
         >
           {/* Warm sacred crimson-gold glow backdrop */}
           <div className="kk-blessing-backdrop absolute inset-0" />
@@ -515,7 +568,7 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
             />
           ))}
 
-          {/* Full-screen cascading red Hibiscus (🌺 জবা ফুল) flower shower */}
+          {/* Full-screen continuously cascading red Hibiscus (🌺 জবা ফুল) flower shower */}
           {fallingFlowers.map((fl) => (
             <div
               key={fl.id}
@@ -535,8 +588,8 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
             </div>
           ))}
 
-          {/* Center Divine Maa Tara Medallion + Radial Hibiscus Mandala Burst */}
-          <div className="absolute inset-0 flex items-center justify-center">
+          {/* Center Divine Maa Tara Portrait Photo + Continuous Radial Hibiscus Mandala Burst */}
+          <div className="absolute inset-0 flex items-center justify-center px-4">
             {burstFlowers.map((bf) => (
               <div
                 key={bf.id}
@@ -554,8 +607,8 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
               </div>
             ))}
 
-            <div className="kk-blessing-center flex flex-col items-center justify-center text-center px-6 py-5 rounded-3xl">
-              <div className="relative kk-kali-emblem w-24 h-24 sm:w-28 sm:h-28 mb-2.5">
+            <div className="kk-blessing-center flex flex-col items-center justify-center text-center px-7 py-6 rounded-3xl">
+              <div className="relative kk-kali-emblem w-40 h-40 sm:w-48 sm:h-48 mb-3.5">
                 <span className="kk-kali-aura" />
                 <span className="kk-kali-rays" />
                 <img
@@ -566,11 +619,11 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
               </div>
 
               <div className="flex items-center gap-2.5">
-                <HibiscusSvg size={28} />
+                <HibiscusSvg size={30} />
                 <span className="kk-joy-ma-tara-text text-3xl sm:text-4xl font-black tracking-wide leading-tight">
                   জয় মা তারা
                 </span>
-                <HibiscusSvg size={28} />
+                <HibiscusSvg size={30} />
               </div>
             </div>
           </div>
