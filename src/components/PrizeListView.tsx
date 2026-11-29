@@ -400,7 +400,7 @@ export const PrizeListView = memo(function PrizeListView({
               return (
                 <div
                   key={d.sellerKey}
-                  className="bg-white dark:bg-slate-900/75 border border-slate-200/90 dark:border-slate-700/70 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300/80 transition-colors"
+                  className="kk-cv-card bg-white dark:bg-slate-900/85 border border-slate-200/90 dark:border-slate-700/70 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300/80"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="w-9 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-400/35 text-emerald-800 dark:text-emerald-300 font-extrabold font-mono-tabular text-[11px] flex items-center justify-center shrink-0">
@@ -501,7 +501,7 @@ export const PrizeListView = memo(function PrizeListView({
               </tr>
             ) : (
               filtered.slice(0, visibleLimit).map((row, idx) => {
-                const animateRow = filtered.length <= 40;
+                const animateRow = filtered.length <= 15;
                 const cells = (
                   <>
                     <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 font-sans font-bold text-slate-600 dark:text-slate-300 border-r border-slate-200/70 dark:border-slate-700/45 truncate">
@@ -544,11 +544,11 @@ export const PrizeListView = memo(function PrizeListView({
                   idx % 2 === 1
                     ? 'bg-slate-50/70 dark:bg-slate-800/35'
                     : 'bg-white dark:bg-slate-900/45'
-                } hover:bg-emerald-50/45 dark:hover:bg-emerald-500/15 transition-colors align-middle`;
+                } hover:bg-emerald-50/45 dark:hover:bg-emerald-500/15 align-middle`;
 
                 if (!animateRow) {
                   return (
-                    <tr key={row.id} className={rowSurfaceClass}>
+                    <tr key={row.id} className={`kk-cv-row ${rowSurfaceClass}`}>
                       {cells}
                     </tr>
                   );

@@ -680,7 +680,7 @@ export const SellerBillView = memo(function SellerBillView({
                         idx % 2 === 1
                           ? 'bg-slate-50/75 dark:bg-slate-800/35'
                           : 'bg-white dark:bg-slate-900/45'
-                      } hover:bg-indigo-50/40 dark:hover:bg-indigo-500/15 transition-colors`}
+                      } hover:bg-indigo-50/40 dark:hover:bg-indigo-500/15`}
                     >
                       <td
                         className={`bill-col-name sticky left-0 z-10 sm:min-w-[128px] pl-1.5 pr-0.5 sm:px-3 py-1.5 sm:py-3 border-r border-slate-200/90 dark:border-slate-700/50 font-sans font-extrabold sm:text-[14.5px] tracking-[-0.02em] sm:tracking-normal text-slate-900 dark:text-white whitespace-nowrap shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)] dark:shadow-[2px_0_8px_-2px_rgba(2,6,23,0.45)] ${

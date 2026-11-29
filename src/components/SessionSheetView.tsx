@@ -23,6 +23,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   memo,
   type ReactNode,
+  startTransition,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -86,8 +87,8 @@ interface OverlayBoxRect {
 
 const VIRTUAL_ROW_THRESHOLD = 45;
 const DEFAULT_VIRTUAL_ROW_HEIGHT = 44;
-const VIRTUAL_OVERSCAN = 14;
-const VIRTUAL_STEP_ROWS = 5;
+const VIRTUAL_OVERSCAN = 28;
+const VIRTUAL_STEP_ROWS = 12;
 
 function findRowMetric(rows: RowMetric[], rowIdx: number): RowMetric | undefined {
   if (rows.length === 0) return undefined;
@@ -411,20 +412,21 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
           >
             {row.name || (isAutofilled ? `↳ ${row.resolvedName}` : '')}
           </span>
-          <select
-            aria-label={`Row ${row.rowIndex + 2} Seller Name`}
-            disabled={readOnly}
-            value={row.name}
-            onFocus={() => onCellFocus(visibleIdx, 0)}
-            onChange={(e) => !readOnly && onUpdateRow(row.id, { name: e.target.value })}
-            className={`absolute inset-0 w-full h-full opacity-0 text-[16px] sm:text-sm rounded-md disabled:cursor-default ${
-              readOnly ? 'cursor-default' : 'cursor-pointer'
-            }`}
-          >
-            <option value="">{isAutofilled ? `↳ ${row.resolvedName}` : ''}</option>
-            {nameOptionNodes}
-          </select>
-          <ChevronDown className="hidden sm:block w-3.5 h-3.5 text-slate-400 dark:text-slate-500 pointer-events-none absolute right-1 top-1/2 -translate-y-1/2" />
+          {!readOnly && (
+            <>
+              <select
+                aria-label={`Row ${row.rowIndex + 2} Seller Name`}
+                value={row.name}
+                onFocus={() => onCellFocus(visibleIdx, 0)}
+                onChange={(e) => onUpdateRow(row.id, { name: e.target.value })}
+                className="absolute inset-0 w-full h-full opacity-0 text-[16px] sm:text-sm rounded-md cursor-pointer"
+              >
+                <option value="">{isAutofilled ? `↳ ${row.resolvedName}` : ''}</option>
+                {nameOptionNodes}
+              </select>
+              <ChevronDown className="hidden sm:block w-3.5 h-3.5 text-slate-400 dark:text-slate-500 pointer-events-none absolute right-1 top-1/2 -translate-y-1/2" />
+            </>
+          )}
         </div>
       </td>
 
@@ -1447,80 +1449,108 @@ export const SessionSheetView = memo(function SessionSheetView({
   const commitDelayMs =
     filteredRows.length > 3000 ? 180 : filteredRows.length > 300 ? 110 : 0;
 
-  const syncOuterVirtualWindow = useCallback(() => {
-    const total = filteredRows.length;
-    if (total === 0) return;
-    const container = tableContainerRef.current;
-    const scrollRoot = getOuterScrollRoot();
-    if (!container) return;
+  const cachedScrollMetricsRef = useRef<{
+    rootTop: number;
+    viewportH: number;
+    theadH: number;
+  }>({ rootTop: 0, viewportH: 720, theadH: 38 });
 
-    const rootTop = scrollRoot ? scrollRoot.getBoundingClientRect().top : 0;
-    const viewportH = scrollRoot ? scrollRoot.clientHeight : window.innerHeight;
-    const theadH = theadRef.current ? theadRef.current.offsetHeight : 38;
-    const tbodyTopInViewport = container.getBoundingClientRect().top + theadH - rootTop;
+  const refreshScrollMetrics = useCallback(
+    (scrollRootEl?: HTMLElement | null) => {
+      const scrollRoot = scrollRootEl !== undefined ? scrollRootEl : getOuterScrollRoot();
+      cachedScrollMetricsRef.current = {
+        rootTop: scrollRoot ? scrollRoot.getBoundingClientRect().top : 0,
+        viewportH: scrollRoot ? scrollRoot.clientHeight : window.innerHeight,
+        theadH: theadRef.current ? theadRef.current.offsetHeight : 38,
+      };
+    },
+    [getOuterScrollRoot]
+  );
 
-    const visibleTopInBody = Math.max(0, -tbodyTopInViewport);
-    const visibleBottomInBody = Math.max(0, viewportH - tbodyTopInViewport);
-    const rowH = DEFAULT_VIRTUAL_ROW_HEIGHT;
-    const maxIdx = total - 1;
+  const syncOuterVirtualWindow = useCallback(
+    (scrollRootEl?: HTMLElement | null) => {
+      const total = filteredRows.length;
+      if (total === 0) return;
+      const container = tableContainerRef.current;
+      if (!container) return;
 
-    const rawStart = Math.floor(visibleTopInBody / rowH) - VIRTUAL_OVERSCAN;
-    const quantizedStart = Math.max(
-      0,
-      Math.floor(rawStart / VIRTUAL_STEP_ROWS) * VIRTUAL_STEP_ROWS
-    );
-    const startIdx = Math.min(maxIdx, quantizedStart);
+      const { rootTop, viewportH, theadH } = cachedScrollMetricsRef.current;
+      const tbodyTopInViewport = container.getBoundingClientRect().top + theadH - rootTop;
 
-    const rawEnd = Math.ceil(visibleBottomInBody / rowH) + VIRTUAL_OVERSCAN;
-    const quantizedEnd = Math.ceil(rawEnd / VIRTUAL_STEP_ROWS) * VIRTUAL_STEP_ROWS;
-    const minWindowEnd = startIdx + Math.ceil((viewportH || 640) / rowH) + VIRTUAL_OVERSCAN;
-    const endIdx = Math.min(maxIdx, Math.max(minWindowEnd, quantizedEnd));
+      const visibleTopInBody = Math.max(0, -tbodyTopInViewport);
+      const visibleBottomInBody = Math.max(0, viewportH - tbodyTopInViewport);
+      const rowH = DEFAULT_VIRTUAL_ROW_HEIGHT;
+      const maxIdx = total - 1;
 
-    const prev = virtualRangeRef.current;
-    if (prev.startIdx !== startIdx || prev.endIdx !== endIdx) {
-      const next = { startIdx, endIdx };
-      virtualRangeRef.current = next;
-      setVirtualRange(next);
-    }
-  }, [filteredRows.length, getOuterScrollRoot]);
+      const rawStart = Math.floor(visibleTopInBody / rowH) - VIRTUAL_OVERSCAN;
+      const quantizedStart = Math.max(
+        0,
+        Math.floor(rawStart / VIRTUAL_STEP_ROWS) * VIRTUAL_STEP_ROWS
+      );
+      const startIdx = Math.min(maxIdx, quantizedStart);
+
+      const rawEnd = Math.ceil(visibleBottomInBody / rowH) + VIRTUAL_OVERSCAN;
+      const quantizedEnd = Math.ceil(rawEnd / VIRTUAL_STEP_ROWS) * VIRTUAL_STEP_ROWS;
+      const minWindowEnd = startIdx + Math.ceil((viewportH || 640) / rowH) + VIRTUAL_OVERSCAN;
+      const endIdx = Math.min(maxIdx, Math.max(minWindowEnd, quantizedEnd));
+
+      const prev = virtualRangeRef.current;
+      if (prev.startIdx !== startIdx || prev.endIdx !== endIdx) {
+        const next = { startIdx, endIdx };
+        virtualRangeRef.current = next;
+        // Mark window update as non-urgent transition so React never blocks scroll compositor frames
+        startTransition(() => {
+          setVirtualRange(next);
+        });
+      }
+      void scrollRootEl;
+    },
+    [filteredRows.length]
+  );
 
   // Reset virtualization window and Cards window when switching sessions or filters
   useEffect(() => {
     setVisibleCardsLimit(80);
-    const initialEnd = Math.min(Math.max(0, filteredRows.length - 1), 60);
+    const initialEnd = Math.min(Math.max(0, filteredRows.length - 1), 72);
     const next = { startIdx: 0, endIdx: initialEnd };
     virtualRangeRef.current = next;
     setVirtualRange(next);
   }, [sessionId, statusFilter]);
 
-  // Drive virtualization directly from the outer page scroller (passive listener + RAF, zero inner scroll trap)
+  // Drive virtualization directly from the outer page scroller (passive listener + RAF + cached layout metrics)
   useEffect(() => {
     if (!isVirtualized) return;
 
-    syncOuterVirtualWindow();
-
     const scrollRoot = getOuterScrollRoot();
+    refreshScrollMetrics(scrollRoot);
+    syncOuterVirtualWindow(scrollRoot);
+
     const scrollTarget: HTMLElement | Window = scrollRoot || window;
 
-    const onScrollOrResize = () => {
+    const onScroll = () => {
       if (scrollRafRef.current !== null) return;
       scrollRafRef.current = window.requestAnimationFrame(() => {
         scrollRafRef.current = null;
-        syncOuterVirtualWindow();
+        syncOuterVirtualWindow(scrollRoot);
       });
     };
 
-    scrollTarget.addEventListener('scroll', onScrollOrResize, { passive: true });
-    window.addEventListener('resize', onScrollOrResize, { passive: true });
+    const onResize = () => {
+      refreshScrollMetrics(scrollRoot);
+      onScroll();
+    };
+
+    scrollTarget.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onResize, { passive: true });
     return () => {
-      scrollTarget.removeEventListener('scroll', onScrollOrResize);
-      window.removeEventListener('resize', onScrollOrResize);
+      scrollTarget.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onResize);
       if (scrollRafRef.current !== null) {
         window.cancelAnimationFrame(scrollRafRef.current);
         scrollRafRef.current = null;
       }
     };
-  }, [isVirtualized, getOuterScrollRoot, syncOuterVirtualWindow]);
+  }, [isVirtualized, getOuterScrollRoot, refreshScrollMetrics, syncOuterVirtualWindow]);
 
   const virtualWindow = useMemo(() => {
     if (!isVirtualized) {
@@ -2871,7 +2901,7 @@ export const SessionSheetView = memo(function SessionSheetView({
       {/* Sticky Search & Match Bar (always visible while scrolled so user can search again without scrolling up) */}
       <div
         ref={stickySearchBarRef}
-        className="sticky top-0 z-30 bg-[var(--kk-canvas)] dark:bg-[#050C18]/92 dark:backdrop-blur-md pt-0.5 pb-1.5 -mx-2 px-2 sm:mx-0 sm:px-0 space-y-1.5"
+        className="sticky top-0 z-30 bg-[var(--kk-canvas)] dark:bg-[#071122]/98 pt-0.5 pb-1.5 -mx-2 px-2 sm:mx-0 sm:px-0 space-y-1.5"
       >
         <div className="kk-surface-card rounded-2xl p-2 flex items-center gap-1.5 shadow-xs">
           <div className="relative flex-1 min-w-0">

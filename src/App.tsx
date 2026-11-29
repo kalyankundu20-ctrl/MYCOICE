@@ -1737,28 +1737,12 @@ export default function App() {
       rootMasterName: string;
       isSubSheet: boolean;
     }[] = [];
-    const staleSheetsToClear: CloudPartySheetDoc[] = [];
 
     for (const sheet of cloudSheets) {
       const isSubSheet = Boolean(sheet.parentMasterId);
 
-      // CRITICAL GUARD: NEVER merge stale previous-day Seller/Sub-Seller sheets into today's live date!
-      // Instead, clear that stale sheet in Firestore and strip any lingering stale rows from today's ledger.
-      if (sheet.date && currentLiveDate && sheet.date < currentLiveDate) {
-        staleSheetsToClear.push(sheet);
-        if (isSubSheet) {
-          const rootMaster =
-            resolveTopLevelMasterParty(sheet.partyId, cloudParties) ||
-            cloudParties.find((p) => p.partyId === sheet.parentMasterId);
-          const effectiveSellerName = (rootMaster?.name || sheet.partyName).trim();
-          subSheetMergedSigRef.current[sheet.partyId] = `${effectiveSellerName.toUpperCase()}::${emptySig}`;
-        } else {
-          lastCloudSheetSigRef.current[sheet.partyId] = emptySig;
-          lastAdminPushSigRef.current[sheet.partyId] = emptySig;
-        }
-        continue;
-      }
-
+      // NEVER automatically wipe or ignore Master/Sub-Master sheets based on date mismatch.
+      // Loaded entries remain preserved until Admin explicitly triggers manual Close Day or Clear.
       const sig = serializeSheetEntries(
         sheet.entries1PM || [],
         sheet.entries6PM || [],
@@ -1818,65 +1802,6 @@ export default function App() {
             });
           }
         }
-      }
-    }
-
-    // Proactively wipe any stale previous-day cloud sheets in Firestore & strip their stale rows from today's ledger
-    if (staleSheetsToClear.length > 0) {
-      const partyById = new Map(cloudParties.map((p) => [p.partyId, p] as const));
-      const stalePartyIds = new Set(staleSheetsToClear.map((s) => s.partyId));
-
-      setState((prev) => {
-        let removedAny = false;
-        const stripStale = (rows: TicketEntryRow[]): TicketEntryRow[] => {
-          const kept = rows.filter((r) => {
-            if (isRowBlank(r)) return false;
-            if (r.id.startsWith('seller::')) {
-              const pid = r.id.split('::')[1] || '';
-              if (stalePartyIds.has(pid)) {
-                removedAny = true;
-                return false;
-              }
-            }
-            if (r.id.startsWith('sub::')) {
-              const pid = r.id.split('::')[1] || '';
-              if (stalePartyIds.has(pid)) {
-                removedAny = true;
-                return false;
-              }
-            }
-            return true;
-          });
-          return normalizeRowsKeepOneTrailing(kept);
-        };
-        const next1 = stripStale(prev.entries['1PM'] || []);
-        const next6 = stripStale(prev.entries['6PM'] || []);
-        const next8 = stripStale(prev.entries['8PM'] || []);
-        if (!removedAny) return prev;
-        return {
-          ...prev,
-          entries: { '1PM': next1, '6PM': next6, '8PM': next8 },
-        };
-      });
-
-      for (const staleSheet of staleSheetsToClear) {
-        const party = partyById.get(staleSheet.partyId);
-        if (!party) continue;
-        // Skip Firestore write if the stale previous-day sheet is already empty (0 rows)
-        const hasAnyStaleRows =
-          (staleSheet.entries1PM?.length || 0) > 0 ||
-          (staleSheet.entries6PM?.length || 0) > 0 ||
-          (staleSheet.entries8PM?.length || 0) > 0;
-        if (!hasAnyStaleRows) continue;
-        void pushAdminSheetRowsForParty(
-          adminUid,
-          party,
-          currentLiveDate,
-          [],
-          [],
-          [],
-          true
-        ).catch(() => {});
       }
     }
 
@@ -2219,18 +2144,9 @@ export default function App() {
           cloudHasHistory ||
           Boolean(vault.privateConfig?.extraNames?.length);
 
-        // Guard against resurrecting yesterday's cloud ledger chunks onto a newer local live date (e.g. right after Close Day)
-        const vaultLedgerIsOlderThanLocal = Boolean(
-          vault.ledgerDate && local.date && vault.ledgerDate < local.date
-        );
-        const vaultAgencyDate = vault.agency?.date || '';
-        const vaultLedgerIsOlderThanAgency = Boolean(
-          vault.ledgerDate && vaultAgencyDate && vault.ledgerDate < vaultAgencyDate
-        );
-
+        // NEVER automatically discard Admin's cloud-loaded entries on date mismatch;
+        // manual Close Day explicitly clears adminLedgerChunks when Admin chooses to start a fresh day.
         const cloudIsStrictlyNewer =
-          !vaultLedgerIsOlderThanLocal &&
-          !vaultLedgerIsOlderThanAgency &&
           vault.ledgerRevisionMs > localUpdatedAt + 2500 &&
           (cloudFilledCount > 0 || cloudHasWinning);
 
@@ -2257,18 +2173,11 @@ export default function App() {
             '6PM': agency?.winning6PM ?? local.winningRaw['6PM'],
             '8PM': agency?.winning8PM ?? local.winningRaw['8PM'],
           };
-          const useVaultEntries = !vaultLedgerIsOlderThanAgency && !vaultLedgerIsOlderThanLocal;
-          const restoredEntries: Record<SessionId, TicketEntryRow[]> = useVaultEntries
-            ? {
-                '1PM': normalizeRowsKeepOneTrailing(vault.entries['1PM']),
-                '6PM': normalizeRowsKeepOneTrailing(vault.entries['6PM']),
-                '8PM': normalizeRowsKeepOneTrailing(vault.entries['8PM']),
-              }
-            : {
-                '1PM': createBlankRows(1),
-                '6PM': createBlankRows(1),
-                '8PM': createBlankRows(1),
-              };
+          const restoredEntries: Record<SessionId, TicketEntryRow[]> = {
+            '1PM': normalizeRowsKeepOneTrailing(vault.entries['1PM']),
+            '6PM': normalizeRowsKeepOneTrailing(vault.entries['6PM']),
+            '8PM': normalizeRowsKeepOneTrailing(vault.entries['8PM']),
+          };
           const restoredConfig: AgencyConfig = {
             ...local.config,
             limitThreshold:

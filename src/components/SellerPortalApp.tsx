@@ -88,6 +88,7 @@ interface SellerPortalBootCache {
   party: CloudPartyDoc | null;
   entries: Record<SessionId, TicketEntryRow[]>;
   savedAt: number;
+  hasUnsavedLocal?: boolean;
 }
 
 function getSellerBootCacheKey(agencyId: string, partyId: string): string {
@@ -110,6 +111,7 @@ function readSellerBootCache(agencyId: string, partyId: string): SellerPortalBoo
         '8PM': Array.isArray(parsed.entries?.['8PM']) && parsed.entries['8PM'].length > 0 ? parsed.entries['8PM'] : createBlankRows(1),
       },
       savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+      hasUnsavedLocal: Boolean(parsed.hasUnsavedLocal),
     };
   } catch {
     return null;
@@ -121,7 +123,8 @@ function writeSellerBootCache(
   partyId: string,
   agency: CloudAgencyDoc | null,
   party: CloudPartyDoc | null,
-  entries: Record<SessionId, TicketEntryRow[]>
+  entries: Record<SessionId, TicketEntryRow[]>,
+  hasUnsavedLocal = false
 ) {
   if (typeof window === 'undefined' || !party) return;
   try {
@@ -130,6 +133,7 @@ function writeSellerBootCache(
       party,
       entries,
       savedAt: Date.now(),
+      hasUnsavedLocal,
     };
     window.localStorage.setItem(getSellerBootCacheKey(agencyId, partyId), JSON.stringify(payload));
   } catch {
@@ -564,9 +568,9 @@ export function SellerPortalApp({
   useEffect(() => {
     if (!party) return;
     return scheduleIdlePersistence(() => {
-      writeSellerBootCache(agencyId, partyId, agency, party, entries);
+      writeSellerBootCache(agencyId, partyId, agency, party, entries, dirtyLocalRef.current);
     }, 600);
-  }, [agencyId, partyId, agency, party, entries]);
+  }, [agencyId, partyId, agency, party, entries, syncState]);
 
   const lastLoadedPartyKeyRef = useRef<string>('');
 
@@ -584,6 +588,11 @@ export function SellerPortalApp({
         setParty(cached.party);
         setEntries(cached.entries);
         setLoading(false);
+        dirtyLocalRef.current = Boolean(cached.hasUnsavedLocal);
+        if (cached.hasUnsavedLocal) {
+          setSyncState('error');
+          setSyncErrorMsg('Pichhli entries phone me safe hain — cloud par bhejne ke liye Retry dabayein.');
+        }
       } else {
         setParty(null);
         setEntries({
@@ -592,6 +601,7 @@ export function SellerPortalApp({
           '8PM': createBlankRows(1),
         });
         setLoading(true);
+        dirtyLocalRef.current = false;
       }
       setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
       setSessionHistory({
@@ -600,7 +610,6 @@ export function SellerPortalApp({
         '8PM': { undo: [], redo: [] },
       });
       lastSerializedRef.current = '';
-      dirtyLocalRef.current = false;
       pendingDirtySessionsRef.current.clear();
     }
 
@@ -614,32 +623,9 @@ export function SellerPortalApp({
         setAgency(null);
         return;
       }
-      const prevDate = agencyRef.current?.date || '';
-      const nextDate = docData.date || '';
+      // NEVER automatically wipe Master/Sub-Master loaded entries just because agency.date changed.
+      // Entries are only cleared if Admin explicitly clears the sheet or Master/Sub-Master clears manually.
       setAgency(docData);
-      // When Admin closes day and rolls to a newer date, immediately discard any pending previous-day edits
-      // and reset local live rows so yesterday's data is NEVER written back onto today's sheet.
-      if (prevDate && nextDate && nextDate > prevDate) {
-        if (pendingSaveTimerRef.current !== null) {
-          window.clearTimeout(pendingSaveTimerRef.current);
-          pendingSaveTimerRef.current = null;
-        }
-        if (autoRetryTimerRef.current !== null) {
-          window.clearTimeout(autoRetryTimerRef.current);
-          autoRetryTimerRef.current = null;
-        }
-        dirtyLocalRef.current = false;
-        pendingDirtySessionsRef.current.clear();
-        const emptySig = serializeSheetEntries([], [], []);
-        lastSerializedRef.current = emptySig;
-        setEntries({
-          '1PM': createBlankRows(1),
-          '6PM': createBlankRows(1),
-          '8PM': createBlankRows(1),
-        });
-        setSyncState('synced');
-        setSyncErrorMsg('');
-      }
     };
 
     // Immediate stateless dbLite read of /agencies/{agencyId} so Master/Seller header date
@@ -660,32 +646,21 @@ export function SellerPortalApp({
         setSheetExists(Boolean(sheetDoc));
         setLoading(false);
         if (!sheetDoc) return;
-        // Skip overwriting while seller has an unsaved local keystroke pending debounce
+        // Skip overwriting while seller has unsaved local entries pending save or offline/quota retry
         if (dirtyLocalRef.current && sheetDoc.updatedByUid === uid) return;
 
-        // Ignore stale previous-day sheets once Admin has rolled the agency to a newer live date
-        const liveAgencyDate = agencyRef.current?.date || '';
-        const isStaleSheet = Boolean(
-          sheetDoc.date && liveAgencyDate && sheetDoc.date < liveAgencyDate
-        );
-
+        // NEVER automatically blank loaded entries on date difference — always preserve saved sheet rows
         const sName = partyRef.current?.name || sheetDoc.partyName || '';
-        const next1 = isStaleSheet
-          ? createBlankRows(1)
-          : normalizeSellerRows(sheetDoc.entries1PM || [], sName);
-        const next6 = isStaleSheet
-          ? createBlankRows(1)
-          : normalizeSellerRows(sheetDoc.entries6PM || [], sName);
-        const next8 = isStaleSheet
-          ? createBlankRows(1)
-          : normalizeSellerRows(sheetDoc.entries8PM || [], sName);
+        const next1 = normalizeSellerRows(sheetDoc.entries1PM || [], sName);
+        const next6 = normalizeSellerRows(sheetDoc.entries6PM || [], sName);
+        const next8 = normalizeSellerRows(sheetDoc.entries8PM || [], sName);
         const sig = serializeSheetEntries(
           sanitizeSheetEntriesForCloud(next1, sName),
           sanitizeSheetEntriesForCloud(next6, sName),
           sanitizeSheetEntriesForCloud(next8, sName)
         );
 
-        // If Seller is mid-typing while Admin pushes rows, merge Admin's admin:: rows without losing Seller's keystroke
+        // If Seller has unsaved local entries while Admin pushes rows, merge Admin's admin:: rows without losing Seller's entries
         if (dirtyLocalRef.current && sheetDoc.updatedByUid !== uid) {
           const mergeAdminIntoLocal = (
             localRows: TicketEntryRow[],
@@ -753,13 +728,8 @@ export function SellerPortalApp({
         onAllChainParties: setAllChainParties,
         onSubPrivates: setSubPrivates,
         onSubSheets: (incomingSheets) => {
-          const liveAgencyDate = agencyRef.current?.date || '';
-          const freshSheets = incomingSheets.map((sh) => {
-            if (sh.date && liveAgencyDate && sh.date < liveAgencyDate) {
-              return { ...sh, entries1PM: [], entries6PM: [], entries8PM: [] };
-            }
-            return sh;
-          });
+          // NEVER automatically blank Sub-Master sheets on date difference — preserve all loaded chain entries
+          const freshSheets = incomingSheets;
           setSubSheets(freshSheets);
           const changedNames: string[] = [];
           for (const sh of freshSheets) {

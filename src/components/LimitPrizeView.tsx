@@ -19,7 +19,7 @@ export const LimitPrizeView = memo(function LimitPrizeView({
   onPreviewMessage,
 }: LimitPrizeViewProps) {
   const totalLimitRows = groups.reduce((acc, g) => acc + g.rows.length, 0);
-  const animateRows = totalLimitRows <= 40;
+  const animateRows = totalLimitRows <= 15;
 
   return (
     <div className="space-y-3">
@@ -68,7 +68,7 @@ export const LimitPrizeView = memo(function LimitPrizeView({
                       rowIdx % 2 === 1
                         ? 'bg-slate-50/55 dark:bg-slate-800/35'
                         : 'bg-white dark:bg-slate-900/45'
-                    } hover:bg-rose-50/35 dark:hover:bg-rose-500/15 transition-colors align-middle`;
+                    } hover:bg-rose-50/35 dark:hover:bg-rose-500/15 align-middle`;
                     const rowCells = (
                       <>
                         <td className="px-1 sm:px-2.5 py-2.5 sm:py-3 font-sans font-bold text-slate-600 dark:text-slate-300 border-r border-slate-200/70 dark:border-slate-700/45 truncate">
@@ -104,7 +104,7 @@ export const LimitPrizeView = memo(function LimitPrizeView({
 
                     if (!animateRows) {
                       return (
-                        <tr key={row.id} className={rowClass}>
+                        <tr key={row.id} className={`kk-cv-row ${rowClass}`}>
                           {rowCells}
                         </tr>
                       );
