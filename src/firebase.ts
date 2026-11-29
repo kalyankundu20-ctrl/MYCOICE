@@ -24,6 +24,8 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import {
+  doc as docLite,
+  getDoc as getDocLite,
   getFirestore as getFirestoreLite,
   type Firestore as FirestoreLite,
 } from 'firebase/firestore/lite';
@@ -751,8 +753,121 @@ export function clearFirestoreQuotaCooldown(): void {
   firestoreQuotaCooldownUntil = 0;
 }
 
+export function clearFirestoreQuotaExhaustedFlag(): void {
+  firestoreQuotaCooldownUntil = 0;
+  const current = getFirestoreDailyUsage();
+  if (current.quotaExhausted || current.quotaExhaustedReason) {
+    cachedDailyUsage = {
+      ...current,
+      quotaExhausted: false,
+      quotaExhaustedAt: 0,
+      quotaExhaustedReason: undefined,
+    };
+    scheduleUsagePersist();
+    notifyUsageListeners({ ...cachedDailyUsage, bySource: { ...(cachedDailyUsage.bySource || {}) } });
+  }
+}
+
 export function isFirestoreQuotaCooldownActive(): boolean {
   return firestoreQuotaCooldownUntil > Date.now();
+}
+
+export type LiveFirestoreQuotaStatus =
+  | 'live'
+  | 'read-full'
+  | 'write-full'
+  | 'quota-full'
+  | 'offline'
+  | 'error';
+
+export interface LiveFirestoreQuotaProbe {
+  status: LiveFirestoreQuotaStatus;
+  checkedAt: number;
+  readsOk: boolean;
+  errorMessage?: string;
+}
+
+/**
+ * Performs a real 1-document stateless REST probe against Cloud Firestore server
+ * (never uses stale memory cache) so Admin Settings always reflects TRUE live server
+ * quota status instead of fake local estimates.
+ */
+export async function checkLiveFirestoreQuotaStatus(
+  agencyId = 'kk-main'
+): Promise<LiveFirestoreQuotaProbe> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      status: 'offline',
+      checkedAt: Date.now(),
+      readsOk: false,
+    };
+  }
+
+  try {
+    await withNetworkTimeout(
+      getDocLite(docLite(dbLite, 'agencies', agencyId)),
+      8000,
+      'NETWORK_TIMEOUT'
+    );
+    recordFirestoreReadUnits(512, 1);
+
+    const current = getFirestoreDailyUsage();
+    // If a real Write call today hit the 20K/day Write limit, a Read succeeding only proves
+    // Reads are working — keep Write Limit Full honestly until writes work or Pacific midnight resets.
+    if (current.quotaExhausted && current.quotaExhaustedReason === 'write') {
+      return {
+        status: 'write-full',
+        checkedAt: Date.now(),
+        readsOk: true,
+      };
+    }
+
+    // Server responded OK to a live read -> clear any stale read/unknown quota block
+    clearFirestoreQuotaExhaustedFlag();
+    return {
+      status: 'live',
+      checkedAt: Date.now(),
+      readsOk: true,
+    };
+  } catch (err) {
+    if (isFirestoreQuotaExceededError(err)) {
+      const reason = detectFirestoreQuotaType(err);
+      markFirestoreQuotaExceeded(5 * 60_000, reason);
+      return {
+        status:
+          reason === 'read'
+            ? 'read-full'
+            : reason === 'write'
+              ? 'write-full'
+              : 'quota-full',
+        checkedAt: Date.now(),
+        readsOk: false,
+        errorMessage: err instanceof Error ? err.message : String(err || ''),
+      };
+    }
+
+    const msg = err instanceof Error ? err.message : String(err || '');
+    const lower = msg.toLowerCase();
+    if (
+      msg.includes('NETWORK_TIMEOUT') ||
+      lower.includes('failed to fetch') ||
+      lower.includes('network') ||
+      lower.includes('offline')
+    ) {
+      return {
+        status: 'offline',
+        checkedAt: Date.now(),
+        readsOk: false,
+      };
+    }
+
+    return {
+      status: 'error',
+      checkedAt: Date.now(),
+      readsOk: false,
+      errorMessage: msg,
+    };
+  }
 }
 
 export function isAnonymousAuthDisabledError(errOrMessage: unknown): boolean {

@@ -416,13 +416,13 @@ export function GoogleSheetsSyncModal({
 
                     <div className="flex items-center gap-1.5 text-xs">
                       <span className="font-semibold text-slate-500 dark:text-slate-300">Every:</span>
-                      {[10, 15, 30].map((sec) => (
+                      {[2, 5, 10, 30].map((sec) => (
                         <button
                           key={sec}
                           type="button"
                           onClick={() => {
                             AppSounds.tap();
-                            onUpdateConfig({ pollSeconds: sec });
+                            onUpdateConfig({ pollSeconds: sec, instantSyncV2: true });
                           }}
                           className={`px-2.5 py-1 text-[11px] font-bold font-mono-tabular rounded-lg border cursor-pointer transition-colors ${
                             config.pollSeconds === sec
@@ -430,7 +430,7 @@ export function GoogleSheetsSyncModal({
                               : 'bg-slate-50 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
                           }`}
                         >
-                          {sec}s
+                          {sec === 2 ? '2s Instant' : `${sec}s`}
                         </button>
                       ))}
                     </div>

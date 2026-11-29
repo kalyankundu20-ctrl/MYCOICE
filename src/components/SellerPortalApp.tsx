@@ -476,21 +476,26 @@ export function SellerPortalApp({
 
     if (isArchiveViewOpen) {
       let cancelled = false;
-      // 1. Immediate stateless dbLite HTTPS REST read so true server archives (e.g. just-synced Close Day)
-      //    load in ~200ms right after app restart even if Firestore WebSocket is still reconnecting.
-      void fetchPartyArchivesOnce(agencyId, partyId).then((restSnaps) => {
-        if (cancelled) return;
-        if (restSnaps.length > 0) {
-          applyCloudArchives(restSnaps);
-        }
-      });
-      // 2. Live real-time listener for instant updates while Archive tab stays open.
+      let receivedLive = false;
+      // 1. Live real-time listener is the single primary reader (cuts Archive tab Read Units in half).
       const unsubArchives = subscribePartyArchives(agencyId, partyId, (liveSnaps) => {
         if (cancelled) return;
+        receivedLive = true;
         applyCloudArchives(liveSnaps);
       });
+      // 2. Fallback stateless dbLite REST read ONLY if live stream hasn't delivered within 2.5s.
+      const fallbackTimer = window.setTimeout(() => {
+        if (cancelled || receivedLive) return;
+        void fetchPartyArchivesOnce(agencyId, partyId).then((restSnaps) => {
+          if (cancelled || receivedLive) return;
+          if (restSnaps.length > 0) {
+            applyCloudArchives(restSnaps);
+          }
+        });
+      }, 2500);
       return () => {
         cancelled = true;
+        window.clearTimeout(fallbackTimer);
         unsubArchives();
       };
     }
@@ -619,6 +624,7 @@ export function SellerPortalApp({
     }
 
     let cancelledAgencyFetch = false;
+    let receivedLiveAgency = false;
     const handleAgencyDoc = (docData: CloudAgencyDoc | null) => {
       if (!docData) {
         setAgency(null);
@@ -629,16 +635,21 @@ export function SellerPortalApp({
       setAgency(docData);
     };
 
-    // Immediate stateless dbLite read of /agencies/{agencyId} so Master/Seller header date
-    // never stays stuck on stale cached previous-day date if Firestore WebSocket is waking up.
-    void fetchAgencyDocOnce(agencyId).then((freshAgency) => {
-      if (!cancelledAgencyFetch && freshAgency) {
-        handleAgencyDoc(freshAgency);
-      }
-    });
+    // Fallback stateless dbLite read ONLY if live subscribeSellerPortal hasn't delivered /agencies/{agencyId} within 2s
+    const agencyFallbackTimer = window.setTimeout(() => {
+      if (cancelledAgencyFetch || receivedLiveAgency) return;
+      void fetchAgencyDocOnce(agencyId).then((freshAgency) => {
+        if (!cancelledAgencyFetch && !receivedLiveAgency && freshAgency) {
+          handleAgencyDoc(freshAgency);
+        }
+      });
+    }, 2000);
 
     const unsub = subscribeSellerPortal(agencyId, partyId, {
-      onAgency: handleAgencyDoc,
+      onAgency: (docData) => {
+        receivedLiveAgency = true;
+        handleAgencyDoc(docData);
+      },
       onParty: (partyDoc) => {
         setParty(partyDoc);
         setLoading(false);
@@ -695,6 +706,7 @@ export function SellerPortalApp({
     });
     return () => {
       cancelledAgencyFetch = true;
+      window.clearTimeout(agencyFallbackTimer);
       if (pendingSaveTimerRef.current !== null) {
         window.clearTimeout(pendingSaveTimerRef.current);
       }
@@ -911,17 +923,20 @@ export function SellerPortalApp({
     [flushCloudSave]
   );
 
-  // Immediately flush any pending debounced seller edits when locking phone, switching apps, or closing tab
+  // Flush pending debounced seller edits when closing tab (immediate) or switching apps (throttled to 8s
+  // so rapid WhatsApp <-> Seller switching doesn't burn extra Firestore Write Units on heavy sheets).
   useEffect(() => {
+    let lastVisibilityFlushAt = 0;
     const flushPendingBeforeLeave = () => {
       if (!dirtyLocalRef.current || pendingSaveTimerRef.current === null) return;
       if (isFirestoreQuotaCooldownActive()) return;
       window.clearTimeout(pendingSaveTimerRef.current);
       pendingSaveTimerRef.current = null;
+      lastVisibilityFlushAt = Date.now();
       void flushCloudSave(latestEntriesRef.current);
     };
     const handleVisibility = () => {
-      if (document.visibilityState === 'hidden') {
+      if (document.visibilityState === 'hidden' && Date.now() - lastVisibilityFlushAt >= 8000) {
         flushPendingBeforeLeave();
       }
     };

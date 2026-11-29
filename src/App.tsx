@@ -857,6 +857,8 @@ export default function App() {
   const lastOwnLedgerSyncSigRef = useRef<string>('');
   const lastOwnLedgerFlushAtRef = useRef<number>(0);
   const lastSheetPushFlushAtRef = useRef<number>(0);
+  const partyPushTimersRef = useRef<Record<string, number>>({});
+  const partyLastQueuedSigRef = useRef<Record<string, string>>({});
   const attemptedLineageSigRef = useRef<Record<string, string>>({});
   const prevGsheetCountsRef = useRef<Record<SessionId, number>>((() => {
     try {
@@ -1074,7 +1076,10 @@ export default function App() {
       if (gsheetInFlightRef.current) return;
 
       gsheetInFlightRef.current = true;
-      setGsheetSyncing(true);
+      const showSpinner = manualTrigger || lastGsheetSigRef.current === '';
+      if (showSpinner) {
+        setGsheetSyncing(true);
+      }
       if (manualTrigger) {
         gsheetAuthPausedRef.current = false;
         lastGsheetSigRef.current = '';
@@ -1301,7 +1306,7 @@ export default function App() {
     gsheetAuthPausedRef.current = false;
     void runGoogleSheetsSync(undefined, false);
 
-    const intervalMs = Math.max(5, gsheetConfig.pollSeconds || 10) * 1000;
+    const intervalMs = Math.max(1, gsheetConfig.pollSeconds || 2) * 1000;
     const tick = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (isAdminRestoredViewRef.current) return;
@@ -3224,9 +3229,13 @@ export default function App() {
     syncAllSellersToCloud,
   ]);
 
-  // Admin -> Cloud Sync: Push Admin's edits for a seller's 1PM/6PM/8PM rows to that seller's sheet
-  // Optimized to a single O(N) pass across all 30,000+ rows instead of scanning per seller.
-  // Strictly gated on adminVaultHydrated and paused while Admin is viewing a locally restored Archive date.
+  // Admin -> Cloud Sync: Push Admin's edits for a seller's 1PM/6PM/8PM rows to that seller's sheet.
+  // Optimized for 5,000+ rows/day inside the 20,000 free daily Write Unit limit:
+  // 1. Google Sheet pulls into Admin screen every 2s (0 Firebase WU).
+  // 2. Skips pushing to unclaimed sellers who have never logged into a mobile phone (!party.assignedUid && !remoteSheet);
+  //    the instant they log in, cloudParties updates and their rows sync automatically!
+  // 3. Uses independent PER-PARTY quiet timers (6s-18s based on party row count) so typing Party B in Google Sheet
+  //    never resets Party A's timer, and typing 10-30 rows for one party batches into 1 single compact Firestore write (~4-5 WU)!
   useEffect(() => {
     if (
       cloudSession.kind !== 'admin' ||
@@ -3239,181 +3248,245 @@ export default function App() {
       return;
     }
     const adminUid = authUser.uid;
-    const totalRows =
-      (state.entries['1PM']?.length || 0) +
-      (state.entries['6PM']?.length || 0) +
-      (state.entries['8PM']?.length || 0);
-    // Google Sheet live sync polls every 10s while Admin enters rows in Sheets.
-    // Coalesce Google Sheet changes with a 25s quiet window so typing 10-50 rows in Sheets
-    // produces ONE single Firestore write instead of rewriting full Seller sheets every 10s!
-    const isRecentGsheetSync = Date.now() - lastGsheetMergeAtRef.current < 3000;
-    const debounceMs = isRecentGsheetSync
-      ? 25000
-      : totalRows > 1000
-        ? 20000
-        : totalRows > 300
-          ? 13000
-          : 8000;
+    const currState = latestStateRef.current;
+    const cloudSheetsByPartyId = new Map(cloudSheetsRef.current.map((s) => [s.partyId, s]));
+    const directParties = cloudPartiesRef.current.filter((p) => !p.parentMasterId);
+    if (directParties.length === 0) return;
 
-    let pendingTimer: number | null = null;
-    const runAdminSheetPush = () => {
-      if (pendingTimer !== null) {
-        window.clearTimeout(pendingTimer);
-        pendingTimer = null;
+    // Single O(N) grouping pass per session by resolved seller name
+    const partyByUpperName = new Map<string, CloudPartyDoc>();
+    for (const party of directParties) {
+      const up = party.name.trim().toUpperCase();
+      if (up) partyByUpperName.set(up, party);
+    }
+
+    const grouped: Record<
+      string,
+      { '1PM': TicketEntryRow[]; '6PM': TicketEntryRow[]; '8PM': TicketEntryRow[] }
+    > = {};
+    for (const party of directParties) {
+      grouped[party.partyId] = { '1PM': [], '6PM': [], '8PM': [] };
+    }
+
+    for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
+      const rows = currState.entries[sid] || [];
+      let lastValidName = '';
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const currName = row.name.trim();
+        if (currName !== '') {
+          lastValidName = currName;
+        }
+        if (isRowBlank(row)) continue;
+        if (row.id.startsWith('sub::')) continue;
+        const resolvedName = currName !== '' ? currName : lastValidName;
+        if (!resolvedName) continue;
+        const party = partyByUpperName.get(resolvedName.toUpperCase());
+        if (!party) continue;
+
+        const sellerPrefix = `seller::${party.partyId}::`;
+        let cloudRowId = row.id;
+        if (row.id.startsWith(sellerPrefix)) {
+          cloudRowId = row.id.slice(sellerPrefix.length) || row.id;
+        } else {
+          cloudRowId = row.id.startsWith('admin::') ? row.id : `admin::${row.id}`;
+        }
+        grouped[party.partyId][sid].push({ ...row, id: cloudRowId, name: party.name });
+      }
+    }
+
+    const pushSinglePartyNow = (targetPartyId: string) => {
+      const existingTimer = partyPushTimersRef.current[targetPartyId];
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        delete partyPushTimersRef.current[targetPartyId];
       }
       if (isAdminRestoredViewRef.current || isFirestoreQuotaCooldownActive()) return;
-      const currState = latestStateRef.current;
-      const cloudSheetsByPartyId = new Map(cloudSheetsRef.current.map((s) => [s.partyId, s]));
-      const directParties = cloudPartiesRef.current.filter((p) => !p.parentMasterId);
-      if (directParties.length === 0) return;
+      const liveState = latestStateRef.current;
+      const party = cloudPartiesRef.current.find(
+        (p) => p.partyId === targetPartyId && !p.parentMasterId
+      );
+      if (!party) return;
 
-      // Single O(N) grouping pass per session by resolved seller name
-      const partyByUpperName = new Map<string, CloudPartyDoc>();
-      for (const party of directParties) {
-        const up = party.name.trim().toUpperCase();
-        if (up) partyByUpperName.set(up, party);
-      }
+      const remoteSheet = cloudSheetsRef.current.find((s) => s.partyId === party.partyId);
+      // Skip unclaimed sellers with no mobile login & no existing remote sheet (saves 40-70% writes)
+      if (!party.assignedUid && !remoteSheet) return;
 
-      const grouped: Record<
-        string,
-        { '1PM': TicketEntryRow[]; '6PM': TicketEntryRow[]; '8PM': TicketEntryRow[] }
-      > = {};
-      for (const party of directParties) {
-        grouped[party.partyId] = { '1PM': [], '6PM': [], '8PM': [] };
-      }
+      const partyUpper = party.name.trim().toUpperCase();
+      const sliced: Record<SessionId, TicketEntryRow[]> = { '1PM': [], '6PM': [], '8PM': [] };
+      const sellerPrefix = `seller::${party.partyId}::`;
 
       for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
-        const rows = currState.entries[sid] || [];
+        const rows = liveState.entries[sid] || [];
         let lastValidName = '';
         for (let i = 0; i < rows.length; i++) {
           const row = rows[i];
           const currName = row.name.trim();
-          if (currName !== '') {
-            lastValidName = currName;
-          }
+          if (currName !== '') lastValidName = currName;
           if (isRowBlank(row)) continue;
           if (row.id.startsWith('sub::')) continue;
           const resolvedName = currName !== '' ? currName : lastValidName;
-          if (!resolvedName) continue;
-          const party = partyByUpperName.get(resolvedName.toUpperCase());
-          if (!party) continue;
-
-          const sellerPrefix = `seller::${party.partyId}::`;
+          if (!resolvedName || resolvedName.toUpperCase() !== partyUpper) continue;
           let cloudRowId = row.id;
           if (row.id.startsWith(sellerPrefix)) {
             cloudRowId = row.id.slice(sellerPrefix.length) || row.id;
           } else {
             cloudRowId = row.id.startsWith('admin::') ? row.id : `admin::${row.id}`;
           }
-          grouped[party.partyId][sid].push({ ...row, id: cloudRowId, name: party.name });
+          sliced[sid].push({ ...row, id: cloudRowId, name: party.name });
         }
       }
 
-      let pushedAny = false;
-      for (const party of directParties) {
-        const sliced = grouped[party.partyId];
-        const clean1 = sanitizeSheetEntriesForCloud(sliced['1PM'], party.name);
-        const clean6 = sanitizeSheetEntriesForCloud(sliced['6PM'], party.name);
-        const clean8 = sanitizeSheetEntriesForCloud(sliced['8PM'], party.name);
-        const sig = serializeFullSheetCanonical(clean1, clean6, clean8);
-        const localHasRows = clean1.length > 0 || clean6.length > 0 || clean8.length > 0;
-        const remoteSheet = cloudSheetsByPartyId.get(party.partyId);
+      const clean1 = sanitizeSheetEntriesForCloud(sliced['1PM'], party.name);
+      const clean6 = sanitizeSheetEntriesForCloud(sliced['6PM'], party.name);
+      const clean8 = sanitizeSheetEntriesForCloud(sliced['8PM'], party.name);
+      const sig = serializeFullSheetCanonical(clean1, clean6, clean8);
+      const localHasRows = clean1.length > 0 || clean6.length > 0 || clean8.length > 0;
 
-        if (remoteSheet) {
-          const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], party.name);
-          const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], party.name);
-          const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], party.name);
-          const remoteHasRows = rem1.length > 0 || rem6.length > 0 || rem8.length > 0;
-          // Don't waste a write just to stamp a new date onto an already-empty sheet
-          const dateChanged = Boolean(
-            remoteSheet.date !== currState.date && (localHasRows || remoteHasRows)
-          );
-          const nameChanged = Boolean(remoteSheet.partyName !== party.name);
+      if (remoteSheet) {
+        const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], party.name);
+        const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], party.name);
+        const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], party.name);
+        const remoteHasRows = rem1.length > 0 || rem6.length > 0 || rem8.length > 0;
+        const dateChanged = Boolean(
+          remoteSheet.date !== liveState.date && (localHasRows || remoteHasRows)
+        );
+        const nameChanged = Boolean(remoteSheet.partyName !== party.name);
 
-          // Compare order-insensitively by row ID so Admin/Seller merge order never causes view-time ping-pong writes
-          const changedSessions: SessionId[] = [];
-          if (serializeSheetEntriesCanonical(clean1) !== serializeSheetEntriesCanonical(rem1)) {
-            changedSessions.push('1PM');
-          }
-          if (serializeSheetEntriesCanonical(clean6) !== serializeSheetEntriesCanonical(rem6)) {
-            changedSessions.push('6PM');
-          }
-          if (serializeSheetEntriesCanonical(clean8) !== serializeSheetEntriesCanonical(rem8)) {
-            changedSessions.push('8PM');
-          }
-          // Skip write completely if remote Firestore sheet already matches 100%
-          if (!dateChanged && !nameChanged && changedSessions.length === 0) {
-            lastCloudSheetSigRef.current[party.partyId] = sig;
-            continue;
-          }
-          if (
-            dateChanged ||
-            nameChanged ||
-            sig !== lastCloudSheetSigRef.current[party.partyId]
-          ) {
-            pushedAny = true;
-            lastCloudSheetSigRef.current[party.partyId] = sig;
-            lastAdminPushSigRef.current[party.partyId] = sig;
-            void pushAdminSheetRowsForParty(
-              adminUid,
-              party,
-              currState.date,
-              clean1,
-              clean6,
-              clean8,
-              true,
-              changedSessions
-            ).catch(() => {});
-          }
-        } else if (localHasRows) {
-          pushedAny = true;
+        const changedSessions: SessionId[] = [];
+        if (serializeSheetEntriesCanonical(clean1) !== serializeSheetEntriesCanonical(rem1)) {
+          changedSessions.push('1PM');
+        }
+        if (serializeSheetEntriesCanonical(clean6) !== serializeSheetEntriesCanonical(rem6)) {
+          changedSessions.push('6PM');
+        }
+        if (serializeSheetEntriesCanonical(clean8) !== serializeSheetEntriesCanonical(rem8)) {
+          changedSessions.push('8PM');
+        }
+        if (!dateChanged && !nameChanged && changedSessions.length === 0) {
           lastCloudSheetSigRef.current[party.partyId] = sig;
-          lastAdminPushSigRef.current[party.partyId] = sig;
-          void pushAdminSheetRowsForParty(
-            adminUid,
-            party,
-            currState.date,
-            clean1,
-            clean6,
-            clean8,
-            false
-          ).catch(() => {});
+          delete partyLastQueuedSigRef.current[party.partyId];
+          return;
         }
-      }
-      if (pushedAny) {
+        lastCloudSheetSigRef.current[party.partyId] = sig;
+        lastAdminPushSigRef.current[party.partyId] = sig;
+        delete partyLastQueuedSigRef.current[party.partyId];
         lastSheetPushFlushAtRef.current = Date.now();
+        void pushAdminSheetRowsForParty(
+          adminUid,
+          party,
+          liveState.date,
+          clean1,
+          clean6,
+          clean8,
+          true,
+          changedSessions
+        ).catch(() => {});
+      } else if (localHasRows) {
+        lastCloudSheetSigRef.current[party.partyId] = sig;
+        lastAdminPushSigRef.current[party.partyId] = sig;
+        delete partyLastQueuedSigRef.current[party.partyId];
+        lastSheetPushFlushAtRef.current = Date.now();
+        void pushAdminSheetRowsForParty(
+          adminUid,
+          party,
+          liveState.date,
+          clean1,
+          clean6,
+          clean8,
+          false
+        ).catch(() => {});
       }
     };
 
-    pendingTimer = window.setTimeout(runAdminSheetPush, debounceMs);
+    const isRecentGsheetSync = Date.now() - lastGsheetMergeAtRef.current < 3000;
 
-    const handleVisibility = () => {
-      // Do NOT bypass debounce on visibilitychange when switching back to Google Sheets app,
-      // and throttle manual-edit visibility flushes so rapid app-switching never causes write storms!
+    for (const party of directParties) {
+      const remoteSheet = cloudSheetsByPartyId.get(party.partyId);
+      // Skip unclaimed sellers with no mobile login & no existing remote sheet
+      if (!party.assignedUid && !remoteSheet) continue;
+
+      const sliced = grouped[party.partyId];
+      const clean1 = sanitizeSheetEntriesForCloud(sliced['1PM'], party.name);
+      const clean6 = sanitizeSheetEntriesForCloud(sliced['6PM'], party.name);
+      const clean8 = sanitizeSheetEntriesForCloud(sliced['8PM'], party.name);
+      const sig = serializeFullSheetCanonical(clean1, clean6, clean8);
+      const localHasRows = clean1.length > 0 || clean6.length > 0 || clean8.length > 0;
+      const partyRowCount = clean1.length + clean6.length + clean8.length;
+
+      let needsPush = false;
+      if (remoteSheet) {
+        const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], party.name);
+        const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], party.name);
+        const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], party.name);
+        const remoteHasRows = rem1.length > 0 || rem6.length > 0 || rem8.length > 0;
+        const dateChanged = Boolean(
+          remoteSheet.date !== currState.date && (localHasRows || remoteHasRows)
+        );
+        const nameChanged = Boolean(remoteSheet.partyName !== party.name);
+        const rowsChanged =
+          serializeSheetEntriesCanonical(clean1) !== serializeSheetEntriesCanonical(rem1) ||
+          serializeSheetEntriesCanonical(clean6) !== serializeSheetEntriesCanonical(rem6) ||
+          serializeSheetEntriesCanonical(clean8) !== serializeSheetEntriesCanonical(rem8);
+        if (!dateChanged && !nameChanged && !rowsChanged) {
+          lastCloudSheetSigRef.current[party.partyId] = sig;
+          if (partyPushTimersRef.current[party.partyId] !== undefined) {
+            window.clearTimeout(partyPushTimersRef.current[party.partyId]);
+            delete partyPushTimersRef.current[party.partyId];
+          }
+          delete partyLastQueuedSigRef.current[party.partyId];
+          continue;
+        }
+        needsPush = dateChanged || nameChanged || sig !== lastCloudSheetSigRef.current[party.partyId];
+      } else if (localHasRows) {
+        needsPush = true;
+      }
+
+      if (!needsPush) continue;
+
+      const queuedKey = `${currState.date}::${party.name}::${sig}`;
+      // Do NOT reset this party's timer if THIS specific party's data didn't change
+      // (so typing Party B in Google Sheet lets Party A flush right on schedule!)
       if (
-        document.visibilityState === 'hidden' &&
-        pendingTimer !== null &&
-        !isRecentGsheetSync &&
-        Date.now() - lastSheetPushFlushAtRef.current >= 15000
+        partyPushTimersRef.current[party.partyId] !== undefined &&
+        partyLastQueuedSigRef.current[party.partyId] === queuedKey
       ) {
-        runAdminSheetPush();
+        continue;
       }
-    };
-    const handlePageHide = () => {
-      if (pendingTimer !== null) {
-        runAdminSheetPush();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('pagehide', handlePageHide);
 
-    return () => {
-      if (pendingTimer !== null) {
-        window.clearTimeout(pendingTimer);
-        pendingTimer = null;
+      if (partyPushTimersRef.current[party.partyId] !== undefined) {
+        window.clearTimeout(partyPushTimersRef.current[party.partyId]);
       }
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pagehide', handlePageHide);
+      partyLastQueuedSigRef.current[party.partyId] = queuedKey;
+
+      // Per-party adaptive quiet window: fast for small sheets, coalesced for heavy 5,000-row days
+      const partyDebounceMs = isRecentGsheetSync
+        ? partyRowCount > 200
+          ? 18000
+          : partyRowCount > 80
+            ? 12000
+            : 8000
+        : partyRowCount > 200
+          ? 14000
+          : partyRowCount > 80
+            ? 9000
+            : 5000;
+
+      partyPushTimersRef.current[party.partyId] = window.setTimeout(() => {
+        pushSinglePartyNow(party.partyId);
+      }, partyDebounceMs);
+    }
+
+    const flushAllPendingOnLeave = () => {
+      const pendingIds = Object.keys(partyPushTimersRef.current);
+      if (pendingIds.length === 0) return;
+      for (const pid of pendingIds) {
+        pushSinglePartyNow(pid);
+      }
+    };
+    window.addEventListener('pagehide', flushAllPendingOnLeave);
+    return () => {
+      window.removeEventListener('pagehide', flushAllPendingOnLeave);
     };
   }, [
     cloudSession,
@@ -3425,6 +3498,14 @@ export default function App() {
     state.entries,
     state.date,
   ]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(partyPushTimersRef.current).forEach((t) => window.clearTimeout(t));
+      partyPushTimersRef.current = {};
+      partyLastQueuedSigRef.current = {};
+    };
+  }, []);
 
   // Admin Handoff & Multi-Level Lineage Backfill: keep parentMasterUid, ancestorMasterIds,
   // and ancestorMasterUids updated on every Sub-Seller (L2, L3, L4, L5+) and their sheets

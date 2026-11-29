@@ -17,6 +17,7 @@ export interface GoogleSheetSyncConfig {
   tabMapping: Record<SessionId, string>;
   autoSync: boolean;
   pollSeconds: number;
+  instantSyncV2?: boolean;
 }
 
 export type GoogleSheetSyncMode = 'always-on' | 'oauth';
@@ -66,7 +67,8 @@ export function createDefaultGoogleSheetConfig(): GoogleSheetSyncConfig {
       '8PM': '',
     },
     autoSync: true,
-    pollSeconds: 10,
+    pollSeconds: 2,
+    instantSyncV2: true,
   };
 }
 
@@ -78,6 +80,12 @@ export function loadGoogleSheetConfig(): GoogleSheetSyncConfig {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createDefaultGoogleSheetConfig();
     const parsed = JSON.parse(raw) as Partial<GoogleSheetSyncConfig>;
+    const rawPoll =
+      typeof parsed.pollSeconds === 'number' && parsed.pollSeconds >= 1 && parsed.pollSeconds <= 120
+        ? parsed.pollSeconds
+        : 2;
+    // One-time upgrade for existing connected sheets still on old 10s default -> 2s Instant Sync
+    const upgradedPoll = !parsed.instantSyncV2 && rawPoll === 10 ? 2 : rawPoll;
     return {
       spreadsheetId: typeof parsed.spreadsheetId === 'string' ? parsed.spreadsheetId.trim() : '',
       spreadsheetTitle: typeof parsed.spreadsheetTitle === 'string' ? parsed.spreadsheetTitle : '',
@@ -87,10 +95,8 @@ export function loadGoogleSheetConfig(): GoogleSheetSyncConfig {
         '8PM': typeof parsed.tabMapping?.['8PM'] === 'string' ? parsed.tabMapping['8PM'] : '',
       },
       autoSync: parsed.autoSync !== false,
-      pollSeconds:
-        typeof parsed.pollSeconds === 'number' && parsed.pollSeconds >= 5 && parsed.pollSeconds <= 120
-          ? parsed.pollSeconds
-          : 10,
+      pollSeconds: upgradedPoll,
+      instantSyncV2: true,
     };
   } catch {
     return createDefaultGoogleSheetConfig();
@@ -549,7 +555,7 @@ export async function fetchSessionRowsFromGoogleSheet(
       activePairs.push({
         sessionId: sid,
         tabTitle: title,
-        range: `${escapeSheetTitleForA1(title)}!A1:H2500`,
+        range: `${escapeSheetTitleForA1(title)}!A1:H5500`,
       });
     }
   });

@@ -1,28 +1,30 @@
 import {
   Activity,
+  AlertTriangle,
   Check,
+  CheckCircle2,
   Clock,
   Database,
   ExternalLink,
   Palette,
-  RotateCcw,
+  RefreshCw,
   Volume2,
   VolumeX,
+  WifiOff,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
+  checkLiveFirestoreQuotaStatus,
   detectFirestoreQuotaType,
   FIREBASE_FIRESTORE_UPGRADE_URL,
   FIREBASE_FIRESTORE_USAGE_URL,
-  FIRESTORE_FREE_DAILY_READ_LIMIT,
-  FIRESTORE_FREE_DAILY_WRITE_LIMIT,
   type FirestoreDailyUsage,
   getFirestoreDailyUsage,
   getFirestoreQuotaResetInfo,
   isFirestoreQuotaCooldownActive,
   isFirestoreQuotaExceededError,
-  resetLocalFirestoreUsageCounter,
+  type LiveFirestoreQuotaProbe,
   subscribeFirestoreDailyUsage,
 } from '../firebase';
 import { AgencyConfig, AppState, DaySnapshot } from '../types/ledger';
@@ -57,17 +59,32 @@ export function SettingsDrawer({
   const soundOn = state.config.soundEnabled !== false;
   const [usage, setUsage] = useState<FirestoreDailyUsage>(() => getFirestoreDailyUsage());
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  const [liveProbe, setLiveProbe] = useState<LiveFirestoreQuotaProbe | null>(null);
+  const [checkingLive, setCheckingLive] = useState(false);
+
+  const runLiveQuotaCheck = useCallback(async () => {
+    setCheckingLive(true);
+    try {
+      const result = await checkLiveFirestoreQuotaStatus();
+      setLiveProbe(result);
+      setUsage(getFirestoreDailyUsage());
+      setNowTick(Date.now());
+    } finally {
+      setCheckingLive(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
     const unsub = subscribeFirestoreDailyUsage((next) => setUsage(next));
     setNowTick(Date.now());
+    void runLiveQuotaCheck();
     const timer = window.setInterval(() => setNowTick(Date.now()), 30_000);
     return () => {
       unsub();
       window.clearInterval(timer);
     };
-  }, [isOpen]);
+  }, [isOpen, runLiveQuotaCheck]);
 
   const handleSelectTheme = (themeId: AppThemeId) => {
     applyDocumentTheme(themeId);
@@ -87,78 +104,98 @@ export function SettingsDrawer({
   if (!isOpen) return null;
 
   const resetInfo = getFirestoreQuotaResetInfo(nowTick);
-  const quotaExhausted =
+  const cachedQuotaExhausted =
     usage.quotaExhausted ||
     isFirestoreQuotaCooldownActive() ||
     Boolean(cloudError && isFirestoreQuotaExceededError(cloudError));
-  const quotaReason =
+  const cachedQuotaReason =
     usage.quotaExhaustedReason && usage.quotaExhaustedReason !== 'unknown'
       ? usage.quotaExhaustedReason
       : cloudError
         ? detectFirestoreQuotaType(cloudError)
         : 'unknown';
-  const isReadExhausted = quotaExhausted && quotaReason === 'read';
 
-  const writeUsed =
-    quotaExhausted && !isReadExhausted
-      ? Math.max(usage.writeUnits, FIRESTORE_FREE_DAILY_WRITE_LIMIT)
-      : usage.writeUnits;
-  const writeRemaining = Math.max(0, FIRESTORE_FREE_DAILY_WRITE_LIMIT - writeUsed);
-  const writeUsedPct = Math.min(100, Math.round((writeUsed / FIRESTORE_FREE_DAILY_WRITE_LIMIT) * 100));
-  const writeRemainingPct = Math.max(0, 100 - writeUsedPct);
-
-  const readUsed = isReadExhausted
-    ? Math.max(usage.readUnits, FIRESTORE_FREE_DAILY_READ_LIMIT)
-    : usage.readUnits;
-  const readUsedPct = Math.min(100, Math.round((readUsed / FIRESTORE_FREE_DAILY_READ_LIMIT) * 100));
+  const effectiveStatus: 'checking' | 'live' | 'read-full' | 'write-full' | 'quota-full' | 'offline' | 'error' =
+    checkingLive && !liveProbe
+      ? 'checking'
+      : liveProbe
+        ? liveProbe.status === 'live' && cachedQuotaExhausted && cachedQuotaReason === 'write'
+          ? 'write-full'
+          : liveProbe.status
+        : cachedQuotaExhausted
+          ? cachedQuotaReason === 'read'
+            ? 'read-full'
+            : cachedQuotaReason === 'write'
+              ? 'write-full'
+              : 'quota-full'
+          : 'checking';
 
   const totalLiveRows =
     (state.entries['1PM']?.length || 0) +
     (state.entries['6PM']?.length || 0) +
     (state.entries['8PM']?.length || 0);
 
-  // Estimate how long the remaining free daily write limit will last based on today's observed pace
-  const elapsedMinutes =
-    usage.firstActivityAt > 0 && usage.lastActivityAt > usage.firstActivityAt
-      ? (Math.max(nowTick, usage.lastActivityAt) - usage.firstActivityAt) / 60_000
-      : 0;
-  const hasBurnRate = !quotaExhausted && elapsedMinutes >= 3 && writeUsed >= 20;
-  const burnUnitsPerHour = hasBurnRate ? writeUsed / (elapsedMinutes / 60) : 0;
-  const projectedHoursLeft =
-    hasBurnRate && burnUnitsPerHour > 0 ? writeRemaining / burnUnitsPerHour : Infinity;
-  const hoursUntilReset = resetInfo.secondsUntilReset / 3600;
+  let statusTone: 'safe' | 'warn' | 'full' | 'checking' = 'checking';
+  let statusBadge = 'Checking...';
+  let statusTitle = 'Live Firebase server check ho raha hai...';
+  let statusSub = `Auto reset: ${resetInfo.nextResetIstLabel} (${resetInfo.hoursUntilReset}h ${resetInfo.minutesUntilReset}m baaki)`;
 
-  let statusTone: 'safe' | 'warn' | 'full' = 'safe';
-  let statusBadge = 'Safe';
-  let forecastTitle = 'Aaj poora din aaram se chalega';
-  let forecastSub = `~${writeRemainingPct}% bacha hai · Reset ${resetInfo.nextResetIstLabel} (${resetInfo.hoursUntilReset}h ${resetInfo.minutesUntilReset}m)`;
-
-  if (quotaExhausted || writeRemaining <= 0) {
-    statusTone = 'full';
-    statusBadge = isReadExhausted ? 'Read Limit Full' : 'Limit Full';
-    forecastTitle = isReadExhausted
-      ? 'Aaj ka free daily Read Limit poora ho gaya'
-      : 'Aaj ka free daily limit poora ho gaya';
-    forecastSub = `Auto reset: ${resetInfo.nextResetIstLabel} (${resetInfo.hoursUntilReset}h ${resetInfo.minutesUntilReset}m baaki)`;
-  } else if (hasBurnRate && projectedHoursLeft < hoursUntilReset) {
-    const pHours = Math.floor(projectedHoursLeft);
-    const pMins = Math.max(1, Math.round((projectedHoursLeft - pHours) * 60));
-    statusTone = projectedHoursLeft < 3 || writeUsedPct >= 85 ? 'full' : 'warn';
-    statusBadge = statusTone === 'full' ? 'High Use' : 'Moderate';
-    forecastTitle =
-      pHours > 0 ? `~${pHours}h ${pMins}m aur chalega` : `~${pMins} min aur chalega`;
-    forecastSub = `Speed ~${Math.round(burnUnitsPerHour).toLocaleString()} WU/hr · Reset ${resetInfo.nextResetIstLabel}`;
-  } else if (writeUsedPct >= 75) {
-    statusTone = 'warn';
-    statusBadge = `${writeRemainingPct}% Left`;
-    forecastTitle = 'Reset tak chal sakta hai (Dhyan rakhein)';
-    forecastSub = `${writeRemaining.toLocaleString()} write units bache hain · Reset ${resetInfo.nextResetIstLabel}`;
-  } else if (hasBurnRate) {
+  if (effectiveStatus === 'live') {
     statusTone = 'safe';
-    statusBadge = `${writeRemainingPct}% Left`;
-    forecastTitle = 'Reset tak aaram se chalega';
-    forecastSub = `Speed ~${Math.round(burnUnitsPerHour).toLocaleString()} WU/hr · Reset ${resetInfo.nextResetIstLabel}`;
+    statusBadge = 'Live & Active';
+    statusTitle = 'Firebase Server Sahi Chal Raha Hai';
+    statusSub = `Live verified · Auto reset ${resetInfo.nextResetIstLabel} (${resetInfo.hoursUntilReset}h ${resetInfo.minutesUntilReset}m)`;
+  } else if (effectiveStatus === 'read-full') {
+    statusTone = 'full';
+    statusBadge = 'Read Limit Full';
+    statusTitle = 'Firebase Daily Read Limit (50,000/day) poora ho gaya';
+    statusSub = `Auto reset: ${resetInfo.nextResetIstLabel} (${resetInfo.hoursUntilReset}h ${resetInfo.minutesUntilReset}m baaki)`;
+  } else if (effectiveStatus === 'write-full') {
+    statusTone = 'full';
+    statusBadge = 'Write Limit Full';
+    statusTitle = 'Firebase Daily Write Limit (20,000/day) poora ho gaya';
+    statusSub = `Auto reset: ${resetInfo.nextResetIstLabel} (${resetInfo.hoursUntilReset}h ${resetInfo.minutesUntilReset}m baaki)`;
+  } else if (effectiveStatus === 'quota-full') {
+    statusTone = 'full';
+    statusBadge = 'Limit Full';
+    statusTitle = 'Firebase Daily Free Limit poora ho gaya';
+    statusSub = `Auto reset: ${resetInfo.nextResetIstLabel} (${resetInfo.hoursUntilReset}h ${resetInfo.minutesUntilReset}m baaki)`;
+  } else if (effectiveStatus === 'offline') {
+    statusTone = 'warn';
+    statusBadge = 'Offline';
+    statusTitle = 'Internet offline ya server response slow hai';
+    statusSub = 'Network check karke Refresh button se live status check karein';
+  } else if (effectiveStatus === 'error') {
+    statusTone = 'warn';
+    statusBadge = 'Check Again';
+    statusTitle = 'Live server status verify nahi ho saka';
+    statusSub = 'Refresh button dabakar dubara live check karein';
   }
+
+  const readStatusLabel =
+    effectiveStatus === 'checking'
+      ? 'Checking...'
+      : effectiveStatus === 'read-full' || effectiveStatus === 'quota-full'
+        ? 'Limit Full'
+        : effectiveStatus === 'offline' || effectiveStatus === 'error'
+          ? 'Not Verified'
+          : 'Working OK';
+  const readStatusIsBad = effectiveStatus === 'read-full' || effectiveStatus === 'quota-full';
+
+  const writeStatusLabel =
+    effectiveStatus === 'checking'
+      ? 'Checking...'
+      : effectiveStatus === 'write-full' || effectiveStatus === 'quota-full'
+        ? 'Limit Full'
+        : effectiveStatus === 'read-full'
+          ? 'Blocked (Read Full)'
+          : effectiveStatus === 'offline' || effectiveStatus === 'error'
+            ? 'Not Verified'
+            : 'Working OK';
+  const writeStatusIsBad =
+    effectiveStatus === 'write-full' ||
+    effectiveStatus === 'quota-full' ||
+    effectiveStatus === 'read-full';
 
   return (
     <div
@@ -192,7 +229,7 @@ export function SettingsDrawer({
             </div>
 
             <div className="p-5 pb-[max(2.25rem,env(safe-area-inset-bottom))] space-y-6 flex-1 min-w-0">
-              {/* Admin Firebase Daily Limit Monitor */}
+              {/* Admin Firebase Live Quota Status (100% Real Server Check — No Fake Estimates) */}
               <section className="space-y-3 min-w-0">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -201,20 +238,22 @@ export function SettingsDrawer({
                     </div>
                     <div>
                       <h3 className="text-xs font-bold text-slate-900 dark:text-white">
-                        Firebase Daily Limit
+                        Firebase Live Status
                       </h3>
                       <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                        Free Tier Quota · Kab tak chalega (Admin Only)
+                        Real Server Check · Free Quota (Admin Only)
                       </p>
                     </div>
                   </div>
                   <span
-                    className={`px-2 py-0.5 text-[10px] font-extrabold rounded-md border ${
+                    className={`px-2 py-0.5 text-[10px] font-extrabold rounded-md border shrink-0 ${
                       statusTone === 'full'
                         ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-200 border-rose-200 dark:border-rose-500/40'
                         : statusTone === 'warn'
                           ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-500/40'
-                          : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-200 border-emerald-200 dark:border-emerald-500/40'
+                          : statusTone === 'safe'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-200 border-emerald-200 dark:border-emerald-500/40'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                     }`}
                   >
                     {statusBadge}
@@ -227,84 +266,81 @@ export function SettingsDrawer({
                       ? 'bg-rose-50/70 dark:bg-rose-950/35 border-rose-200 dark:border-rose-500/40'
                       : statusTone === 'warn'
                         ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-500/40'
-                        : 'bg-slate-50/80 dark:bg-slate-900/65 border-slate-200/90 dark:border-slate-700/70'
+                        : statusTone === 'safe'
+                          ? 'bg-emerald-50/60 dark:bg-emerald-950/25 border-emerald-200/90 dark:border-emerald-500/35'
+                          : 'bg-slate-50/80 dark:bg-slate-900/65 border-slate-200/90 dark:border-slate-700/70'
                   }`}
                 >
-                  {/* Main Forecast */}
-                  <div className="space-y-0.5">
+                  {/* Real Live Server Verdict */}
+                  <div className="space-y-1">
                     <div
-                      className={`text-sm font-extrabold leading-snug ${
+                      className={`text-sm font-extrabold leading-snug flex items-start gap-1.5 ${
                         statusTone === 'full'
                           ? 'text-rose-800 dark:text-rose-200'
                           : statusTone === 'warn'
                             ? 'text-amber-900 dark:text-amber-200'
-                            : 'text-emerald-800 dark:text-emerald-300'
+                            : statusTone === 'safe'
+                              ? 'text-emerald-800 dark:text-emerald-300'
+                              : 'text-slate-800 dark:text-slate-200'
                       }`}
                     >
-                      {forecastTitle}
+                      {statusTone === 'safe' ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                      ) : statusTone === 'full' ? (
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      ) : effectiveStatus === 'offline' ? (
+                        <WifiOff className="w-4 h-4 shrink-0 mt-0.5" />
+                      ) : (
+                        <RefreshCw
+                          className={`w-4 h-4 shrink-0 mt-0.5 ${checkingLive ? 'animate-spin' : ''}`}
+                        />
+                      )}
+                      <span>{statusTitle}</span>
                     </div>
                     <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
                       <Clock className="w-3 h-3 shrink-0 opacity-80" />
-                      <span>{forecastSub}</span>
+                      <span>{statusSub}</span>
                     </div>
                   </div>
 
-                  {/* Write Units Bar */}
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px] font-bold">
-                      <span className="text-slate-700 dark:text-slate-200">
-                        Write Units (Main Limit)
-                      </span>
-                      <span className="font-mono-tabular text-slate-900 dark:text-white">
-                        {writeUsed.toLocaleString()} / {FIRESTORE_FREE_DAILY_WRITE_LIMIT.toLocaleString()}
-                      </span>
-                    </div>
-                    <div className="h-2 w-full rounded-full bg-slate-200/90 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          statusTone === 'full'
-                            ? 'bg-rose-500'
-                            : statusTone === 'warn'
-                              ? 'bg-amber-500'
-                              : 'bg-emerald-500'
-                        }`}
-                        style={{ width: `${Math.max(writeUsed > 0 ? 3 : 0, writeUsedPct)}%` }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                      <span>{writeRemaining.toLocaleString()} WU bacha</span>
-                      <span>{usage.writeOps.toLocaleString()} saves (is phone)</span>
-                    </div>
-                    <div className="flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400 pt-0.5">
-                      <span>Read Units (50K/day limit)</span>
-                      <span className="font-mono-tabular">
-                        {readUsed.toLocaleString()} / {FIRESTORE_FREE_DAILY_READ_LIMIT.toLocaleString()} ({readUsedPct}%)
-                      </span>
-                    </div>
-                    {quotaExhausted && usage.writeOps === 0 && (
-                      <div className="text-[10px] leading-snug font-medium text-rose-700 dark:text-rose-300 bg-rose-100/70 dark:bg-rose-950/50 border border-rose-200/80 dark:border-rose-500/30 rounded-lg px-2 py-1.5 mt-1">
-                        Shared Firebase quota dusre device/Master phones, Google Sheet auto-sync, ya pichhle session me bhar gaya tha — exact combined graph ke liye &ldquo;Exact Firebase Usage&rdquo; dekhein.
+                  {/* Honest Live Read / Write Server Health (NO fake 0/20,000 or 50,000/50,000 guesses) */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="rounded-lg bg-white/85 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/60 px-2.5 py-2">
+                      <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        Daily Read (50K/day)
                       </div>
-                    )}
-                    {(() => {
-                      const src = usage.bySource || {};
-                      const parts: string[] = [];
-                      if ((src.sheets || 0) > 0) parts.push(`Sheets: ${(src.sheets || 0).toLocaleString()}`);
-                      if ((src.archives || 0) > 0) parts.push(`Archives: ${(src.archives || 0).toLocaleString()}`);
-                      if ((src.backup || 0) > 0) parts.push(`Backup: ${(src.backup || 0).toLocaleString()}`);
-                      const settingsWu = (src.agency || 0) + (src.config || 0);
-                      if (settingsWu > 0) parts.push(`Settings: ${settingsWu.toLocaleString()}`);
-                      if (parts.length === 0) return null;
-                      return (
-                        <div className="text-[10px] font-mono-tabular text-slate-500 dark:text-slate-400 pt-0.5 truncate">
-                          {parts.join(' · ')}
-                        </div>
-                      );
-                    })()}
+                      <div
+                        className={`text-xs font-extrabold mt-0.5 ${
+                          readStatusIsBad
+                            ? 'text-rose-600 dark:text-rose-300'
+                            : effectiveStatus === 'live' || effectiveStatus === 'write-full'
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {readStatusLabel}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-white/85 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/60 px-2.5 py-2">
+                      <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        Daily Write (20K/day)
+                      </div>
+                      <div
+                        className={`text-xs font-extrabold mt-0.5 ${
+                          writeStatusIsBad
+                            ? 'text-rose-600 dark:text-rose-300'
+                            : effectiveStatus === 'live'
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {writeStatusLabel}
+                      </div>
+                    </div>
                   </div>
 
-                  {/* Quick Stats Grid */}
-                  <div className="grid grid-cols-3 gap-2 pt-1">
+                  {/* Quick Real Stats Grid */}
+                  <div className="grid grid-cols-3 gap-2">
                     <div className="rounded-lg bg-white/85 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/60 px-2 py-1.5 text-center">
                       <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                         Reset In
@@ -331,8 +367,17 @@ export function SettingsDrawer({
                     </div>
                   </div>
 
+                  {(usage.writeOps > 0 || usage.readOps > 0) && (
+                    <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between px-0.5">
+                      <span>Sirf is phone ki activity (aaj):</span>
+                      <span className="font-mono-tabular font-semibold text-slate-700 dark:text-slate-300">
+                        {usage.writeOps.toLocaleString()} saves · {usage.readOps.toLocaleString()} reads
+                      </span>
+                    </div>
+                  )}
+
                   {/* Action Buttons */}
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <a
                       href={FIREBASE_FIRESTORE_USAGE_URL}
                       target="_blank"
@@ -340,7 +385,7 @@ export function SettingsDrawer({
                       className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-bold rounded-lg bg-slate-900 dark:bg-teal-600 text-white hover:bg-slate-800 dark:hover:bg-teal-500 transition-colors"
                     >
                       <Activity className="w-3.5 h-3.5" />
-                      <span>Exact Firebase Usage</span>
+                      <span>Real Firebase Usage Graph</span>
                     </a>
                     <a
                       href={FIREBASE_FIRESTORE_UPGRADE_URL}
@@ -353,20 +398,21 @@ export function SettingsDrawer({
                     </a>
                     <button
                       type="button"
-                      title="Reset local device meter"
+                      disabled={checkingLive}
+                      title="Live Firebase Server Dubara Check Karein"
                       onClick={() => {
                         AppSounds.tap();
-                        setUsage(resetLocalFirestoreUsageCounter());
+                        void runLiveQuotaCheck();
                       }}
-                      className="inline-flex items-center justify-center p-1.5 rounded-lg bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
-                      aria-label="Reset local usage counter"
+                      className="inline-flex items-center justify-center p-1.5 rounded-lg bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer disabled:opacity-60"
+                      aria-label="Re-check live Firebase server status"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" />
+                      <RefreshCw className={`w-3.5 h-3.5 ${checkingLive ? 'animate-spin' : ''}`} />
                     </button>
                   </div>
 
                   <p className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
-                    Is phone ka live estimate hai (0 extra Firebase usage). Sabhi Master/Client phones ka combined exact graph dekhne ke liye &ldquo;Exact Firebase Usage&rdquo; kholein.
+                    Yahan sirf real live Firebase server status dikhta hai (koi fake guess nahi). Sabhi Admin/Master/Client phones ka exact total Read/Write count (50K / 20K me se kitna kharch hua) &ldquo;Real Firebase Usage Graph&rdquo; me dekhein.
                   </p>
                 </div>
               </section>
