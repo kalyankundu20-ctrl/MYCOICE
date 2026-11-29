@@ -14,7 +14,6 @@ import { useEffect, useState } from 'react';
 import {
   FIREBASE_FIRESTORE_UPGRADE_URL,
   FIREBASE_FIRESTORE_USAGE_URL,
-  FIRESTORE_FREE_DAILY_READ_LIMIT,
   FIRESTORE_FREE_DAILY_WRITE_LIMIT,
   type FirestoreDailyUsage,
   getFirestoreDailyUsage,
@@ -97,10 +96,6 @@ export function SettingsDrawer({
   const writeRemaining = Math.max(0, FIRESTORE_FREE_DAILY_WRITE_LIMIT - writeUsed);
   const writeUsedPct = Math.min(100, Math.round((writeUsed / FIRESTORE_FREE_DAILY_WRITE_LIMIT) * 100));
   const writeRemainingPct = Math.max(0, 100 - writeUsedPct);
-
-  const readUsed = usage.readUnits;
-  const readRemaining = Math.max(0, FIRESTORE_FREE_DAILY_READ_LIMIT - readUsed);
-  const readUsedPct = Math.min(100, Math.round((readUsed / FIRESTORE_FREE_DAILY_READ_LIMIT) * 100));
 
   const totalLiveRows =
     (state.entries['1PM']?.length || 0) +
@@ -262,26 +257,6 @@ export function SettingsDrawer({
                     <div className="flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400">
                       <span>{writeRemaining.toLocaleString()} WU bacha</span>
                       <span>{usage.writeOps.toLocaleString()} saves today</span>
-                    </div>
-                  </div>
-
-                  {/* Read Units Bar */}
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px] font-bold">
-                      <span className="text-slate-700 dark:text-slate-200">Read Units</span>
-                      <span className="font-mono-tabular text-slate-900 dark:text-white">
-                        {readUsed.toLocaleString()} / {FIRESTORE_FREE_DAILY_READ_LIMIT.toLocaleString()}
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full rounded-full bg-slate-200/90 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-sky-500 transition-all duration-300"
-                        style={{ width: `${Math.max(readUsed > 0 ? 2 : 0, readUsedPct)}%` }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                      <span>{readRemaining.toLocaleString()} RU bacha</span>
-                      <span>{usage.readOps.toLocaleString()} reads today</span>
                     </div>
                   </div>
 
