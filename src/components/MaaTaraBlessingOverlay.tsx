@@ -1,15 +1,105 @@
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AppSounds } from '../utils/sound';
+import { Volume2, VolumeX } from 'lucide-react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { AppSounds, isSoundEnabled } from '../utils/sound';
 
 const BLESSING_EVENT_NAME = 'kk-maa-tara-blessing';
-const OVERLAY_DURATION_MS = 3900;
+const MAA_TARA_YT_VIDEO_ID = 'BDpSAqm_h7Q';
+const OVERLAY_DURATION_MS = 5200;
+
+interface YTPlayerInstance {
+  playVideo: () => void;
+  pauseVideo: () => void;
+  stopVideo: () => void;
+  seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
+  unMute: () => void;
+  mute: () => void;
+  setVolume: (volume: number) => void;
+  getPlayerState: () => number;
+  destroy: () => void;
+}
+
+interface YTNamespace {
+  Player: new (
+    element: HTMLElement | string,
+    config: {
+      videoId: string;
+      width?: number | string;
+      height?: number | string;
+      playerVars?: Record<string, number | string>;
+      events?: {
+        onReady?: (event: { target: YTPlayerInstance }) => void;
+        onStateChange?: (event: { data: number; target: YTPlayerInstance }) => void;
+        onError?: (event: { data: number }) => void;
+      };
+    }
+  ) => YTPlayerInstance;
+}
+
+declare global {
+  interface Window {
+    YT?: YTNamespace;
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+let ytApiPromise: Promise<YTNamespace> | null = null;
+
+function loadYouTubeIframeApi(): Promise<YTNamespace> {
+  if (typeof window === 'undefined') {
+    return Promise.reject(new Error('No window'));
+  }
+  if (window.YT && typeof window.YT.Player === 'function') {
+    return Promise.resolve(window.YT);
+  }
+  if (ytApiPromise) return ytApiPromise;
+
+  ytApiPromise = new Promise<YTNamespace>((resolve, reject) => {
+    const prevReady = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (typeof prevReady === 'function') {
+        try {
+          prevReady();
+        } catch {
+          // ignore
+        }
+      }
+      if (window.YT && typeof window.YT.Player === 'function') {
+        resolve(window.YT);
+      } else {
+        reject(new Error('YT API unavailable'));
+      }
+    };
+
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://www.youtube.com/iframe_api"]'
+    );
+    if (!existing) {
+      const tag = document.createElement('script');
+      tag.src = 'https://www.youtube.com/iframe_api';
+      tag.async = true;
+      tag.onerror = () => {
+        ytApiPromise = null;
+        reject(new Error('Failed to load YouTube IFrame API'));
+      };
+      document.head.appendChild(tag);
+    }
+  });
+
+  return ytApiPromise;
+}
 
 /**
- * Triggers the full-screen Hibiscus (🌺) flower shower + Bengali "জয় মা তারা" voice & temple chime.
- * Must be called directly inside a user tap/click handler so mobile iOS/Android audio plays instantly.
+ * Triggers the full-screen Hibiscus (🌺) flower shower + "Jay Tara Jay Maa Tara" YouTube tone.
+ * Dispatches synchronously inside the click/tap gesture so mobile browsers allow audio playback.
  */
 export function triggerMaaTaraBlessing() {
-  AppSounds.maaTaraBlessing();
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate([12, 32, 16]);
+    }
+  } catch {
+    // ignore unsupported vibration
+  }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(BLESSING_EVENT_NAME));
   }
@@ -133,12 +223,151 @@ interface SparkleSpec {
 export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
   const [burstId, setBurstId] = useState(0);
   const [visible, setVisible] = useState(false);
+  const [tonePlaying, setTonePlaying] = useState(false);
+  const [needsDirectTap, setNeedsDirectTap] = useState(false);
+
   const hideTimerRef = useRef<number | null>(null);
+  const playCheckTimerRef = useRef<number | null>(null);
+  const ytHostRef = useRef<HTMLDivElement | null>(null);
+  const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
+  const ytReadyRef = useRef(false);
+  const pendingPlayRef = useRef(false);
+
+  const clearPlayCheckTimer = useCallback(() => {
+    if (playCheckTimerRef.current !== null) {
+      window.clearTimeout(playCheckTimerRef.current);
+      playCheckTimerRef.current = null;
+    }
+  }, []);
+
+  const stopTone = useCallback(() => {
+    clearPlayCheckTimer();
+    pendingPlayRef.current = false;
+    setTonePlaying(false);
+    setNeedsDirectTap(false);
+    try {
+      ytPlayerRef.current?.stopVideo();
+    } catch {
+      // ignore
+    }
+  }, [clearPlayCheckTimer]);
+
+  const startTonePlayback = useCallback(() => {
+    if (!isSoundEnabled()) return;
+    const player = ytPlayerRef.current;
+    if (!player || !ytReadyRef.current) {
+      pendingPlayRef.current = true;
+      return;
+    }
+
+    pendingPlayRef.current = false;
+    setNeedsDirectTap(false);
+    clearPlayCheckTimer();
+
+    try {
+      player.unMute();
+      player.setVolume(100);
+      player.seekTo(0, true);
+      player.playVideo();
+    } catch {
+      AppSounds.maaTaraChime();
+      return;
+    }
+
+    // Verify playback actually started (some strict iOS Safari builds require a direct tap inside cross-origin iframe once)
+    playCheckTimerRef.current = window.setTimeout(() => {
+      playCheckTimerRef.current = null;
+      try {
+        const state = ytPlayerRef.current?.getPlayerState();
+        // 1 = PLAYING, 3 = BUFFERING
+        if (state !== 1 && state !== 3) {
+          setNeedsDirectTap(true);
+        }
+      } catch {
+        setNeedsDirectTap(true);
+      }
+    }, 1500);
+  }, [clearPlayCheckTimer]);
+
+  // Pre-mount official YouTube IFrame Player once so Maa Tara tone starts instantly on tap
+  useEffect(() => {
+    let cancelled = false;
+
+    loadYouTubeIframeApi()
+      .then((YT) => {
+        if (cancelled || !ytHostRef.current || ytPlayerRef.current) return;
+        const player = new YT.Player(ytHostRef.current, {
+          videoId: MAA_TARA_YT_VIDEO_ID,
+          width: 220,
+          height: 124,
+          playerVars: {
+            autoplay: 0,
+            controls: 1,
+            playsinline: 1,
+            rel: 0,
+            fs: 0,
+            modestbranding: 1,
+            enablejsapi: 1,
+            origin: window.location.origin,
+          },
+          events: {
+            onReady: () => {
+              if (cancelled) return;
+              ytReadyRef.current = true;
+              if (pendingPlayRef.current) {
+                startTonePlayback();
+              }
+            },
+            onStateChange: (ev) => {
+              if (cancelled) return;
+              if (ev.data === 1) {
+                // PLAYING
+                clearPlayCheckTimer();
+                setNeedsDirectTap(false);
+                setTonePlaying(true);
+              } else if (ev.data === 0 || ev.data === 2) {
+                // ENDED or PAUSED
+                setTonePlaying(false);
+              }
+            },
+            onError: () => {
+              if (cancelled) return;
+              clearPlayCheckTimer();
+              setTonePlaying(false);
+              setNeedsDirectTap(false);
+              // Offline fallback: play gentle auspicious temple bell chime
+              if (pendingPlayRef.current) {
+                pendingPlayRef.current = false;
+                AppSounds.maaTaraChime();
+              }
+            },
+          },
+        });
+        ytPlayerRef.current = player;
+      })
+      .catch(() => {
+        // Offline / blocked YouTube script — fallback chime handles tap cleanly
+      });
+
+    return () => {
+      cancelled = true;
+      clearPlayCheckTimer();
+      ytReadyRef.current = false;
+      try {
+        ytPlayerRef.current?.destroy();
+      } catch {
+        // ignore
+      }
+      ytPlayerRef.current = null;
+    };
+  }, [clearPlayCheckTimer, startTonePlayback]);
 
   useEffect(() => {
     const onTrigger = () => {
       setBurstId((prev) => prev + 1);
       setVisible(true);
+      startTonePlayback();
+
       if (hideTimerRef.current !== null) {
         window.clearTimeout(hideTimerRef.current);
       }
@@ -155,18 +384,18 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
         window.clearTimeout(hideTimerRef.current);
       }
     };
-  }, []);
+  }, [startTonePlayback]);
 
-  // Deterministic rich shower layout (36 full-screen falling hibiscus flowers + 14 center mandala burst flowers)
+  // Deterministic rich shower layout (38 full-screen falling hibiscus flowers + 14 center mandala burst flowers)
   const fallingFlowers = useMemo<FallingFlowerSpec[]>(() => {
     const list: FallingFlowerSpec[] = [];
-    const count = 36;
+    const count = 38;
     for (let i = 0; i < count; i++) {
       const seed = (i * 37 + 13) % 100;
       const leftPct = ((i / count) * 96 + (seed % 7) * 0.6) % 98;
-      const size = 28 + ((i * 11) % 34); // 28px .. 61px
-      const delayMs = (i % 9) * 140 + ((i * 29) % 180);
-      const durationMs = 2300 + ((i * 173) % 1300);
+      const size = 28 + ((i * 11) % 34);
+      const delayMs = (i % 10) * 180 + ((i * 29) % 220);
+      const durationMs = 2800 + ((i * 173) % 1600);
       const swayPx = (i % 2 === 0 ? 1 : -1) * (18 + (seed % 34));
       const rotStart = -35 + (seed % 70);
       const rotEnd = rotStart + (i % 2 === 0 ? 1 : -1) * (160 + (seed % 180));
@@ -201,101 +430,152 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
         leftPct: (i * 23 + 7) % 94,
         topPct: (i * 31 + 11) % 88,
         size: 6 + (i % 4) * 3,
-        delayMs: (i % 6) * 180,
+        delayMs: (i % 6) * 200,
       });
     }
     return list;
   }, []);
 
-  if (!visible || burstId === 0) return null;
-
   return (
-    <div
-      key={burstId}
-      aria-live="polite"
-      aria-label="জয় মা তারা"
-      style={{ contain: 'strict' }}
-      className="fixed inset-0 z-[120] pointer-events-none overflow-hidden select-none"
-    >
-      {/* Warm sacred crimson-gold glow backdrop (GPU opacity only, zero heavy blur) */}
-      <div className="kk-blessing-backdrop absolute inset-0" />
-
-      {/* Golden divine sparkles across viewport */}
-      {sparkles.map((sp) => (
-        <span
-          key={sp.id}
-          className="kk-blessing-sparkle absolute rounded-full"
-          style={{
-            left: `${sp.leftPct}%`,
-            top: `${sp.topPct}%`,
-            width: `${sp.size}px`,
-            height: `${sp.size}px`,
-            animationDelay: `${sp.delayMs}ms`,
-          }}
-        />
-      ))}
-
-      {/* Full-screen cascading red Hibiscus (🌺 জবা ফুল) flower shower */}
-      {fallingFlowers.map((fl) => (
-        <div
-          key={fl.id}
-          className="kk-hibiscus-fall absolute -top-20"
-          style={
-            {
-              left: `${fl.leftPct}%`,
-              animationDelay: `${fl.delayMs}ms`,
-              animationDuration: `${fl.durationMs}ms`,
-              '--hb-sway': `${fl.swayPx}px`,
-              '--hb-rot-start': `${fl.rotStart}deg`,
-              '--hb-rot-end': `${fl.rotEnd}deg`,
-            } as React.CSSProperties
-          }
-        >
-          <HibiscusSvg size={fl.size} />
-        </div>
-      ))}
-
-      {/* Center Divine Maa Tara Medallion + Radial Hibiscus Mandala Burst */}
-      <div className="absolute inset-0 flex items-center justify-center">
-        {/* Radial burst hibiscus flowers */}
-        {burstFlowers.map((bf) => (
-          <div
-            key={bf.id}
-            className="kk-hibiscus-burst absolute"
-            style={
-              {
-                animationDelay: `${bf.delayMs}ms`,
-                '--hb-tx': `${bf.tx}px`,
-                '--hb-ty': `${bf.ty}px`,
-                '--hb-rot': `${bf.rot}deg`,
-              } as React.CSSProperties
-            }
-          >
-            <HibiscusSvg size={bf.size} />
-          </div>
-        ))}
-
-        {/* Sacred Glowing Maa Tara + "জয় মা তারা" Blessing Card */}
-        <div className="kk-blessing-center flex flex-col items-center justify-center text-center px-6 py-5 rounded-3xl">
-          <div className="relative kk-kali-emblem w-24 h-24 sm:w-28 sm:h-28 mb-2.5">
-            <span className="kk-kali-aura" />
-            <span className="kk-kali-rays" />
-            <img
-              src="/maa-kali-face.png"
-              alt="জয় মা তারা"
-              className="kk-kali-img"
-            />
-          </div>
-
-          <div className="flex items-center gap-2.5">
-            <HibiscusSvg size={28} />
-            <span className="kk-joy-ma-tara-text text-3xl sm:text-4xl font-black tracking-wide leading-tight">
-              জয় মা তারা
+    <>
+      {/* Persistent Pre-Loaded YouTube Audio Player Container
+          - Invisible (opacity 0.001) during normal auto-play so UI stays 100% clean
+          - Elevates into a compact tappable card ONLY if strict iOS Safari blocks cross-origin autoplay */}
+      <div
+        className={
+          needsDirectTap
+            ? 'fixed left-1/2 -translate-x-1/2 bottom-[calc(5.2rem+env(safe-area-inset-bottom))] lg:bottom-5 z-[125] bg-[#160812]/96 border border-amber-300/60 rounded-2xl p-2 shadow-2xl flex flex-col items-center gap-1.5'
+            : 'fixed bottom-0 left-0 w-[220px] h-[124px] opacity-[0.001] pointer-events-none -z-10 overflow-hidden'
+        }
+      >
+        {needsDirectTap && (
+          <div className="w-full flex items-center justify-between gap-2 px-1">
+            <span className="text-[11px] font-extrabold text-amber-200 flex items-center gap-1">
+              <Volume2 className="w-3.5 h-3.5 text-rose-400" />
+              <span>Tap Play · জয় মা তারা</span>
             </span>
-            <HibiscusSvg size={28} />
+            <button
+              type="button"
+              onClick={stopTone}
+              aria-label="Close tone prompt"
+              className="text-[11px] font-bold text-slate-300 hover:text-white px-1.5 py-0.5 rounded-md bg-white/10 cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+        )}
+        <div
+          ref={ytHostRef}
+          className={needsDirectTap ? 'rounded-xl overflow-hidden w-[220px] h-[124px]' : 'w-[220px] h-[124px]'}
+        />
+      </div>
+
+      {/* Compact Stop Pill while "Jay Tara Jay Maa Tara" tone is actively playing */}
+      {tonePlaying && !needsDirectTap && (
+        <div className="fixed left-1/2 -translate-x-1/2 bottom-[calc(5.2rem+env(safe-area-inset-bottom))] lg:bottom-5 z-[125]">
+          <button
+            type="button"
+            onClick={stopTone}
+            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#240914]/95 border border-amber-300/55 text-amber-100 shadow-lg text-xs font-extrabold cursor-pointer"
+          >
+            <HibiscusSvg size={16} />
+            <span>জয় মা তারা</span>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600/90 text-white text-[10px]">
+              <VolumeX className="w-3 h-3" />
+              <span>Stop</span>
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Full-screen GPU-Accelerated Hibiscus (🌺) Flower Shower Overlay */}
+      {visible && burstId > 0 && (
+        <div
+          key={burstId}
+          aria-live="polite"
+          aria-label="জয় মা তারা"
+          style={{ contain: 'strict' }}
+          className="fixed inset-0 z-[120] pointer-events-none overflow-hidden select-none"
+        >
+          {/* Warm sacred crimson-gold glow backdrop */}
+          <div className="kk-blessing-backdrop absolute inset-0" />
+
+          {/* Golden divine sparkles across viewport */}
+          {sparkles.map((sp) => (
+            <span
+              key={sp.id}
+              className="kk-blessing-sparkle absolute rounded-full"
+              style={{
+                left: `${sp.leftPct}%`,
+                top: `${sp.topPct}%`,
+                width: `${sp.size}px`,
+                height: `${sp.size}px`,
+                animationDelay: `${sp.delayMs}ms`,
+              }}
+            />
+          ))}
+
+          {/* Full-screen cascading red Hibiscus (🌺 জবা ফুল) flower shower */}
+          {fallingFlowers.map((fl) => (
+            <div
+              key={fl.id}
+              className="kk-hibiscus-fall absolute -top-20"
+              style={
+                {
+                  left: `${fl.leftPct}%`,
+                  animationDelay: `${fl.delayMs}ms`,
+                  animationDuration: `${fl.durationMs}ms`,
+                  '--hb-sway': `${fl.swayPx}px`,
+                  '--hb-rot-start': `${fl.rotStart}deg`,
+                  '--hb-rot-end': `${fl.rotEnd}deg`,
+                } as React.CSSProperties
+              }
+            >
+              <HibiscusSvg size={fl.size} />
+            </div>
+          ))}
+
+          {/* Center Divine Maa Tara Medallion + Radial Hibiscus Mandala Burst */}
+          <div className="absolute inset-0 flex items-center justify-center">
+            {burstFlowers.map((bf) => (
+              <div
+                key={bf.id}
+                className="kk-hibiscus-burst absolute"
+                style={
+                  {
+                    animationDelay: `${bf.delayMs}ms`,
+                    '--hb-tx': `${bf.tx}px`,
+                    '--hb-ty': `${bf.ty}px`,
+                    '--hb-rot': `${bf.rot}deg`,
+                  } as React.CSSProperties
+                }
+              >
+                <HibiscusSvg size={bf.size} />
+              </div>
+            ))}
+
+            <div className="kk-blessing-center flex flex-col items-center justify-center text-center px-6 py-5 rounded-3xl">
+              <div className="relative kk-kali-emblem w-24 h-24 sm:w-28 sm:h-28 mb-2.5">
+                <span className="kk-kali-aura" />
+                <span className="kk-kali-rays" />
+                <img
+                  src="/maa-kali-face.png"
+                  alt="জয় মা তারা"
+                  className="kk-kali-img"
+                />
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <HibiscusSvg size={28} />
+                <span className="kk-joy-ma-tara-text text-3xl sm:text-4xl font-black tracking-wide leading-tight">
+                  জয় মা তারা
+                </span>
+                <HibiscusSvg size={28} />
+              </div>
+            </div>
           </div>
         </div>
-      </div>
-    </div>
+      )}
+    </>
   );
 });

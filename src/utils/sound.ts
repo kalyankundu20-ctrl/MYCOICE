@@ -1015,52 +1015,6 @@ function playSound(name: SoundName): boolean {
   return true;
 }
 
-/**
- * Speaks "জয় মা তারা" in Bengali (bn-IN) synchronously inside a user tap gesture.
- * Falls back gracefully to bn-BD or hi-IN ("जय माँ तारा") if bn-IN is not downloaded on the device.
- */
-function speakJoyMaaTaraBengali() {
-  if (typeof window === 'undefined' || typeof window.speechSynthesis === 'undefined') {
-    return;
-  }
-  try {
-    const synth = window.speechSynthesis;
-    synth.cancel();
-
-    const voices = synth.getVoices() || [];
-    const bnInVoice = voices.find((v) => v.lang.toLowerCase() === 'bn-in');
-    const anyBnVoice = bnInVoice || voices.find((v) => v.lang.toLowerCase().startsWith('bn'));
-    const hiInVoice = !anyBnVoice
-      ? voices.find((v) => v.lang.toLowerCase().startsWith('hi'))
-      : undefined;
-
-    let text = 'জয় মা তারা';
-    let lang = 'bn-IN';
-    let selectedVoice: SpeechSynthesisVoice | null = anyBnVoice || null;
-
-    if (!anyBnVoice && hiInVoice) {
-      text = 'जय माँ तारा';
-      lang = hiInVoice.lang || 'hi-IN';
-      selectedVoice = hiInVoice;
-    } else if (anyBnVoice) {
-      lang = anyBnVoice.lang || 'bn-IN';
-    }
-
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = lang;
-    if (selectedVoice) {
-      utterance.voice = selectedVoice;
-    }
-    utterance.rate = 0.88;
-    utterance.pitch = 1.05;
-    utterance.volume = 1;
-
-    synth.speak(utterance);
-  } catch {
-    // Temple bell chime still plays cleanly if speech synthesis is unavailable
-  }
-}
-
 export const AppSounds = {
   /** Soft, click-free tactile tap */
   tap() {
@@ -1097,12 +1051,11 @@ export const AppSounds = {
     if (playSound('remove')) pulseHaptic(14);
   },
 
-  /** Auspicious temple bell chime + Bengali "জয় মা তারা" voice blessing */
-  maaTaraBlessing() {
+  /** Offline fallback temple chime when YouTube audio is unavailable */
+  maaTaraChime() {
     if (!soundEnabled) return;
     lastSoundName = null;
     playSound('maaTara');
-    speakJoyMaaTaraBengali();
-    pulseHaptic([12, 35, 16, 35, 22]);
+    pulseHaptic([12, 35, 16]);
   },
 };

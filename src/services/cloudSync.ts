@@ -610,6 +610,18 @@ export function serializeSheetEntriesCanonical(rows: TicketEntryRow[]): string {
 }
 
 /**
+ * Order-independent canonical signature across all 3 sessions (1PM, 6PM, 8PM).
+ * Eliminates false echo merges when partial changedSessions updates leave other sessions in remote order.
+ */
+export function serializeFullSheetCanonical(
+  e1: TicketEntryRow[],
+  e6: TicketEntryRow[],
+  e8: TicketEntryRow[]
+): string {
+  return `${serializeSheetEntriesCanonical(e1)}|${serializeSheetEntriesCanonical(e6)}|${serializeSheetEntriesCanonical(e8)}`;
+}
+
+/**
  * Resolve the signed-in user's role & active session from Firestore.
  */
 export async function loadUserCloudSession(
@@ -1486,6 +1498,7 @@ export async function syncAllSellerPartiesBatch(
           15000,
           'NETWORK_TIMEOUT: Seller IDs sync timeout ho gaya. 1 baar dubara Sync IDs dabayein.'
         );
+        recordFirestoreWriteUnits(chunk.length * 1600, chunk.length, 'agency');
       } catch (batchErr) {
         const msg = batchErr instanceof Error ? batchErr.message : String(batchErr);
         const lower = msg.toLowerCase();
@@ -1542,8 +1555,10 @@ export async function pushAdminSheetRowsForParty(
 
   try {
     if (sheetExists) {
+      // If caller explicitly passes an empty array [], update metadata ONLY (date/partyName)
+      // without re-uploading all 3 session arrays. Undefined still updates all 3 sessions.
       const targetSessions =
-        changedSessions && changedSessions.length > 0
+        changedSessions !== undefined
           ? changedSessions
           : (['1PM', '6PM', '8PM'] as SessionId[]);
       const patch: Record<string, unknown> = {
@@ -1586,7 +1601,8 @@ export async function pushAdminSheetRowsForParty(
         'NETWORK_TIMEOUT: Sheet create timeout ho gaya. 1 baar dubara Sync IDs dabayein.'
       );
     }
-    const approxBytes = (e1.length + e6.length + e8.length) * 68 + 512;
+    // Firestore Enterprise bills 1 WU per 1 KiB of the FULL document + index entries (~125 B/row protobuf)
+    const approxBytes = (e1.length + e6.length + e8.length) * 125 + 768;
     recordFirestoreWriteUnits(approxBytes, 1, 'sheets');
   } catch (err) {
     handleFirestoreError(err, sheetExists ? OperationType.UPDATE : OperationType.CREATE, path);
@@ -2171,7 +2187,8 @@ export async function saveSellerOwnSheet(
     } else {
       await setDoc(sheetRef, buildCreatePayload());
     }
-    const approxBytes = (e1.length + e6.length + e8.length) * 68 + 512;
+    // Firestore Enterprise bills 1 WU per 1 KiB of the FULL document + index entries (~125 B/row protobuf)
+    const approxBytes = (e1.length + e6.length + e8.length) * 125 + 768;
     recordFirestoreWriteUnits(approxBytes, 1, 'sheets');
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
@@ -2963,6 +2980,7 @@ export async function syncSubSellerChainLineage(
   }
   try {
     await withNetworkTimeout(batch.commit(), 12000);
+    recordFirestoreWriteUnits(hasSheet ? 2048 : 1024, hasSheet ? 2 : 1, 'agency');
   } catch (err) {
     handleFirestoreError(
       err,
@@ -3484,10 +3502,20 @@ export function isArchiveSnapshotExpired(
  * from Firestore so Seller/Master/Sub-Seller archive storage stays lean and fast.
  */
 export async function purgeExpiredPartyArchivesCloud(agencyId = AGENCY_ID): Promise<void> {
+  if (isFirestoreQuotaCooldownActive()) return;
   const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
   try {
+    // Ultra-Low-Read cleanup: query ONLY docs strictly older than 8 days by `date`
+    // instead of scanning all active 7-day partyArchives across every Master/Sub-Master!
+    const cutoffDate = new Date(Date.now() - (ARCHIVE_RETENTION_DAYS + 1) * 24 * 60 * 60 * 1000);
+    const cutoffIso = cutoffDate.toISOString().slice(0, 10);
     const snap = await withNetworkTimeout(
-      getDocsLite(collectionLite(dbLite, 'agencies', cleanAgencyId, 'partyArchives')),
+      getDocsLite(
+        queryLite(
+          collectionLite(dbLite, 'agencies', cleanAgencyId, 'partyArchives'),
+          whereLite('date', '<', cutoffIso)
+        )
+      ),
       12000
     );
     const nowMs = Date.now();
@@ -3503,6 +3531,9 @@ export async function purgeExpiredPartyArchivesCloud(agencyId = AGENCY_ID): Prom
         nowMs
       );
       if (expired) expiredIds.push(d.id);
+    }
+    if (snap.docs.length > 0) {
+      recordFirestoreReadUnits(snap.docs.length * 4096, snap.docs.length);
     }
     const CONCURRENCY = 4;
     for (let i = 0; i < expiredIds.length; i += CONCURRENCY) {
@@ -3861,8 +3892,13 @@ export async function savePartyArchiveCloud(
   };
 
   try {
-    return await commitSetOrUpdate(payload);
+    const saved = await commitSetOrUpdate(payload);
+    recordFirestoreWriteUnits(JSON.stringify(saved).length + 1024, 1, 'archives');
+    return saved;
   } catch (firstErr) {
+    if (isFirestoreQuotaExceededError(firstErr)) {
+      handleFirestoreError(firstErr, OperationType.CREATE, ref.path);
+    }
     // Guaranteed-under-1MiB compact fallback if a heavy Master snapshot hit Firestore's 1 MiB protobuf cap
     const hasEntries =
       (payload.entries?.['1PM']?.length || 0) +
@@ -3872,7 +3908,9 @@ export async function savePartyArchiveCloud(
     if (hasEntries) {
       try {
         const compactPayload = buildCompactPartyArchivePayload(payload);
-        return await commitSetOrUpdate(compactPayload);
+        const saved = await commitSetOrUpdate(compactPayload);
+        recordFirestoreWriteUnits(JSON.stringify(saved).length + 1024, 1, 'archives');
+        return saved;
       } catch {
         // Fall through to report original error below
       }
@@ -4835,13 +4873,21 @@ async function syncSingleAdminArchiveAgainstExisting(
       };
       try {
         await commitUpdate(op.payload);
+        recordFirestoreWriteUnits(op.approxBytes + 1024, 1, 'archives');
         syncedCount++;
       } catch (err) {
+        if (isFirestoreQuotaExceededError(err)) {
+          markFirestoreQuotaExceeded(5 * 60_000);
+          recordFailureReason(err);
+          failedParties.push(op.party.name || op.party.partyId);
+          return;
+        }
         // Retry once with compact payload (entries stripped, full bills/prizes preserved)
         // in case a heavy Master doc exceeded Firestore's 1 MiB protobuf limit
         try {
           const compactPayload = buildCompactPartyArchivePayload(op.payload);
           await commitUpdate(compactPayload);
+          recordFirestoreWriteUnits(JSON.stringify(compactPayload).length + 1024, 1, 'archives');
           syncedCount++;
         } catch (retryErr) {
           recordFailureReason(retryErr || err);
@@ -4917,12 +4963,15 @@ async function syncSingleAdminArchiveAgainstExisting(
         }
       }
       await withNetworkTimeout(batch.commit(), 15000);
+      let batchBytes = 0;
       for (const op of ops) {
+        batchBytes += op.approxBytes + 1024;
         if (op.kind === 'update') {
           op.item.data = { ...op.item.data, payload: op.payload };
         }
         syncedCount++;
       }
+      recordFirestoreWriteUnits(batchBytes, ops.length, 'archives');
       for (const meta of createdMeta) {
         allPartyArchiveDocs.push({
           docId: meta.docId,
@@ -4943,7 +4992,13 @@ async function syncSingleAdminArchiveAgainstExisting(
           },
         });
       }
-    } catch {
+    } catch (batchErr) {
+      if (isFirestoreQuotaExceededError(batchErr)) {
+        markFirestoreQuotaExceeded(5 * 60_000);
+        recordFailureReason(batchErr);
+        for (const op of ops) failedParties.push(op.party.name || op.party.partyId);
+        return;
+      }
       // If any single doc in the batch collided, exceeded size, or timed out, fall back cleanly per-op via dbLite
       await runWithConcurrency(ops, CONCURRENCY, runOpIndividually);
     }
@@ -5366,10 +5421,10 @@ export async function savePublicAnnouncementCloud(
 // Guarantees 100% of Admin data survives app delete, phone change, or domain switch.
 // =============================================================================
 
-// Smaller 250-row chunks (~20-25 KiB compacted) reduce Firestore Enterprise write units by ~5x
+// Compact 100-row chunks (~10-12 KiB compacted) cut Firestore Enterprise write units by ~60%
 // when a single chunk changes, while still supporting up to 25,000 rows/session (75,000/day).
-const ADMIN_LEDGER_CHUNK_SIZE = 250;
-const ADMIN_LEDGER_MAX_CHUNKS_PER_SESSION = 100;
+const ADMIN_LEDGER_CHUNK_SIZE = 100;
+const ADMIN_LEDGER_MAX_CHUNKS_PER_SESSION = 250;
 
 export interface CloudAdminPrivateConfigDoc {
   agencyId: string;
@@ -5993,7 +6048,7 @@ export async function syncAdminLedgerChunksCloud(
           }
           knownChunkIds.add(chunk.chunkId);
           knownChunkSigs[chunk.chunkId] = chunk.sig;
-          recordFirestoreWriteUnits(compactRows.length * 90 + 640, 1, 'backup');
+          recordFirestoreWriteUnits(compactRows.length * 125 + 768, 1, 'backup');
         } catch (err) {
           handleFirestoreError(err, existed ? OperationType.UPDATE : OperationType.CREATE, ref.path);
         }

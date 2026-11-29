@@ -12,8 +12,10 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
+  detectFirestoreQuotaType,
   FIREBASE_FIRESTORE_UPGRADE_URL,
   FIREBASE_FIRESTORE_USAGE_URL,
+  FIRESTORE_FREE_DAILY_READ_LIMIT,
   FIRESTORE_FREE_DAILY_WRITE_LIMIT,
   type FirestoreDailyUsage,
   getFirestoreDailyUsage,
@@ -89,13 +91,26 @@ export function SettingsDrawer({
     usage.quotaExhausted ||
     isFirestoreQuotaCooldownActive() ||
     Boolean(cloudError && isFirestoreQuotaExceededError(cloudError));
+  const quotaReason =
+    usage.quotaExhaustedReason && usage.quotaExhaustedReason !== 'unknown'
+      ? usage.quotaExhaustedReason
+      : cloudError
+        ? detectFirestoreQuotaType(cloudError)
+        : 'unknown';
+  const isReadExhausted = quotaExhausted && quotaReason === 'read';
 
-  const writeUsed = quotaExhausted
-    ? Math.max(usage.writeUnits, FIRESTORE_FREE_DAILY_WRITE_LIMIT)
-    : usage.writeUnits;
+  const writeUsed =
+    quotaExhausted && !isReadExhausted
+      ? Math.max(usage.writeUnits, FIRESTORE_FREE_DAILY_WRITE_LIMIT)
+      : usage.writeUnits;
   const writeRemaining = Math.max(0, FIRESTORE_FREE_DAILY_WRITE_LIMIT - writeUsed);
   const writeUsedPct = Math.min(100, Math.round((writeUsed / FIRESTORE_FREE_DAILY_WRITE_LIMIT) * 100));
   const writeRemainingPct = Math.max(0, 100 - writeUsedPct);
+
+  const readUsed = isReadExhausted
+    ? Math.max(usage.readUnits, FIRESTORE_FREE_DAILY_READ_LIMIT)
+    : usage.readUnits;
+  const readUsedPct = Math.min(100, Math.round((readUsed / FIRESTORE_FREE_DAILY_READ_LIMIT) * 100));
 
   const totalLiveRows =
     (state.entries['1PM']?.length || 0) +
@@ -120,8 +135,10 @@ export function SettingsDrawer({
 
   if (quotaExhausted || writeRemaining <= 0) {
     statusTone = 'full';
-    statusBadge = 'Limit Full';
-    forecastTitle = 'Aaj ka free daily limit poora ho gaya';
+    statusBadge = isReadExhausted ? 'Read Limit Full' : 'Limit Full';
+    forecastTitle = isReadExhausted
+      ? 'Aaj ka free daily Read Limit poora ho gaya'
+      : 'Aaj ka free daily limit poora ho gaya';
     forecastSub = `Auto reset: ${resetInfo.nextResetIstLabel} (${resetInfo.hoursUntilReset}h ${resetInfo.minutesUntilReset}m baaki)`;
   } else if (hasBurnRate && projectedHoursLeft < hoursUntilReset) {
     const pHours = Math.floor(projectedHoursLeft);
@@ -256,8 +273,19 @@ export function SettingsDrawer({
                     </div>
                     <div className="flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400">
                       <span>{writeRemaining.toLocaleString()} WU bacha</span>
-                      <span>{usage.writeOps.toLocaleString()} saves today</span>
+                      <span>{usage.writeOps.toLocaleString()} saves (is phone)</span>
                     </div>
+                    <div className="flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400 pt-0.5">
+                      <span>Read Units (50K/day limit)</span>
+                      <span className="font-mono-tabular">
+                        {readUsed.toLocaleString()} / {FIRESTORE_FREE_DAILY_READ_LIMIT.toLocaleString()} ({readUsedPct}%)
+                      </span>
+                    </div>
+                    {quotaExhausted && usage.writeOps === 0 && (
+                      <div className="text-[10px] leading-snug font-medium text-rose-700 dark:text-rose-300 bg-rose-100/70 dark:bg-rose-950/50 border border-rose-200/80 dark:border-rose-500/30 rounded-lg px-2 py-1.5 mt-1">
+                        Shared Firebase quota dusre device/Master phones, Google Sheet auto-sync, ya pichhle session me bhar gaya tha — exact combined graph ke liye &ldquo;Exact Firebase Usage&rdquo; dekhein.
+                      </div>
+                    )}
                     {(() => {
                       const src = usage.bySource || {};
                       const parts: string[] = [];

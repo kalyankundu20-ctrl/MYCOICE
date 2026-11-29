@@ -87,6 +87,7 @@ import {
   sanitizeSheetEntriesForCloud,
   savePartyArchiveCloud,
   savePublicAnnouncementCloud,
+  serializeFullSheetCanonical,
   serializeSheetEntries,
   serializeSheetEntriesCanonical,
   subscribeAdminParties,
@@ -852,6 +853,11 @@ export default function App() {
   const gsheetAuthPausedRef = useRef(false);
   const gsheetSilentTriedRef = useRef(false);
   const lastGsheetSigRef = useRef<string>('');
+  const lastGsheetMergeAtRef = useRef<number>(0);
+  const lastOwnLedgerSyncSigRef = useRef<string>('');
+  const lastOwnLedgerFlushAtRef = useRef<number>(0);
+  const lastSheetPushFlushAtRef = useRef<number>(0);
+  const attemptedLineageSigRef = useRef<Record<string, string>>({});
   const prevGsheetCountsRef = useRef<Record<SessionId, number>>((() => {
     try {
       const raw = window.localStorage.getItem('kk_agency_gsheet_prev_counts_v1');
@@ -951,6 +957,7 @@ export default function App() {
         normalizedIncoming['6PM'].length +
         normalizedIncoming['8PM'].length;
 
+      lastGsheetMergeAtRef.current = Date.now();
       setState((prev) => {
         const excludedUpper = new Set(
           (prev.config.excludedPrizeNames || []).map((n) => n.trim().toUpperCase())
@@ -958,10 +965,23 @@ export default function App() {
         const existingSellerNames = new Set(
           prev.sellers.map((s) => s.name.trim().toUpperCase())
         );
+        // Only auto-create a brand-new Seller from Google Sheets when that name has at least 1
+        // complete ticket row (item + start digits), preventing half-typed names from spawning
+        // phantom Firestore party/sheet/invite documents mid-typing!
+        const completedSheetSellerNames = new Set<string>();
+        for (const sid of sessions) {
+          for (const row of normalizedIncoming[sid]) {
+            const cleanName = row.name.trim().toUpperCase();
+            if (cleanName && row.item.trim() && row.start.trim()) {
+              completedSheetSellerNames.add(cleanName);
+            }
+          }
+        }
         const nextSellers = [...prev.sellers];
         for (const rawName of sellerNames) {
           const clean = rawName.trim().toUpperCase();
           if (!clean || excludedUpper.has(clean) || isMyChoiceName(clean)) continue;
+          if (!completedSheetSellerNames.has(clean)) continue;
           if (!existingSellerNames.has(clean)) {
             existingSellerNames.add(clean);
             nextSellers.push({
@@ -1727,7 +1747,7 @@ export default function App() {
     }
     const adminUid = authUser.uid;
     const currentLiveDate = latestStateRef.current.date;
-    const emptySig = serializeSheetEntries([], [], []);
+    const emptySig = serializeFullSheetCanonical([], [], []);
     const isInitialHydration = !sheetsHydratedOnceRef.current;
     sheetsHydratedOnceRef.current = true;
 
@@ -1743,10 +1763,11 @@ export default function App() {
 
       // NEVER automatically wipe or ignore Master/Sub-Master sheets based on date mismatch.
       // Loaded entries remain preserved until Admin explicitly triggers manual Close Day or Clear.
-      const sig = serializeSheetEntries(
-        sheet.entries1PM || [],
-        sheet.entries6PM || [],
-        sheet.entries8PM || []
+      // Use order-independent canonical signature so partial changedSessions pushes NEVER echo back as false edits.
+      const sig = serializeFullSheetCanonical(
+        sanitizeSheetEntriesForCloud(sheet.entries1PM || [], sheet.partyName),
+        sanitizeSheetEntriesForCloud(sheet.entries6PM || [], sheet.partyName),
+        sanitizeSheetEntriesForCloud(sheet.entries8PM || [], sheet.partyName)
       );
 
       if (isSubSheet) {
@@ -2574,11 +2595,21 @@ export default function App() {
     };
 
     const previewFiltered = filterAdminVaultEntries(state.entries);
+    const ownSig = `${state.date}::${serializeFullSheetCanonical(
+      previewFiltered['1PM'],
+      previewFiltered['6PM'],
+      previewFiltered['8PM']
+    )}`;
+    // Skip scheduling timer or attaching visibility listeners when Admin's own rows didn't change
+    // (e.g., when ONLY Google Sheets rows or Seller phone rows updated!).
+    if (ownSig === lastOwnLedgerSyncSigRef.current) {
+      return;
+    }
     const totalOwnRows =
       previewFiltered['1PM'].length +
       previewFiltered['6PM'].length +
       previewFiltered['8PM'].length;
-    const debounceMs = totalOwnRows > 2000 ? 45000 : totalOwnRows > 500 ? 30000 : 15000;
+    const debounceMs = totalOwnRows > 2000 ? 50000 : totalOwnRows > 500 ? 35000 : 25000;
 
     let pendingTimer: number | null = null;
     const runLedgerChunkSync = () => {
@@ -2596,6 +2627,12 @@ export default function App() {
       const curr = latestStateRef.current;
       const revMs = Math.max(Date.now(), lastSavedAtRef.current);
       const filtered = filterAdminVaultEntries(curr.entries);
+      const runOwnSig = `${curr.date}::${serializeFullSheetCanonical(
+        filtered['1PM'],
+        filtered['6PM'],
+        filtered['8PM']
+      )}`;
+      lastOwnLedgerFlushAtRef.current = Date.now();
       void syncAdminLedgerChunksCloud(
         adminUid,
         ownerUid,
@@ -2608,6 +2645,7 @@ export default function App() {
         agencyId
       )
         .then(() => {
+          lastOwnLedgerSyncSigRef.current = runOwnSig;
           persistAdminVaultMetaLocal(agencyId, ownerUid);
         })
         .catch(() => {});
@@ -2616,7 +2654,11 @@ export default function App() {
     pendingTimer = window.setTimeout(runLedgerChunkSync, debounceMs);
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'hidden' && pendingTimer !== null) {
+      if (
+        document.visibilityState === 'hidden' &&
+        pendingTimer !== null &&
+        Date.now() - lastOwnLedgerFlushAtRef.current >= 15000
+      ) {
         runLedgerChunkSync();
       }
     };
@@ -2917,10 +2959,10 @@ export default function App() {
             const clean1 = sanitizeSheetEntriesForCloud(sliced['1PM'], party.name);
             const clean6 = sanitizeSheetEntriesForCloud(sliced['6PM'], party.name);
             const clean8 = sanitizeSheetEntriesForCloud(sliced['8PM'], party.name);
-            const sig = serializeSheetEntries(clean1, clean6, clean8);
+            const sig = serializeFullSheetCanonical(clean1, clean6, clean8);
             const remoteSheet = sheetByPartyId.get(party.partyId);
             const remoteSig = remoteSheet
-              ? serializeSheetEntries(
+              ? serializeFullSheetCanonical(
                   sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], party.name),
                   sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], party.name),
                   sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], party.name)
@@ -3201,8 +3243,17 @@ export default function App() {
       (state.entries['1PM']?.length || 0) +
       (state.entries['6PM']?.length || 0) +
       (state.entries['8PM']?.length || 0);
-    // Adaptive debounce coalesces rapid manual edits & live Google Sheet updates under heavy load
-    const debounceMs = totalRows > 2000 ? 14000 : totalRows > 500 ? 7000 : 3000;
+    // Google Sheet live sync polls every 10s while Admin enters rows in Sheets.
+    // Coalesce Google Sheet changes with a 25s quiet window so typing 10-50 rows in Sheets
+    // produces ONE single Firestore write instead of rewriting full Seller sheets every 10s!
+    const isRecentGsheetSync = Date.now() - lastGsheetMergeAtRef.current < 3000;
+    const debounceMs = isRecentGsheetSync
+      ? 25000
+      : totalRows > 1000
+        ? 20000
+        : totalRows > 300
+          ? 13000
+          : 8000;
 
     let pendingTimer: number | null = null;
     const runAdminSheetPush = () => {
@@ -3258,12 +3309,13 @@ export default function App() {
         }
       }
 
+      let pushedAny = false;
       for (const party of directParties) {
         const sliced = grouped[party.partyId];
         const clean1 = sanitizeSheetEntriesForCloud(sliced['1PM'], party.name);
         const clean6 = sanitizeSheetEntriesForCloud(sliced['6PM'], party.name);
         const clean8 = sanitizeSheetEntriesForCloud(sliced['8PM'], party.name);
-        const sig = serializeSheetEntries(clean1, clean6, clean8);
+        const sig = serializeFullSheetCanonical(clean1, clean6, clean8);
         const localHasRows = clean1.length > 0 || clean6.length > 0 || clean8.length > 0;
         const remoteSheet = cloudSheetsByPartyId.get(party.partyId);
 
@@ -3299,6 +3351,7 @@ export default function App() {
             nameChanged ||
             sig !== lastCloudSheetSigRef.current[party.partyId]
           ) {
+            pushedAny = true;
             lastCloudSheetSigRef.current[party.partyId] = sig;
             lastAdminPushSigRef.current[party.partyId] = sig;
             void pushAdminSheetRowsForParty(
@@ -3309,10 +3362,11 @@ export default function App() {
               clean6,
               clean8,
               true,
-              changedSessions.length > 0 ? changedSessions : undefined
+              changedSessions
             ).catch(() => {});
           }
         } else if (localHasRows) {
+          pushedAny = true;
           lastCloudSheetSigRef.current[party.partyId] = sig;
           lastAdminPushSigRef.current[party.partyId] = sig;
           void pushAdminSheetRowsForParty(
@@ -3326,12 +3380,22 @@ export default function App() {
           ).catch(() => {});
         }
       }
+      if (pushedAny) {
+        lastSheetPushFlushAtRef.current = Date.now();
+      }
     };
 
     pendingTimer = window.setTimeout(runAdminSheetPush, debounceMs);
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'hidden' && pendingTimer !== null) {
+      // Do NOT bypass debounce on visibilitychange when switching back to Google Sheets app,
+      // and throttle manual-edit visibility flushes so rapid app-switching never causes write storms!
+      if (
+        document.visibilityState === 'hidden' &&
+        pendingTimer !== null &&
+        !isRecentGsheetSync &&
+        Date.now() - lastSheetPushFlushAtRef.current >= 15000
+      ) {
         runAdminSheetPush();
       }
     };
@@ -3366,7 +3430,13 @@ export default function App() {
   // and ancestorMasterUids updated on every Sub-Seller (L2, L3, L4, L5+) and their sheets
   // so every ancestor Agent/Master in the chain receives live entries immediately.
   useEffect(() => {
-    if (cloudSession.kind !== 'admin' || !authUser || !cloudHydrated || cloudParties.length === 0) {
+    if (
+      cloudSession.kind !== 'admin' ||
+      !authUser ||
+      !cloudHydrated ||
+      cloudParties.length === 0 ||
+      isFirestoreQuotaCooldownActive()
+    ) {
       return;
     }
     const adminUid = authUser.uid;
@@ -3404,6 +3474,10 @@ export default function App() {
       );
 
       if (!partyNeedsUpdate && !sheetNeedsUpdate) continue;
+
+      const attemptSig = `${lineage.parentMasterUid}|${lineage.ancestorMasterIds.join(',')}|${lineage.ancestorMasterUids.join(',')}|${Boolean(sheet)}`;
+      if (attemptedLineageSigRef.current[sub.partyId] === attemptSig) continue;
+      attemptedLineageSigRef.current[sub.partyId] = attemptSig;
 
       void syncSubSellerChainLineage(
         adminUid,
@@ -4637,11 +4711,6 @@ export default function App() {
     }
     if (recentUnique.length === 0) return;
 
-    const partySig = cloudParties
-      .filter((p) => p.active !== false && p.role !== 'admin')
-      .map((p) => `${p.partyId}:${p.name}:${p.role}:${p.parentMasterId}`)
-      .sort()
-      .join(',');
     const agencyId = cloudSession.agencyId;
     const partyArchCacheKey = `kk-synced-party-archive-dates:v1:${agencyId}`;
     let syncedDateMap: Record<string, string> = {};
@@ -4652,12 +4721,15 @@ export default function App() {
       syncedDateMap = {};
     }
 
-    // Ultra-Low-Read: ONLY reconcile dates whose snapshot signature actually changed or is new
-    // (0 Firestore reads on normal reloads when archives are already synced!).
+    // Ultra-Low-Read & Ultra-Low-Write: ONLY reconcile historical archive dates whose snapshot
+    // content actually changed or is newly created (NEVER re-sync all 3 past days across every
+    // Master/Sub-Master just because a brand-new Seller was added today!).
     const unsyncedItems: Array<{ snap: DaySnapshot; sig: string }> = [];
     for (const h of recentUnique) {
-      const snapSig = `${h.date}:${h.totalSold}:${h.totalBill}:${h.totalPrize}:${h.totalNetPayable}:${(h.sellerSummaries || []).map((s) => `${s.name}=${s.sold}/${s.due}/${s.joma}/${s.total}`).join(',')}##${partySig}`;
-      if (syncedDateMap[h.date] !== snapSig) {
+      const snapSig = `${h.date}:${h.totalSold}:${h.totalBill}:${h.totalPrize}:${h.totalNetPayable}:${(h.sellerSummaries || []).map((s) => `${s.name}=${s.sold}/${s.due}/${s.joma}/${s.total}`).join(',')}`;
+      const cachedSig = syncedDateMap[h.date] || '';
+      const cachedSnapPart = cachedSig.split('##')[0];
+      if (cachedSnapPart !== snapSig) {
         unsyncedItems.push({ snap: h, sig: snapSig });
       }
       if (unsyncedItems.length >= 3) break;
@@ -4670,7 +4742,13 @@ export default function App() {
     const ownerUid = cloudAgencyOwnerUid || cloudSession.ownerUid;
     const actorUid = authUser.uid;
     const timer = window.setTimeout(() => {
-      if (isAdminRestoredViewRef.current || dayCloseSyncingRef.current) return;
+      if (
+        isAdminRestoredViewRef.current ||
+        dayCloseSyncingRef.current ||
+        isFirestoreQuotaCooldownActive()
+      ) {
+        return;
+      }
       reconciledHistorySigRef.current = fullSig;
       const partialFailed: string[] = [];
       void syncAdminArchivesBatchToPartiesCloud(
@@ -4979,7 +5057,7 @@ export default function App() {
 
       const initialParties = [...cloudPartiesRef.current];
       const initialSheets = [...cloudSheetsRef.current];
-      const emptySig = serializeSheetEntries([], [], []);
+      const emptySig = serializeFullSheetCanonical([], [], []);
 
       // Pre-mark ALL known party sheets to emptySig synchronously so no in-flight snapshot
       // can re-merge yesterday's rows into nextDate while Day Close writes are running.

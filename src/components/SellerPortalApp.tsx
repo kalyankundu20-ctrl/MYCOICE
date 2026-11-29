@@ -34,6 +34,7 @@ import {
 } from '../engine/calculations';
 import {
   clearFirestoreQuotaCooldown,
+  detectFirestoreQuotaType,
   isFirestoreQuotaCooldownActive,
   isFirestoreQuotaExceededError,
   markFirestoreQuotaExceeded,
@@ -542,9 +543,9 @@ export function SellerPortalApp({
         }
 
         // If Admin Close Day archive is still finishing in Firestore, auto-retry cleanly
-        if (!hasFreshClosedArchive && attempt < 2) {
+        if (!hasFreshClosedArchive && attempt < 2 && !isFirestoreQuotaCooldownActive()) {
           retryTimer = window.setTimeout(() => {
-            if (!cancelled) runOneShotFetch(attempt + 1);
+            if (!cancelled && !isFirestoreQuotaCooldownActive()) runOneShotFetch(attempt + 1);
           }, attempt === 0 ? 3500 : 6500);
         } else if (cloudSnaps.length === 0 && attempt >= 2) {
           try {
@@ -813,7 +814,7 @@ export function SellerPortalApp({
         sessionsToSave.forEach((s) => pendingDirtySessionsRef.current.add(s));
         // Immediately halt automatic retries if Firestore daily quota is exhausted (prevents retry storms)
         if (isFirestoreQuotaExceededError(err)) {
-          markFirestoreQuotaExceeded();
+          markFirestoreQuotaExceeded(5 * 60_000, detectFirestoreQuotaType(err));
           retryAttemptRef.current = 0;
           if (autoRetryTimerRef.current !== null) {
             window.clearTimeout(autoRetryTimerRef.current);
@@ -895,12 +896,12 @@ export function SellerPortalApp({
       const totalFilledRows = clean1.length + clean6.length + clean8.length;
       const debounceMs =
         totalFilledRows > 250
-          ? 12000
+          ? 15000
           : totalFilledRows > 120
-            ? 7500
+            ? 11000
             : totalFilledRows > 40
-              ? 4500
-              : 2400;
+              ? 7000
+              : 4000;
 
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;

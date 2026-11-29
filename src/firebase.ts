@@ -443,6 +443,25 @@ export function isFirestoreQuotaExceededError(errOrMessage: unknown): boolean {
   );
 }
 
+export type FirestoreQuotaExhaustedReason = 'write' | 'read' | 'unknown';
+
+export function detectFirestoreQuotaType(errOrMessage: unknown): FirestoreQuotaExhaustedReason {
+  const raw =
+    typeof errOrMessage === 'string'
+      ? errOrMessage
+      : errOrMessage instanceof Error
+        ? errOrMessage.message
+        : '';
+  const lower = raw.toLowerCase();
+  if (lower.includes('free daily read') || lower.includes('read units') || lower.includes('read quota')) {
+    return 'read';
+  }
+  if (lower.includes('free daily write') || lower.includes('write units') || lower.includes('write quota')) {
+    return 'write';
+  }
+  return 'unknown';
+}
+
 // Global in-memory Firestore quota circuit breaker + zero-cost local daily usage tracker
 // (aligned with Google Cloud's Pacific Midnight daily reset window).
 let firestoreQuotaCooldownUntil = 0;
@@ -470,6 +489,7 @@ export interface FirestoreDailyUsage {
   lastActivityAt: number;
   quotaExhausted: boolean;
   quotaExhaustedAt: number;
+  quotaExhaustedReason?: FirestoreQuotaExhaustedReason;
   bySource: Partial<Record<FirestoreWriteSource, number>>;
 }
 
@@ -609,6 +629,11 @@ export function getFirestoreDailyUsage(): FirestoreDailyUsage {
               if (num > 0) parsedBySource[k as FirestoreWriteSource] = num;
             }
           }
+          const rawReason = parsed.quotaExhaustedReason;
+          const quotaExhaustedReason: FirestoreQuotaExhaustedReason | undefined =
+            rawReason === 'read' || rawReason === 'write' || rawReason === 'unknown'
+              ? rawReason
+              : undefined;
           cachedDailyUsage = {
             quotaDatePst,
             writeUnits: Math.max(0, Math.floor(Number(parsed.writeUnits) || 0)),
@@ -619,6 +644,7 @@ export function getFirestoreDailyUsage(): FirestoreDailyUsage {
             lastActivityAt: Number(parsed.lastActivityAt) || 0,
             quotaExhausted: Boolean(parsed.quotaExhausted),
             quotaExhaustedAt: Number(parsed.quotaExhaustedAt) || 0,
+            ...(quotaExhaustedReason ? { quotaExhaustedReason } : {}),
             bySource: parsedBySource,
           };
           return { ...cachedDailyUsage, bySource: { ...parsedBySource } };
@@ -696,20 +722,28 @@ export function subscribeFirestoreDailyUsage(
   };
 }
 
-export function markFirestoreQuotaExceeded(cooldownMs = 5 * 60_000): void {
+export function markFirestoreQuotaExceeded(
+  cooldownMs = 5 * 60_000,
+  reason: FirestoreQuotaExhaustedReason = 'unknown'
+): void {
   const nextUntil = Date.now() + Math.max(30_000, cooldownMs);
   if (nextUntil > firestoreQuotaCooldownUntil) {
     firestoreQuotaCooldownUntil = nextUntil;
   }
   const current = getFirestoreDailyUsage();
-  if (!current.quotaExhausted) {
+  const nextReason: FirestoreQuotaExhaustedReason =
+    reason !== 'unknown'
+      ? reason
+      : current.quotaExhaustedReason || 'unknown';
+  if (!current.quotaExhausted || current.quotaExhaustedReason !== nextReason) {
     cachedDailyUsage = {
       ...current,
       quotaExhausted: true,
-      quotaExhaustedAt: Date.now(),
+      quotaExhaustedAt: current.quotaExhaustedAt || Date.now(),
+      quotaExhaustedReason: nextReason,
     };
     scheduleUsagePersist();
-    notifyUsageListeners({ ...cachedDailyUsage });
+    notifyUsageListeners({ ...cachedDailyUsage, bySource: { ...(cachedDailyUsage.bySource || {}) } });
   }
 }
 
@@ -750,7 +784,7 @@ export function formatFirebaseAuthError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err || '');
 
   if (isFirestoreQuotaExceededError(err)) {
-    markFirestoreQuotaExceeded();
+    markFirestoreQuotaExceeded(5 * 60_000, detectFirestoreQuotaType(err));
     return 'Firebase Free Daily Read/Write Quota aaj ke liye poora ho gaya hai. Quota kal apne aap reset ho jayega, ya turant chalu karne ke liye neeche button se database upgrade karein.';
   }
   if (
@@ -839,7 +873,7 @@ export function handleFirestoreError(
   path: string | null
 ): never {
   if (isFirestoreQuotaExceededError(error)) {
-    markFirestoreQuotaExceeded();
+    markFirestoreQuotaExceeded(5 * 60_000, detectFirestoreQuotaType(error));
   }
   const errInfo = buildFirestoreErrorInfo(error, operationType, path);
   console.error('Firestore Error: ', JSON.stringify(errInfo));
