@@ -49,7 +49,6 @@ import {
   fetchAgencyDocOnce,
   fetchPartyArchivesOnce,
   isArchiveSnapshotExpired,
-  recordPartyAppOpen,
   sanitizeSheetEntriesForCloud,
   savePartyArchiveCloud,
   saveSellerOwnSheet,
@@ -729,63 +728,6 @@ export function SellerPortalApp({
       unsub();
     };
   }, [agencyId, partyId, uid]);
-
-  // Live App-Open Presence Ping: notify Admin in real-time whenever this Master/Seller opens or returns to the app
-  const lastOpenPingAtRef = useRef<number>(0);
-  const openCountRef = useRef<number>(0);
-  useEffect(() => {
-    if (typeof party?.openCount === 'number' && party.openCount > openCountRef.current) {
-      openCountRef.current = party.openCount;
-    }
-  }, [party?.openCount]);
-
-  useEffect(() => {
-    if (adminPreviewMode || !party || !party.active) return;
-    if (!uid || party.assignedUid !== uid) return;
-
-    const pingStorageKey = `kk-open-ping-at-${agencyId}-${party.partyId}`;
-    const readLastPersistedPing = (): number => {
-      try {
-        const raw = window.sessionStorage.getItem(pingStorageKey);
-        const parsed = raw ? Number(raw) : 0;
-        return Number.isFinite(parsed) ? parsed : 0;
-      } catch {
-        return 0;
-      }
-    };
-    const persistLastPing = (ts: number) => {
-      try {
-        window.sessionStorage.setItem(pingStorageKey, String(ts));
-      } catch {
-        // Ignore sessionStorage restrictions
-      }
-    };
-
-    const sendOpenPing = (minIntervalMs: number) => {
-      if (isFirestoreQuotaCooldownActive()) return;
-      const now = Date.now();
-      const lastRecorded = Math.max(lastOpenPingAtRef.current, readLastPersistedPing());
-      if (now - lastRecorded < minIntervalMs) return;
-      lastOpenPingAtRef.current = now;
-      persistLastPing(now);
-      const nextCount = (openCountRef.current || 0) + 1;
-      openCountRef.current = nextCount;
-      void recordPartyAppOpen(agencyId, party.partyId, nextCount);
-    };
-
-    // Ping immediately on genuine app open (throttled across refreshes/tab-switches to 15 min to save Firebase write units)
-    sendOpenPing(15 * 60_000);
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        sendOpenPing(15 * 60_000);
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [adminPreviewMode, agencyId, party?.partyId, party?.active, party?.assignedUid, uid]);
 
   // Subscribe to entire downline Chain (L2 + L3 + L4 + L5+) when this Seller has Master role
   const isMasterSeller = party?.role === 'master';

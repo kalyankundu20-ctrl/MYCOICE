@@ -1,10 +1,8 @@
 import {
-  Activity,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Clock,
   Cloud,
   Copy,
   ExternalLink,
@@ -25,7 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   FIREBASE_AUTHORIZED_DOMAINS_URL,
   FIREBASE_FIRESTORE_UPGRADE_URL,
@@ -39,80 +37,9 @@ import {
   buildSellerPortalUrl,
   CloudPartyDoc,
   CloudPartyPrivateDoc,
-  getFirestoreTimestampMs,
 } from '../services/cloudSync';
 import { Seller } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
-
-export interface MasterOpenLogEntry {
-  id: string;
-  partyId: string;
-  name: string;
-  role: 'master' | 'client';
-  openedAtMs: number;
-  openCount?: number;
-}
-
-function formatMasterLastOpened(
-  ms: number,
-  nowMs: number
-): { label: string; shortLabel: string; isActiveNow: boolean; exactTime: string } {
-  if (!ms || ms <= 0) {
-    return { label: 'Not opened yet', shortLabel: 'No open yet', isActiveNow: false, exactTime: '' };
-  }
-  const d = new Date(ms);
-  const now = new Date(nowMs);
-  const exactTime = d.toLocaleTimeString('en-IN', {
-    hour: 'numeric',
-    minute: '2-digit',
-    hour12: true,
-  });
-  const diffMs = Math.max(0, nowMs - ms);
-  const isActiveNow = diffMs < 5 * 60 * 1000;
-  if (isActiveNow) {
-    const mins = Math.floor(diffMs / 60_000);
-    return {
-      label: mins <= 0 ? `Active Now · ${exactTime}` : `Active ${mins}m ago · ${exactTime}`,
-      shortLabel: mins <= 0 ? `Active Now · ${exactTime}` : `${mins}m ago · ${exactTime}`,
-      isActiveNow: true,
-      exactTime,
-    };
-  }
-  const isSameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  if (isSameDay) {
-    return {
-      label: `Today ${exactTime}`,
-      shortLabel: `Today ${exactTime}`,
-      isActiveNow: false,
-      exactTime,
-    };
-  }
-  const yest = new Date(nowMs);
-  yest.setDate(yest.getDate() - 1);
-  const isYesterday =
-    d.getFullYear() === yest.getFullYear() &&
-    d.getMonth() === yest.getMonth() &&
-    d.getDate() === yest.getDate();
-  if (isYesterday) {
-    return {
-      label: `Yesterday ${exactTime}`,
-      shortLabel: `Yest ${exactTime}`,
-      isActiveNow: false,
-      exactTime,
-    };
-  }
-  const dd = String(d.getDate()).padStart(2, '0');
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  return {
-    label: `${dd}/${mm} ${exactTime}`,
-    shortLabel: `${dd}/${mm} ${exactTime}`,
-    isActiveNow: false,
-    exactTime,
-  };
-}
 
 interface SellerIdManagerModalProps {
   isOpen: boolean;
@@ -145,7 +72,6 @@ interface SellerIdManagerModalProps {
   onAddSeller: (seller: Omit<Seller, 'id'>) => void;
   onPreviewSeller: (party: CloudPartyDoc) => void;
   onOpenSellerLoginMode: () => void;
-  masterOpenLogs?: MasterOpenLogEntry[];
 }
 
 export function SellerIdManagerModal({
@@ -172,7 +98,6 @@ export function SellerIdManagerModal({
   onAddSeller,
   onPreviewSeller,
   onOpenSellerLoginMode,
-  masterOpenLogs = [],
 }: SellerIdManagerModalProps) {
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [busyPartyId, setBusyPartyId] = useState<string>('');
@@ -194,15 +119,6 @@ export function SellerIdManagerModal({
   const [copiedDomain, setCopiedDomain] = useState(false);
   const [syncingNow, setSyncingNow] = useState(false);
   const [justSynced, setJustSynced] = useState(false);
-  const [showOpenHistory, setShowOpenHistory] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (!isOpen) return;
-    setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => window.clearInterval(id);
-  }, [isOpen]);
 
   const handleInstantSyncAll = async () => {
     if (syncingNow || cloudBusy) return;
@@ -351,13 +267,6 @@ export function SellerIdManagerModal({
 
   const partyList = Object.values(partiesBySellerId);
   const connectedCount = partyList.filter((p) => Boolean(p.assignedUid) && p.active).length;
-  const recentlyOpenedParties = allCloudParties
-    .filter((p) => p.active && getFirestoreTimestampMs(p.lastOpenedAt) > 0)
-    .sort((a, b) => getFirestoreTimestampMs(b.lastOpenedAt) - getFirestoreTimestampMs(a.lastOpenedAt));
-  const activeNowCount = recentlyOpenedParties.filter((p) => {
-    const ms = getFirestoreTimestampMs(p.lastOpenedAt);
-    return ms > 0 && nowMs - ms < 5 * 60 * 1000;
-  }).length;
 
   return (
     <AnimatePresence>
@@ -694,116 +603,6 @@ export function SellerIdManagerModal({
                     </div>
                   </div>
 
-                  {/* Master App Open Activity (Live) */}
-                  <div className="bg-white dark:bg-[#0F1D36] border border-slate-200/90 dark:border-teal-400/25 rounded-2xl p-3.5 shadow-xs space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/35 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
-                          <Activity className="w-4 h-4" />
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-xs font-extrabold text-slate-950 dark:text-white flex items-center gap-1.5 flex-wrap">
-                            <span>Master App Activity (Live)</span>
-                            {activeNowCount > 0 && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 text-[10px] font-extrabold">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-300 animate-pulse" />
-                                {activeNowCount} Active Now
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10.5px] text-slate-500 dark:text-slate-300">
-                            Master / Client jab bhi app kholenge, live time yahan aur upar alert me dikhega
-                          </div>
-                        </div>
-                      </div>
-                      {masterOpenLogs.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            AppSounds.tap();
-                            setShowOpenHistory((v) => !v);
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-teal-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer shrink-0"
-                        >
-                          <Clock className="w-3 h-3" />
-                          <span>{showOpenHistory ? 'Hide Log' : `Open Log (${masterOpenLogs.length})`}</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {recentlyOpenedParties.length === 0 ? (
-                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#091326] border border-slate-200/80 dark:border-slate-700/70 rounded-xl px-3 py-2">
-                        Abhi kisi Master ne naya app-open record nahi bheja hai. Jaise hi koi Master phone par app open karega, exact time yahan live aa jayega.
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                        {recentlyOpenedParties.slice(0, 8).map((p) => {
-                          const openedMs = getFirestoreTimestampMs(p.lastOpenedAt);
-                          const info = formatMasterLastOpened(openedMs, nowMs);
-                          return (
-                            <div
-                              key={`activity-${p.partyId}`}
-                              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] ${
-                                info.isActiveNow
-                                  ? 'bg-emerald-50/90 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/40'
-                                  : 'bg-slate-50 dark:bg-[#091326] border-slate-200/80 dark:border-slate-700/70'
-                              }`}
-                            >
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span
-                                  className={`w-2 h-2 rounded-full shrink-0 ${
-                                    info.isActiveNow
-                                      ? 'bg-emerald-500 dark:bg-emerald-300 animate-pulse'
-                                      : 'bg-slate-400 dark:bg-slate-500'
-                                  }`}
-                                />
-                                <span className="font-black text-slate-900 dark:text-white truncate">
-                                  {p.name}
-                                </span>
-                                {p.openCount && p.openCount > 0 ? (
-                                  <span className="text-[9.5px] font-mono-tabular font-bold text-slate-500 dark:text-slate-400 shrink-0">
-                                    ({p.openCount}x)
-                                  </span>
-                                ) : null}
-                              </div>
-                              <span
-                                className={`font-mono-tabular font-bold text-[10.5px] whitespace-nowrap shrink-0 ${
-                                  info.isActiveNow
-                                    ? 'text-emerald-800 dark:text-emerald-200'
-                                    : 'text-slate-600 dark:text-teal-200'
-                                }`}
-                              >
-                                {info.shortLabel}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {showOpenHistory && masterOpenLogs.length > 0 && (
-                      <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/70 space-y-1 max-h-36 overflow-y-auto">
-                        {masterOpenLogs.slice(0, 15).map((log) => {
-                          const info = formatMasterLastOpened(log.openedAtMs, nowMs);
-                          return (
-                            <div
-                              key={log.id}
-                              className="flex items-center justify-between gap-2 text-[10.5px] px-2 py-1 rounded-lg bg-slate-50/90 dark:bg-[#091326] text-slate-700 dark:text-slate-200"
-                            >
-                              <span className="font-bold truncate">
-                                <span className="text-emerald-600 dark:text-emerald-300 mr-1">●</span>
-                                {log.name} opened app
-                              </span>
-                              <span className="font-mono-tabular text-slate-500 dark:text-slate-400 shrink-0">
-                                {info.label}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
                   {/* Quick Add New Seller Bar */}
                   <div className="bg-white dark:bg-[#0F1D36] border border-slate-200/90 dark:border-slate-700/75 rounded-2xl p-3.5 shadow-xs space-y-3">
                     <div className="flex items-center justify-between gap-2">
@@ -930,8 +729,6 @@ export function SellerIdManagerModal({
                           ? `Login ID: ${loginId}\nPassword: ${loginPass}\nLink: ${inviteLink}`
                           : party.accessKey;
                         const isClaimed = Boolean(party.assignedUid);
-                        const lastOpenMs = getFirestoreTimestampMs(party.lastOpenedAt);
-                        const lastOpenInfo = formatMasterLastOpened(lastOpenMs, nowMs);
 
                         return (
                           <div
@@ -956,29 +753,6 @@ export function SellerIdManagerModal({
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 text-[10.5px] font-extrabold">
                                       <KeyRound className="w-3 h-3" />
                                       Ready to Login
-                                    </span>
-                                  )}
-                                  {lastOpenMs > 0 && (
-                                    <span
-                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-extrabold font-mono-tabular ${
-                                        lastOpenInfo.isActiveNow
-                                          ? 'bg-emerald-100 dark:bg-emerald-500/25 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-400/45'
-                                          : 'bg-sky-50 dark:bg-sky-500/15 text-sky-900 dark:text-sky-200 border border-sky-200 dark:border-sky-400/35'
-                                      }`}
-                                    >
-                                      {lastOpenInfo.isActiveNow ? (
-                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 dark:bg-emerald-300 animate-pulse" />
-                                      ) : (
-                                        <Clock className="w-3 h-3" />
-                                      )}
-                                      <span>
-                                        {lastOpenInfo.isActiveNow
-                                          ? lastOpenInfo.label
-                                          : `Open: ${lastOpenInfo.label}`}
-                                      </span>
-                                      {party.openCount && party.openCount > 0 ? (
-                                        <span className="opacity-75">· {party.openCount}x</span>
-                                      ) : null}
                                     </span>
                                   )}
                                   {party.role === 'master' && (
@@ -1223,8 +997,6 @@ export function SellerIdManagerModal({
                                       : sub.accessKey;
                                     const subKids = childrenByParentId[sub.partyId] || [];
                                     const subBusy = busyPartyId === sub.partyId;
-                                    const subOpenMs = getFirestoreTimestampMs(sub.lastOpenedAt);
-                                    const subOpenInfo = formatMasterLastOpened(subOpenMs, nowMs);
 
                                     return (
                                       <div
@@ -1249,18 +1021,6 @@ export function SellerIdManagerModal({
                                             ) : (
                                               <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 text-[10px] font-extrabold">
                                                 Ready
-                                              </span>
-                                            )}
-                                            {subOpenMs > 0 && (
-                                              <span
-                                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9.5px] font-extrabold font-mono-tabular ${
-                                                  subOpenInfo.isActiveNow
-                                                    ? 'bg-emerald-100 dark:bg-emerald-500/25 text-emerald-900 dark:text-emerald-200'
-                                                    : 'bg-sky-50 dark:bg-sky-500/15 text-sky-900 dark:text-sky-200'
-                                                }`}
-                                              >
-                                                {subOpenInfo.isActiveNow ? '● ' : ''}
-                                                {subOpenInfo.shortLabel}
                                               </span>
                                             )}
                                             {sub.role === 'master' && (
