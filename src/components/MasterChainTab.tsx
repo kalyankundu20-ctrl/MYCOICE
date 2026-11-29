@@ -1614,7 +1614,7 @@ export function MasterChainTab({
                           setEditLoginId(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))
                         }
                         placeholder="Login ID (e.g. RAJU)"
-                        className="sm:col-span-5 px-2.5 py-1.5 text-xs font-black font-mono-tabular uppercase bg-white border border-slate-300 rounded-lg outline-none focus:border-[var(--kk-brand)]"
+                        className="sm:col-span-5 px-2.5 py-1.5 text-xs font-black font-mono-tabular uppercase text-slate-950 dark:text-white bg-white dark:bg-[#091326] border border-slate-300 dark:border-slate-600 rounded-lg outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400"
                       />
                       <input
                         type="text"
@@ -1624,7 +1624,7 @@ export function MasterChainTab({
                         value={editLoginPass}
                         onChange={(e) => setEditLoginPass(e.target.value)}
                         placeholder="Password (min 4 digits)"
-                        className="sm:col-span-4 px-2.5 py-1.5 text-xs font-black font-mono-tabular bg-white border border-slate-300 rounded-lg outline-none focus:border-[var(--kk-brand)]"
+                        className="sm:col-span-4 px-2.5 py-1.5 text-xs font-black font-mono-tabular text-slate-950 dark:text-white bg-white dark:bg-[#091326] border border-slate-300 dark:border-slate-600 rounded-lg outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400"
                       />
                       <div className="sm:col-span-3 flex items-center gap-1">
                         <button
