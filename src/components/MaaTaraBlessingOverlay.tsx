@@ -607,15 +607,16 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
               </div>
             ))}
 
-            <div className="kk-blessing-center flex flex-col items-center justify-center text-center px-7 py-6 rounded-3xl">
-              <div className="relative kk-kali-emblem w-40 h-40 sm:w-48 sm:h-48 mb-3.5">
-                <span className="kk-kali-aura" />
-                <span className="kk-kali-rays" />
-                <img
-                  src="/maa-kali-face.png"
-                  alt="জয় মা তারা"
-                  className="kk-kali-img"
-                />
+            <div className="kk-blessing-center flex flex-col items-center justify-center text-center px-5 py-5 rounded-3xl">
+              <div className="relative mb-3.5">
+                <span className="kk-kali-aura -inset-3 rounded-3xl" />
+                <div className="relative w-52 h-64 sm:w-60 sm:h-72 rounded-2xl overflow-hidden border-2 border-amber-300/90 shadow-[0_0_32px_rgba(251,191,36,0.55),0_12px_32px_rgba(159,18,57,0.65)]">
+                  <img
+                    src="/assets/aistudio/IMG_1098_6507b0dd.jpeg"
+                    alt="জয় মা তারা"
+                    className="w-full h-full object-cover object-center"
+                  />
+                </div>
               </div>
 
               <div className="flex items-center gap-2.5">
