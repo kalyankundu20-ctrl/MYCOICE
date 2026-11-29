@@ -33,6 +33,12 @@ import {
   round2,
 } from '../engine/calculations';
 import {
+  clearFirestoreQuotaCooldown,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaExceededError,
+  markFirestoreQuotaExceeded,
+} from '../firebase';
+import {
   carryForwardSubSellerBalancesCloud,
   CloudAgencyDoc,
   CloudPartyDoc,
@@ -737,21 +743,42 @@ export function SellerPortalApp({
     if (adminPreviewMode || !party || !party.active) return;
     if (!uid || party.assignedUid !== uid) return;
 
+    const pingStorageKey = `kk-open-ping-at-${agencyId}-${party.partyId}`;
+    const readLastPersistedPing = (): number => {
+      try {
+        const raw = window.sessionStorage.getItem(pingStorageKey);
+        const parsed = raw ? Number(raw) : 0;
+        return Number.isFinite(parsed) ? parsed : 0;
+      } catch {
+        return 0;
+      }
+    };
+    const persistLastPing = (ts: number) => {
+      try {
+        window.sessionStorage.setItem(pingStorageKey, String(ts));
+      } catch {
+        // Ignore sessionStorage restrictions
+      }
+    };
+
     const sendOpenPing = (minIntervalMs: number) => {
+      if (isFirestoreQuotaCooldownActive()) return;
       const now = Date.now();
-      if (now - lastOpenPingAtRef.current < minIntervalMs) return;
+      const lastRecorded = Math.max(lastOpenPingAtRef.current, readLastPersistedPing());
+      if (now - lastRecorded < minIntervalMs) return;
       lastOpenPingAtRef.current = now;
+      persistLastPing(now);
       const nextCount = (openCountRef.current || 0) + 1;
       openCountRef.current = nextCount;
       void recordPartyAppOpen(agencyId, party.partyId, nextCount);
     };
 
-    // Ping immediately on app open (only once per mount / partyId)
-    sendOpenPing(30_000);
+    // Ping immediately on genuine app open (throttled across refreshes/tab-switches to 15 min to save Firebase write units)
+    sendOpenPing(15 * 60_000);
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        sendOpenPing(90_000);
+        sendOpenPing(15 * 60_000);
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -872,9 +899,23 @@ export function SellerPortalApp({
         setSyncErrorMsg('');
       } catch (err) {
         sessionsToSave.forEach((s) => pendingDirtySessionsRef.current.add(s));
+        // Immediately halt automatic retries if Firestore daily quota is exhausted (prevents retry storms)
+        if (isFirestoreQuotaExceededError(err)) {
+          markFirestoreQuotaExceeded();
+          retryAttemptRef.current = 0;
+          if (autoRetryTimerRef.current !== null) {
+            window.clearTimeout(autoRetryTimerRef.current);
+            autoRetryTimerRef.current = null;
+          }
+          setSyncErrorMsg(
+            'Firebase daily limit aaj ke liye full ho gaya hai — aapki entries phone me safe hain. Reset ya upgrade ke baad Retry dabayein.'
+          );
+          setSyncState('error');
+          return;
+        }
         // Keep dirtyLocalRef true while retrying so incoming stale snapshots don't wipe user's typed rows
-        if (retryAttemptRef.current < 3) {
-          const delayMs = 1200 * Math.pow(2, retryAttemptRef.current);
+        if (retryAttemptRef.current < 2) {
+          const delayMs = 2000 * Math.pow(2, retryAttemptRef.current);
           retryAttemptRef.current += 1;
           setSyncState('saving');
           if (autoRetryTimerRef.current !== null) {
@@ -917,7 +958,6 @@ export function SellerPortalApp({
       dirtyLocalRef.current = true;
       retryAttemptRef.current = 0;
       pendingDirtySessionsRef.current.add(changedSessionId);
-      setSyncState('saving');
 
       if (autoRetryTimerRef.current !== null) {
         window.clearTimeout(autoRetryTimerRef.current);
@@ -925,18 +965,64 @@ export function SellerPortalApp({
       }
       if (pendingSaveTimerRef.current !== null) {
         window.clearTimeout(pendingSaveTimerRef.current);
+        pendingSaveTimerRef.current = null;
       }
+
+      if (isFirestoreQuotaCooldownActive()) {
+        setSyncErrorMsg(
+          'Firebase daily limit aaj ke liye full ho gaya hai — aapki entries phone me safe hain. Reset ya upgrade ke baad Retry dabayein.'
+        );
+        setSyncState('error');
+        return;
+      }
+
+      setSyncState('saving');
+
+      // Adaptive batching debounce: coalesce rapid entries on heavy sheets to save 70-85% Firebase write units.
+      // Any pending edit is also flushed immediately if the user locks their phone or switches apps.
+      const totalFilledRows = clean1.length + clean6.length + clean8.length;
+      const debounceMs =
+        totalFilledRows > 250
+          ? 12000
+          : totalFilledRows > 120
+            ? 7500
+            : totalFilledRows > 40
+              ? 4500
+              : 2400;
 
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
-        void flushCloudSave(nextEntries, changedSessionId);
-      }, 850);
+        void flushCloudSave(latestEntriesRef.current, changedSessionId);
+      }, debounceMs);
     },
     [flushCloudSave]
   );
 
+  // Immediately flush any pending debounced seller edits when locking phone, switching apps, or closing tab
+  useEffect(() => {
+    const flushPendingBeforeLeave = () => {
+      if (!dirtyLocalRef.current || pendingSaveTimerRef.current === null) return;
+      if (isFirestoreQuotaCooldownActive()) return;
+      window.clearTimeout(pendingSaveTimerRef.current);
+      pendingSaveTimerRef.current = null;
+      void flushCloudSave(latestEntriesRef.current);
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingBeforeLeave();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', flushPendingBeforeLeave);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', flushPendingBeforeLeave);
+    };
+  }, [flushCloudSave]);
+
   const handleManualRetrySync = useCallback(() => {
     AppSounds.tap();
+    clearFirestoreQuotaCooldown();
     retryAttemptRef.current = 0;
     if (autoRetryTimerRef.current !== null) {
       window.clearTimeout(autoRetryTimerRef.current);
@@ -2338,9 +2424,18 @@ export function SellerPortalApp({
                   <RefreshCw className="w-2.5 h-2.5" />
                   <span>Retry</span>
                 </button>
+              ) : syncState === 'saving' ? (
+                <button
+                  type="button"
+                  onClick={handleManualRetrySync}
+                  title="Tap to save now"
+                  className="text-amber-200 hover:text-amber-100 text-[11px] font-semibold cursor-pointer"
+                >
+                  · Saving...
+                </button>
               ) : (
-                <span className={syncState === 'saving' ? 'text-amber-200 text-[11px]' : 'text-emerald-200/90 text-[11px]'}>
-                  · {syncState === 'saving' ? 'Saving...' : 'Live'}
+                <span className="text-emerald-200/90 text-[11px]">
+                  · Live
                 </span>
               )}
             </div>

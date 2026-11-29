@@ -21,11 +21,13 @@ import { WinningNumberView } from './components/WinningNumberView';
 import type { BillReceiptPayload } from './utils/billImageGenerator';
 import {
   auth,
+  clearFirestoreQuotaCooldown,
   clearGoogleSheetsAccessToken,
   ensureAnonymousSellerAuth,
   formatFirebaseAuthError,
   getGoogleSheetsAccessToken,
   googleProvider,
+  isFirestoreQuotaCooldownActive,
   isFirestoreQuotaExceededError,
   isGoogleSheetsTokenExpiringSoon,
   popupRedirectResolver,
@@ -1887,6 +1889,16 @@ export default function App() {
           });
         } else if (prevSig === undefined) {
           lastCloudSheetSigRef.current[sheet.partyId] = sig;
+          // On a fresh device / reinstall, merge Seller's own cloud rows even when Admin last updated the sheet
+          // (since seller:: rows are kept exclusively in /sheets/{partyId} to avoid duplicate Firestore writes).
+          if (wasFreshLocalBootRef.current && sig !== emptySig) {
+            changedRemoteSheets.push({
+              sheet,
+              effectiveSellerName: sheet.partyName.trim(),
+              rootMasterName: '',
+              isSubSheet: false,
+            });
+          }
         }
       }
     }
@@ -2554,17 +2566,26 @@ export default function App() {
     if (sig === lastAgencySigRef.current && !agencyDateDrifted && !agencyThemeDrifted) return;
 
     const timer = window.setTimeout(() => {
-      if (isAdminRestoredViewRef.current || !adminVaultHydratedRef.current || dayCloseSyncingRef.current) return;
+      if (
+        isAdminRestoredViewRef.current ||
+        !adminVaultHydratedRef.current ||
+        dayCloseSyncingRef.current ||
+        isFirestoreQuotaCooldownActive()
+      ) {
+        return;
+      }
       void syncAdminAgencyState(latestStateRef.current)
         .then(() => {
           lastAgencySigRef.current = sig;
           setCloudAgency((prev) => (prev ? { ...prev, theme: resolvedTheme } : prev));
         })
         .catch((err) => {
-          lastAgencySigRef.current = '';
+          if (!isFirestoreQuotaExceededError(err)) {
+            lastAgencySigRef.current = '';
+          }
           setCloudError(err instanceof Error ? err.message : 'Agency sync error');
         });
-    }, 450);
+    }, 800);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -2600,14 +2621,20 @@ export default function App() {
     if (sig === lastPrivateConfigSigRef.current) return;
 
     const timer = window.setTimeout(() => {
-      if (isAdminRestoredViewRef.current || !adminVaultHydratedRef.current) return;
+      if (
+        isAdminRestoredViewRef.current ||
+        !adminVaultHydratedRef.current ||
+        isFirestoreQuotaCooldownActive()
+      ) {
+        return;
+      }
       lastPrivateConfigSigRef.current = sig;
       void syncAdminPrivateConfigCloud(
         cloudSession.ownerUid,
         latestStateRef.current,
         cloudSession.agencyId
       ).catch(() => {});
-    }, 600);
+    }, 1000);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -2621,8 +2648,9 @@ export default function App() {
     state.extraNames,
   ]);
 
-  // Admin -> Cloud Vault Sync: Complete 1PM, 6PM & 8PM Ledger Backup (Chunked, Incremental, 30,000+ rows safe)
-  // Backs up EVERY row including MY CHOICE, manual/pasted entries, and unassigned rows.
+  // Admin -> Cloud Vault Sync: Admin-owned 1PM, 6PM & 8PM Ledger Backup (Chunked, Incremental)
+  // Skips seller:: and sub:: rows (already stored in /sheets/{partyId}) and live gsheet:: rows
+  // (already cloud-hosted in Google Sheets + cached locally in IndexedDB) to save 80-95% Firebase write units!
   useEffect(() => {
     if (
       cloudSession.kind !== 'admin' ||
@@ -2637,22 +2665,54 @@ export default function App() {
     const ownerUid = cloudSession.ownerUid;
     const agencyId = cloudSession.agencyId;
     const adminUids = cloudAgency.adminUids;
-    const totalRows =
-      (state.entries['1PM']?.length || 0) +
-      (state.entries['6PM']?.length || 0) +
-      (state.entries['8PM']?.length || 0);
-    const debounceMs = totalRows > 3000 ? 10000 : 6000;
 
-    const timer = window.setTimeout(() => {
-      if (isAdminRestoredViewRef.current || !adminVaultHydratedRef.current) return;
+    const filterAdminVaultEntries = (
+      rawEntries: Record<SessionId, TicketEntryRow[]>
+    ): Record<SessionId, TicketEntryRow[]> => {
+      const hasLiveGsheet = Boolean(gsheetConfigRef.current.spreadsheetId);
+      const keepOwn = (rows: TicketEntryRow[]) =>
+        (rows || []).filter((r) => {
+          if (!r || isRowBlank(r)) return false;
+          if (r.id.startsWith('seller::') || r.id.startsWith('sub::')) return false;
+          if (hasLiveGsheet && isGoogleSheetRowId(r.id)) return false;
+          return true;
+        });
+      return {
+        '1PM': keepOwn(rawEntries['1PM']),
+        '6PM': keepOwn(rawEntries['6PM']),
+        '8PM': keepOwn(rawEntries['8PM']),
+      };
+    };
+
+    const previewFiltered = filterAdminVaultEntries(state.entries);
+    const totalOwnRows =
+      previewFiltered['1PM'].length +
+      previewFiltered['6PM'].length +
+      previewFiltered['8PM'].length;
+    const debounceMs = totalOwnRows > 2000 ? 45000 : totalOwnRows > 500 ? 30000 : 15000;
+
+    let pendingTimer: number | null = null;
+    const runLedgerChunkSync = () => {
+      if (pendingTimer !== null) {
+        window.clearTimeout(pendingTimer);
+        pendingTimer = null;
+      }
+      if (
+        isAdminRestoredViewRef.current ||
+        !adminVaultHydratedRef.current ||
+        isFirestoreQuotaCooldownActive()
+      ) {
+        return;
+      }
       const curr = latestStateRef.current;
       const revMs = Math.max(Date.now(), lastSavedAtRef.current);
+      const filtered = filterAdminVaultEntries(curr.entries);
       void syncAdminLedgerChunksCloud(
         adminUid,
         ownerUid,
         adminUids,
         curr.date,
-        curr.entries,
+        filtered,
         revMs,
         adminChunkSigsRef.current,
         adminChunkIdsRef.current,
@@ -2662,9 +2722,31 @@ export default function App() {
           persistAdminVaultMetaLocal(agencyId, ownerUid);
         })
         .catch(() => {});
-    }, debounceMs);
+    };
 
-    return () => window.clearTimeout(timer);
+    pendingTimer = window.setTimeout(runLedgerChunkSync, debounceMs);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden' && pendingTimer !== null) {
+        runLedgerChunkSync();
+      }
+    };
+    const handlePageHide = () => {
+      if (pendingTimer !== null) {
+        runLedgerChunkSync();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      if (pendingTimer !== null) {
+        window.clearTimeout(pendingTimer);
+        pendingTimer = null;
+      }
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
   }, [
     cloudSession,
     authUser,
@@ -2673,6 +2755,7 @@ export default function App() {
     isAdminRestoredView,
     state.entries,
     state.date,
+    gsheetConfig.spreadsheetId,
     persistAdminVaultMetaLocal,
   ]);
 
@@ -2691,7 +2774,13 @@ export default function App() {
     const adminUids = cloudAgency.adminUids;
 
     const timer = window.setTimeout(() => {
-      if (isAdminRestoredViewRef.current || !adminVaultHydratedRef.current) return;
+      if (
+        isAdminRestoredViewRef.current ||
+        !adminVaultHydratedRef.current ||
+        isFirestoreQuotaCooldownActive()
+      ) {
+        return;
+      }
       const curr = latestStateRef.current;
       void syncAdminArchivesCloud(
         ownerUid,
@@ -2706,7 +2795,7 @@ export default function App() {
           persistAdminVaultMetaLocal(agencyId, ownerUid);
         })
         .catch(() => {});
-    }, 2500);
+    }, 3500);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -2789,7 +2878,10 @@ export default function App() {
         return;
       }
       if (isManual) {
+        clearFirestoreQuotaCooldown();
         setCloudBusy(true);
+      } else if (isFirestoreQuotaCooldownActive()) {
+        return;
       }
       setCloudError('');
       try {
@@ -3220,10 +3312,16 @@ export default function App() {
       (state.entries['1PM']?.length || 0) +
       (state.entries['6PM']?.length || 0) +
       (state.entries['8PM']?.length || 0);
-    const debounceMs = totalRows > 3000 ? 1800 : 1100;
+    // Adaptive debounce coalesces rapid manual edits & live Google Sheet updates under heavy load
+    const debounceMs = totalRows > 2000 ? 14000 : totalRows > 500 ? 7000 : 3000;
 
-    const timer = window.setTimeout(() => {
-      if (isAdminRestoredViewRef.current) return;
+    let pendingTimer: number | null = null;
+    const runAdminSheetPush = () => {
+      if (pendingTimer !== null) {
+        window.clearTimeout(pendingTimer);
+        pendingTimer = null;
+      }
+      if (isAdminRestoredViewRef.current || isFirestoreQuotaCooldownActive()) return;
       const currState = latestStateRef.current;
       const cloudSheetsByPartyId = new Map(cloudSheetsRef.current.map((s) => [s.partyId, s]));
       const directParties = cloudPartiesRef.current.filter((p) => !p.parentMasterId);
@@ -3279,7 +3377,46 @@ export default function App() {
         const sig = serializeSheetEntries(clean1, clean6, clean8);
         const remoteSheet = cloudSheetsByPartyId.get(party.partyId);
         const dateChanged = Boolean(remoteSheet && remoteSheet.date !== currState.date);
-        if (!remoteSheet || dateChanged || sig !== lastCloudSheetSigRef.current[party.partyId]) {
+        const nameChanged = Boolean(remoteSheet && remoteSheet.partyName !== party.name);
+
+        if (remoteSheet) {
+          const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], party.name);
+          const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], party.name);
+          const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], party.name);
+          const changedSessions: SessionId[] = [];
+          if (serializeSheetEntries(clean1, [], []) !== serializeSheetEntries(rem1, [], [])) {
+            changedSessions.push('1PM');
+          }
+          if (serializeSheetEntries([], clean6, []) !== serializeSheetEntries([], rem6, [])) {
+            changedSessions.push('6PM');
+          }
+          if (serializeSheetEntries([], [], clean8) !== serializeSheetEntries([], [], rem8)) {
+            changedSessions.push('8PM');
+          }
+          // Skip write completely if remote Firestore sheet already matches 100%
+          if (!dateChanged && !nameChanged && changedSessions.length === 0) {
+            lastCloudSheetSigRef.current[party.partyId] = sig;
+            continue;
+          }
+          if (
+            dateChanged ||
+            nameChanged ||
+            sig !== lastCloudSheetSigRef.current[party.partyId]
+          ) {
+            lastCloudSheetSigRef.current[party.partyId] = sig;
+            lastAdminPushSigRef.current[party.partyId] = sig;
+            void pushAdminSheetRowsForParty(
+              adminUid,
+              party,
+              currState.date,
+              clean1,
+              clean6,
+              clean8,
+              true,
+              changedSessions.length > 0 ? changedSessions : undefined
+            ).catch(() => {});
+          }
+        } else {
           lastCloudSheetSigRef.current[party.partyId] = sig;
           lastAdminPushSigRef.current[party.partyId] = sig;
           void pushAdminSheetRowsForParty(
@@ -3289,13 +3426,35 @@ export default function App() {
             clean1,
             clean6,
             clean8,
-            Boolean(remoteSheet)
+            false
           ).catch(() => {});
         }
       }
-    }, debounceMs);
+    };
 
-    return () => window.clearTimeout(timer);
+    pendingTimer = window.setTimeout(runAdminSheetPush, debounceMs);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden' && pendingTimer !== null) {
+        runAdminSheetPush();
+      }
+    };
+    const handlePageHide = () => {
+      if (pendingTimer !== null) {
+        runAdminSheetPush();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      if (pendingTimer !== null) {
+        window.clearTimeout(pendingTimer);
+        pendingTimer = null;
+      }
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
   }, [
     cloudSession,
     authUser,

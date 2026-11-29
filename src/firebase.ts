@@ -432,8 +432,28 @@ export function isFirestoreQuotaExceededError(errOrMessage: unknown): boolean {
     lower.includes('quota limit exceeded') ||
     lower.includes('quota exceeded') ||
     lower.includes('free daily read units') ||
+    lower.includes('free daily write units') ||
     lower.includes('resource-exhausted')
   );
+}
+
+// Global in-memory Firestore quota circuit breaker so background auto-syncs stop hammering
+// Firestore (and burning retries/console errors) once the daily free quota is reached.
+let firestoreQuotaCooldownUntil = 0;
+
+export function markFirestoreQuotaExceeded(cooldownMs = 5 * 60_000): void {
+  const nextUntil = Date.now() + Math.max(30_000, cooldownMs);
+  if (nextUntil > firestoreQuotaCooldownUntil) {
+    firestoreQuotaCooldownUntil = nextUntil;
+  }
+}
+
+export function clearFirestoreQuotaCooldown(): void {
+  firestoreQuotaCooldownUntil = 0;
+}
+
+export function isFirestoreQuotaCooldownActive(): boolean {
+  return firestoreQuotaCooldownUntil > Date.now();
 }
 
 export function isAnonymousAuthDisabledError(errOrMessage: unknown): boolean {
@@ -465,7 +485,8 @@ export function formatFirebaseAuthError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err || '');
 
   if (isFirestoreQuotaExceededError(err)) {
-    return 'Firebase Free Daily Read Quota aaj ke liye poora ho gaya hai. Quota kal apne aap reset ho jayega, ya turant chalu karne ke liye neeche button se database upgrade karein.';
+    markFirestoreQuotaExceeded();
+    return 'Firebase Free Daily Read/Write Quota aaj ke liye poora ho gaya hai. Quota kal apne aap reset ho jayega, ya turant chalu karne ke liye neeche button se database upgrade karein.';
   }
   if (
     code === 'auth/admin-restricted-operation' ||
@@ -552,6 +573,9 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  if (isFirestoreQuotaExceededError(error)) {
+    markFirestoreQuotaExceeded();
+  }
   const errInfo = buildFirestoreErrorInfo(error, operationType, path);
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
