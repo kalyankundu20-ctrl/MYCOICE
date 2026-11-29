@@ -5,7 +5,15 @@
 //   or frozen AudioContext.currentTime) on the very next tap.
 // - Supports instant user Sound ON / OFF toggle.
 
-type SoundName = 'tap' | 'add' | 'success' | 'warning' | 'limitAlert' | 'prizeReveal' | 'remove';
+type SoundName =
+  | 'tap'
+  | 'add'
+  | 'success'
+  | 'warning'
+  | 'limitAlert'
+  | 'prizeReveal'
+  | 'remove'
+  | 'maaTara';
 
 interface CleanVoiceSpec {
   freq: number;
@@ -25,6 +33,7 @@ const SOUND_PRIORITY: Record<SoundName, number> = {
   success: 2,
   limitAlert: 2,
   prizeReveal: 2,
+  maaTara: 3,
 };
 
 export type SoundStyleId = 'studio' | 'crisp' | 'chime' | 'classic';
@@ -194,6 +203,12 @@ const STUDIO_PRESETS: Record<SoundName, CleanVoiceSpec[]> = {
       octaveGain: 0.03,
     },
   ],
+  maaTara: [
+    { freq: 523.25, durationSec: 0.55, gainPeak: 0.12, delaySec: 0, attackSec: 0.012, octaveGain: 0.16 },
+    { freq: 783.99, durationSec: 0.65, gainPeak: 0.12, delaySec: 0.08, attackSec: 0.012, octaveGain: 0.15 },
+    { freq: 1046.5, durationSec: 0.85, gainPeak: 0.13, delaySec: 0.16, attackSec: 0.014, octaveGain: 0.14 },
+    { freq: 1318.51, durationSec: 0.95, gainPeak: 0.10, delaySec: 0.28, attackSec: 0.016, octaveGain: 0.10 },
+  ],
 };
 
 // Bright, airy iOS glass pop profile
@@ -227,6 +242,12 @@ const CRISP_PRESETS: Record<SoundName, CleanVoiceSpec[]> = {
   ],
   remove: [
     { freq: 490, endFreq: 250, durationSec: 0.07, gainPeak: 0.12, delaySec: 0, attackSec: 0.005, octaveGain: 0.05 },
+  ],
+  maaTara: [
+    { freq: 523.25, durationSec: 0.55, gainPeak: 0.12, delaySec: 0, attackSec: 0.012, octaveGain: 0.16 },
+    { freq: 783.99, durationSec: 0.65, gainPeak: 0.12, delaySec: 0.08, attackSec: 0.012, octaveGain: 0.15 },
+    { freq: 1046.5, durationSec: 0.85, gainPeak: 0.13, delaySec: 0.16, attackSec: 0.014, octaveGain: 0.14 },
+    { freq: 1318.51, durationSec: 0.95, gainPeak: 0.10, delaySec: 0.28, attackSec: 0.016, octaveGain: 0.10 },
   ],
 };
 
@@ -262,6 +283,12 @@ const CHIME_PRESETS: Record<SoundName, CleanVoiceSpec[]> = {
   remove: [
     { freq: 440, endFreq: 260, durationSec: 0.11, gainPeak: 0.12, delaySec: 0, attackSec: 0.009, octaveGain: 0.08 },
   ],
+  maaTara: [
+    { freq: 523.25, durationSec: 0.55, gainPeak: 0.12, delaySec: 0, attackSec: 0.012, octaveGain: 0.16 },
+    { freq: 783.99, durationSec: 0.65, gainPeak: 0.12, delaySec: 0.08, attackSec: 0.012, octaveGain: 0.15 },
+    { freq: 1046.5, durationSec: 0.85, gainPeak: 0.13, delaySec: 0.16, attackSec: 0.014, octaveGain: 0.14 },
+    { freq: 1318.51, durationSec: 0.95, gainPeak: 0.10, delaySec: 0.28, attackSec: 0.016, octaveGain: 0.10 },
+  ],
 };
 
 // Short, snappy calculator/keypad click profile
@@ -295,6 +322,12 @@ const CLASSIC_PRESETS: Record<SoundName, CleanVoiceSpec[]> = {
   ],
   remove: [
     { freq: 320, endFreq: 170, durationSec: 0.055, gainPeak: 0.14, delaySec: 0, attackSec: 0.003, octaveGain: 0.02 },
+  ],
+  maaTara: [
+    { freq: 523.25, durationSec: 0.55, gainPeak: 0.13, delaySec: 0, attackSec: 0.012, octaveGain: 0.16 },
+    { freq: 783.99, durationSec: 0.65, gainPeak: 0.13, delaySec: 0.08, attackSec: 0.012, octaveGain: 0.15 },
+    { freq: 1046.5, durationSec: 0.85, gainPeak: 0.14, delaySec: 0.16, attackSec: 0.014, octaveGain: 0.14 },
+    { freq: 1318.51, durationSec: 0.95, gainPeak: 0.11, delaySec: 0.28, attackSec: 0.016, octaveGain: 0.10 },
   ],
 };
 
@@ -902,6 +935,15 @@ export function initSoundEngine() {
 
   window.addEventListener('pageshow', handleForegroundReturn);
   window.addEventListener('focus', handleForegroundReturn);
+
+  // Pre-warm speechSynthesis voice catalog so Bengali (bn-IN) voice is ready immediately on tap
+  try {
+    if (typeof window.speechSynthesis !== 'undefined') {
+      window.speechSynthesis.getVoices();
+    }
+  } catch {
+    // Ignore unsupported browsers
+  }
 }
 
 // =============================================================================
@@ -973,6 +1015,52 @@ function playSound(name: SoundName): boolean {
   return true;
 }
 
+/**
+ * Speaks "জয় মা তারা" in Bengali (bn-IN) synchronously inside a user tap gesture.
+ * Falls back gracefully to bn-BD or hi-IN ("जय माँ तारा") if bn-IN is not downloaded on the device.
+ */
+function speakJoyMaaTaraBengali() {
+  if (typeof window === 'undefined' || typeof window.speechSynthesis === 'undefined') {
+    return;
+  }
+  try {
+    const synth = window.speechSynthesis;
+    synth.cancel();
+
+    const voices = synth.getVoices() || [];
+    const bnInVoice = voices.find((v) => v.lang.toLowerCase() === 'bn-in');
+    const anyBnVoice = bnInVoice || voices.find((v) => v.lang.toLowerCase().startsWith('bn'));
+    const hiInVoice = !anyBnVoice
+      ? voices.find((v) => v.lang.toLowerCase().startsWith('hi'))
+      : undefined;
+
+    let text = 'জয় মা তারা';
+    let lang = 'bn-IN';
+    let selectedVoice: SpeechSynthesisVoice | null = anyBnVoice || null;
+
+    if (!anyBnVoice && hiInVoice) {
+      text = 'जय माँ तारा';
+      lang = hiInVoice.lang || 'hi-IN';
+      selectedVoice = hiInVoice;
+    } else if (anyBnVoice) {
+      lang = anyBnVoice.lang || 'bn-IN';
+    }
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = lang;
+    if (selectedVoice) {
+      utterance.voice = selectedVoice;
+    }
+    utterance.rate = 0.88;
+    utterance.pitch = 1.05;
+    utterance.volume = 1;
+
+    synth.speak(utterance);
+  } catch {
+    // Temple bell chime still plays cleanly if speech synthesis is unavailable
+  }
+}
+
 export const AppSounds = {
   /** Soft, click-free tactile tap */
   tap() {
@@ -1007,5 +1095,14 @@ export const AppSounds = {
   /** Soft damped drop for delete / clear */
   remove() {
     if (playSound('remove')) pulseHaptic(14);
+  },
+
+  /** Auspicious temple bell chime + Bengali "জয় মা তারা" voice blessing */
+  maaTaraBlessing() {
+    if (!soundEnabled) return;
+    lastSoundName = null;
+    playSound('maaTara');
+    speakJoyMaaTaraBengali();
+    pulseHaptic([12, 35, 16, 35, 22]);
   },
 };

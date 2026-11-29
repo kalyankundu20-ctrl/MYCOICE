@@ -14,6 +14,7 @@ import { formatDateDDMMYYYY } from '../engine/calculations';
 import { SheetTab } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
 import { AuroraLiveBackdrop } from './AuroraLiveBackdrop';
+import { MaaTaraBlessingOverlay, triggerMaaTaraBlessing } from './MaaTaraBlessingOverlay';
 
 interface AppShellProps {
   activeTab: SheetTab;
@@ -104,9 +105,10 @@ export const AppShell = memo(function AppShell({
   return (
     <div className="relative h-full w-full overflow-hidden bg-[var(--kk-canvas)] kk-app-canvas text-slate-950 dark:text-slate-100 flex">
       <AuroraLiveBackdrop />
+      <MaaTaraBlessingOverlay />
       {/* Desktop Left Sidebar */}
       <aside className="relative z-10 hidden lg:flex lg:flex-col w-60 shrink-0 kk-brand-gradient kk-header-bar text-white border-r border-black/15 dark:border-slate-700/40 h-full">
-        <div className="px-4 h-16 flex items-center justify-between border-b border-white/12">
+        <div className="px-4 h-16 flex items-center justify-between gap-2 border-b border-white/12">
           <button
             type="button"
             onClick={() => handleNavClick('Seller Bill')}
@@ -122,16 +124,22 @@ export const AppShell = memo(function AppShell({
             <div className="text-lg font-black tracking-tight text-white truncate group-hover:opacity-90">
               KK Agency
             </div>
-            <span className="kk-kali-emblem w-10 h-10 shrink-0" aria-hidden="true">
-              <span className="kk-kali-aura" />
-              <span className="kk-kali-rays" />
-              <img
-                src="/maa-kali-face.png"
-                alt=""
-                decoding="async"
-                className="kk-kali-img"
-              />
-            </span>
+          </button>
+          <button
+            type="button"
+            onClick={triggerMaaTaraBlessing}
+            aria-label="জয় মা তারা"
+            title="জয় মা তারা"
+            className="kk-kali-emblem w-10 h-10 shrink-0 cursor-pointer rounded-full focus:outline-none"
+          >
+            <span className="kk-kali-aura" aria-hidden="true" />
+            <span className="kk-kali-rays" aria-hidden="true" />
+            <img
+              src="/maa-kali-face.png"
+              alt="জয় মা তারা"
+              decoding="async"
+              className="kk-kali-img"
+            />
           </button>
         </div>
 
@@ -347,10 +355,13 @@ export const AppShell = memo(function AppShell({
 
             {/* Right Action Cluster: Maa Tara (swapped) · Sheet · IDs · Settings */}
             <div className="flex items-center gap-1 min-[390px]:gap-1.5 sm:gap-2 shrink-0">
-              {/* Animated Maa Tara Emblem swapped into Advertisement button position */}
-              <div
-                className="lg:hidden kk-kali-emblem w-9 h-9 min-[390px]:w-9.5 min-[390px]:h-9.5 sm:w-10 sm:h-10 shrink-0"
+              {/* Tappable Animated Maa Tara Emblem (triggers full-screen 🌺 shower + Bengali "জয় মা তারা" voice) */}
+              <button
+                type="button"
+                onClick={triggerMaaTaraBlessing}
+                aria-label="জয় মা তারা"
                 title="জয় মা তারা"
+                className="lg:hidden kk-kali-emblem w-9 h-9 min-[390px]:w-9.5 min-[390px]:h-9.5 sm:w-10 sm:h-10 shrink-0 cursor-pointer rounded-full focus:outline-none"
               >
                 <span className="kk-kali-aura" aria-hidden="true" />
                 <span className="kk-kali-rays" aria-hidden="true" />
@@ -360,7 +371,7 @@ export const AppShell = memo(function AppShell({
                   decoding="async"
                   className="kk-kali-img"
                 />
-              </div>
+              </button>
 
               {onOpenAnnouncement && (
                 <button
