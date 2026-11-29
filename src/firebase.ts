@@ -335,6 +335,7 @@ export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIREBASE_AUTHORIZED_DOMAINS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
 export const FIREBASE_AUTH_PROVIDERS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 export const FIREBASE_FIRESTORE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${FIRESTORE_DATABASE_ID}/data?openUpgradeDialog=true`;
+export const FIREBASE_FIRESTORE_USAGE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${FIRESTORE_DATABASE_ID}/usage`;
 export const FIREBASE_PRICING_URL = 'https://firebase.google.com/pricing#cloud-firestore';
 
 /**
@@ -437,14 +438,245 @@ export function isFirestoreQuotaExceededError(errOrMessage: unknown): boolean {
   );
 }
 
-// Global in-memory Firestore quota circuit breaker so background auto-syncs stop hammering
-// Firestore (and burning retries/console errors) once the daily free quota is reached.
+// Global in-memory Firestore quota circuit breaker + zero-cost local daily usage tracker
+// (aligned with Google Cloud's Pacific Midnight daily reset window).
 let firestoreQuotaCooldownUntil = 0;
+
+export const FIRESTORE_FREE_DAILY_WRITE_LIMIT = 20_000;
+export const FIRESTORE_FREE_DAILY_READ_LIMIT = 50_000;
+const FIRESTORE_USAGE_STORAGE_KEY = 'kk_firestore_daily_usage_v1';
+
+export interface FirestoreDailyUsage {
+  quotaDatePst: string;
+  writeUnits: number;
+  writeOps: number;
+  readUnits: number;
+  readOps: number;
+  firstActivityAt: number;
+  lastActivityAt: number;
+  quotaExhausted: boolean;
+  quotaExhaustedAt: number;
+}
+
+export interface FirestoreQuotaResetInfo {
+  quotaDatePst: string;
+  secondsUntilReset: number;
+  hoursUntilReset: number;
+  minutesUntilReset: number;
+  nextResetIstLabel: string;
+}
+
+export function getFirestoreQuotaResetInfo(nowMs = Date.now()): FirestoreQuotaResetInfo {
+  const now = new Date(nowMs);
+  let year = String(now.getUTCFullYear());
+  let month = String(now.getUTCMonth() + 1).padStart(2, '0');
+  let day = String(now.getUTCDate()).padStart(2, '0');
+  let hour = 0;
+  let minute = 0;
+  let second = 0;
+
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(now);
+    for (const p of parts) {
+      if (p.type === 'year') year = p.value;
+      else if (p.type === 'month') month = p.value;
+      else if (p.type === 'day') day = p.value;
+      else if (p.type === 'hour') hour = Number(p.value) % 24;
+      else if (p.type === 'minute') minute = Number(p.value) || 0;
+      else if (p.type === 'second') second = Number(p.value) || 0;
+    }
+  } catch {
+    // Fallback to UTC-8 (PST)
+    const pst = new Date(nowMs - 8 * 3600_000);
+    year = String(pst.getUTCFullYear());
+    month = String(pst.getUTCMonth() + 1).padStart(2, '0');
+    day = String(pst.getUTCDate()).padStart(2, '0');
+    hour = pst.getUTCHours();
+    minute = pst.getUTCMinutes();
+    second = pst.getUTCSeconds();
+  }
+
+  const quotaDatePst = `${year}-${month}-${day}`;
+  const elapsedSec = hour * 3600 + minute * 60 + second;
+  const secondsUntilReset = Math.max(60, 86400 - elapsedSec);
+  const hoursUntilReset = Math.floor(secondsUntilReset / 3600);
+  const minutesUntilReset = Math.floor((secondsUntilReset % 3600) / 60);
+
+  const resetDate = new Date(nowMs + secondsUntilReset * 1000);
+  let nextResetIstLabel = '1:30 PM IST';
+  try {
+    const istDayNow = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now);
+    const istDayReset = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(resetDate);
+    const istTime = new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    })
+      .format(resetDate)
+      .toUpperCase();
+    const dayPrefix = istDayReset === istDayNow ? 'Aaj' : 'Kal';
+    nextResetIstLabel = `${dayPrefix} ${istTime} IST`;
+  } catch {
+    // Use default fallback label
+  }
+
+  return {
+    quotaDatePst,
+    secondsUntilReset,
+    hoursUntilReset,
+    minutesUntilReset,
+    nextResetIstLabel,
+  };
+}
+
+function createEmptyDailyUsage(quotaDatePst: string): FirestoreDailyUsage {
+  return {
+    quotaDatePst,
+    writeUnits: 0,
+    writeOps: 0,
+    readUnits: 0,
+    readOps: 0,
+    firstActivityAt: 0,
+    lastActivityAt: 0,
+    quotaExhausted: false,
+    quotaExhaustedAt: 0,
+  };
+}
+
+let cachedDailyUsage: FirestoreDailyUsage | null = null;
+const usageListeners = new Set<(usage: FirestoreDailyUsage) => void>();
+let usagePersistTimer: number | null = null;
+
+function notifyUsageListeners(usage: FirestoreDailyUsage): void {
+  usageListeners.forEach((fn) => fn(usage));
+}
+
+function scheduleUsagePersist(): void {
+  if (typeof window === 'undefined') return;
+  if (usagePersistTimer !== null) return;
+  usagePersistTimer = window.setTimeout(() => {
+    usagePersistTimer = null;
+    if (!cachedDailyUsage) return;
+    try {
+      window.localStorage.setItem(FIRESTORE_USAGE_STORAGE_KEY, JSON.stringify(cachedDailyUsage));
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, 800);
+}
+
+export function getFirestoreDailyUsage(): FirestoreDailyUsage {
+  const { quotaDatePst } = getFirestoreQuotaResetInfo();
+  if (cachedDailyUsage && cachedDailyUsage.quotaDatePst === quotaDatePst) {
+    return { ...cachedDailyUsage };
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(FIRESTORE_USAGE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<FirestoreDailyUsage>;
+        if (parsed && parsed.quotaDatePst === quotaDatePst) {
+          cachedDailyUsage = {
+            quotaDatePst,
+            writeUnits: Math.max(0, Math.floor(Number(parsed.writeUnits) || 0)),
+            writeOps: Math.max(0, Math.floor(Number(parsed.writeOps) || 0)),
+            readUnits: Math.max(0, Math.floor(Number(parsed.readUnits) || 0)),
+            readOps: Math.max(0, Math.floor(Number(parsed.readOps) || 0)),
+            firstActivityAt: Number(parsed.firstActivityAt) || 0,
+            lastActivityAt: Number(parsed.lastActivityAt) || 0,
+            quotaExhausted: Boolean(parsed.quotaExhausted),
+            quotaExhaustedAt: Number(parsed.quotaExhaustedAt) || 0,
+          };
+          return { ...cachedDailyUsage };
+        }
+      }
+    } catch {
+      // Ignore parse error
+    }
+  }
+  cachedDailyUsage = createEmptyDailyUsage(quotaDatePst);
+  return { ...cachedDailyUsage };
+}
+
+export function recordFirestoreWriteUnits(approxBytes: number, opCount = 1): void {
+  const current = getFirestoreDailyUsage();
+  const units = Math.max(opCount, Math.ceil(Math.max(256, approxBytes) / 1024));
+  const now = Date.now();
+  cachedDailyUsage = {
+    ...current,
+    writeUnits: current.writeUnits + units,
+    writeOps: current.writeOps + Math.max(1, opCount),
+    firstActivityAt: current.firstActivityAt || now,
+    lastActivityAt: now,
+  };
+  scheduleUsagePersist();
+  notifyUsageListeners({ ...cachedDailyUsage });
+}
+
+export function recordFirestoreReadUnits(approxBytes: number, docCount = 1): void {
+  const current = getFirestoreDailyUsage();
+  const safeDocs = Math.max(1, docCount);
+  const units = Math.max(safeDocs, Math.ceil(Math.max(256, approxBytes) / 4096));
+  const now = Date.now();
+  cachedDailyUsage = {
+    ...current,
+    readUnits: current.readUnits + units,
+    readOps: current.readOps + safeDocs,
+    firstActivityAt: current.firstActivityAt || now,
+    lastActivityAt: now,
+  };
+  scheduleUsagePersist();
+  notifyUsageListeners({ ...cachedDailyUsage });
+}
+
+export function resetLocalFirestoreUsageCounter(): FirestoreDailyUsage {
+  const { quotaDatePst } = getFirestoreQuotaResetInfo();
+  cachedDailyUsage = createEmptyDailyUsage(quotaDatePst);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(FIRESTORE_USAGE_STORAGE_KEY, JSON.stringify(cachedDailyUsage));
+    } catch {
+      // Ignore storage error
+    }
+  }
+  notifyUsageListeners({ ...cachedDailyUsage });
+  return { ...cachedDailyUsage };
+}
+
+export function subscribeFirestoreDailyUsage(
+  listener: (usage: FirestoreDailyUsage) => void
+): () => void {
+  usageListeners.add(listener);
+  listener(getFirestoreDailyUsage());
+  return () => {
+    usageListeners.delete(listener);
+  };
+}
 
 export function markFirestoreQuotaExceeded(cooldownMs = 5 * 60_000): void {
   const nextUntil = Date.now() + Math.max(30_000, cooldownMs);
   if (nextUntil > firestoreQuotaCooldownUntil) {
     firestoreQuotaCooldownUntil = nextUntil;
+  }
+  const current = getFirestoreDailyUsage();
+  if (!current.quotaExhausted) {
+    cachedDailyUsage = {
+      ...current,
+      quotaExhausted: true,
+      quotaExhaustedAt: Date.now(),
+    };
+    scheduleUsagePersist();
+    notifyUsageListeners({ ...cachedDailyUsage });
   }
 }
 

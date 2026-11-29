@@ -35,6 +35,8 @@ import {
   isFirestoreQuotaExceededError,
   markFirestoreQuotaExceeded,
   OperationType,
+  recordFirestoreReadUnits,
+  recordFirestoreWriteUnits,
   recoverFirestoreNetwork,
   withNetworkTimeout,
 } from '../firebase';
@@ -832,6 +834,12 @@ export async function syncAdminAgencyState(state: AppState): Promise<void> {
       15000,
       'NETWORK_TIMEOUT: Agency sync timeout ho gaya. 1 baar dubara Sync IDs dabayein.'
     );
+    const approxBytes =
+      1024 +
+      String(state.winningRaw['1PM'] || '').length +
+      String(state.winningRaw['6PM'] || '').length +
+      String(state.winningRaw['8PM'] || '').length;
+    recordFirestoreWriteUnits(approxBytes, 1);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -1551,6 +1559,8 @@ export async function pushAdminSheetRowsForParty(
         'NETWORK_TIMEOUT: Sheet create timeout ho gaya. 1 baar dubara Sync IDs dabayein.'
       );
     }
+    const approxBytes = (e1.length + e6.length + e8.length) * 90 + 640;
+    recordFirestoreWriteUnits(approxBytes, 1);
   } catch (err) {
     handleFirestoreError(err, sheetExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -2134,6 +2144,8 @@ export async function saveSellerOwnSheet(
     } else {
       await setDoc(sheetRef, buildCreatePayload());
     }
+    const approxBytes = (e1.length + e6.length + e8.length) * 90 + 640;
+    recordFirestoreWriteUnits(approxBytes, 1);
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -2155,6 +2167,8 @@ export function subscribeAdminParties(
   return onSnapshot(
     q,
     (snap) => {
+      const changed = snap.docChanges().length || snap.docs.length;
+      if (changed > 0) recordFirestoreReadUnits(changed * 700, changed);
       onData(snap.docs.map((d) => d.data() as CloudPartyDoc));
     },
     (err) => {
@@ -2199,7 +2213,21 @@ export function subscribeAdminSheets(
   return onSnapshot(
     q,
     (snap) => {
-      onData(snap.docs.map((d) => hydrateCloudSheetDoc(d.data() as CloudPartySheetDoc)));
+      const sheets = snap.docs.map((d) => hydrateCloudSheetDoc(d.data() as CloudPartySheetDoc));
+      const changedDocs = snap.docChanges();
+      if (changedDocs.length > 0) {
+        let approxBytes = 0;
+        for (const ch of changedDocs) {
+          const d = ch.doc.data() as Partial<CloudPartySheetDoc>;
+          const rowCount =
+            (Array.isArray(d.entries1PM) ? d.entries1PM.length : 0) +
+            (Array.isArray(d.entries6PM) ? d.entries6PM.length : 0) +
+            (Array.isArray(d.entries8PM) ? d.entries8PM.length : 0);
+          approxBytes += rowCount * 90 + 640;
+        }
+        recordFirestoreReadUnits(approxBytes, changedDocs.length);
+      }
+      onData(sheets);
     },
     (err) => {
       if (onError) onError(err);
@@ -2387,6 +2415,7 @@ export async function recordPartyAppOpen(
       openCount: safeCount,
       updatedAt: serverTimestamp(),
     });
+    recordFirestoreWriteUnits(768, 1);
   } catch (err) {
     if (isFirestoreQuotaExceededError(err)) {
       markFirestoreQuotaExceeded();
@@ -5744,6 +5773,16 @@ export async function loadAdminCloudVault(
   history.sort(sortNewest);
   recycleBin.sort(sortNewest);
 
+  const vaultDocsRead =
+    (agencySnap?.exists() ? 1 : 0) +
+    (privateSnap?.exists() ? 1 : 0) +
+    (chunksSnap?.size || 0) +
+    (archivesSnap?.size || 0);
+  if (vaultDocsRead > 0) {
+    const chunkRowsTotal = entries['1PM'].length + entries['6PM'].length + entries['8PM'].length;
+    recordFirestoreReadUnits(chunkRowsTotal * 90 + vaultDocsRead * 2048, vaultDocsRead);
+  }
+
   return {
     agency,
     agencyUpdatedAtMs,
@@ -5906,6 +5945,7 @@ export async function syncAdminLedgerChunksCloud(
           }
           knownChunkIds.add(chunk.chunkId);
           knownChunkSigs[chunk.chunkId] = chunk.sig;
+          recordFirestoreWriteUnits(compactRows.length * 90 + 640, 1);
         } catch (err) {
           handleFirestoreError(err, existed ? OperationType.UPDATE : OperationType.CREATE, ref.path);
         }
@@ -6058,6 +6098,7 @@ export async function syncAdminArchivesCloud(
           }
           knownArchiveDocIds.add(docId);
           knownArchiveSigs[docId] = sig;
+          recordFirestoreWriteUnits(JSON.stringify(payload).length + 640, 1);
         } catch (err) {
           handleFirestoreError(err, existed ? OperationType.UPDATE : OperationType.CREATE, ref.path);
         }

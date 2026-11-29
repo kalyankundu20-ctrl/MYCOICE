@@ -933,6 +933,7 @@ export default function App() {
       };
 
       const sig = JSON.stringify(normalizedIncoming);
+      const currentStateSig = JSON.stringify(actualCurrentGsheet);
 
       const clearedSessions: SessionId[] = [];
       for (const sid of mappedSessions) {
@@ -943,7 +944,11 @@ export default function App() {
         }
       }
 
-      if (sig === lastGsheetSigRef.current && clearedSessions.length === 0) {
+      if (
+        sig === lastGsheetSigRef.current &&
+        sig === currentStateSig &&
+        clearedSessions.length === 0
+      ) {
         return false;
       }
 
@@ -1285,13 +1290,12 @@ export default function App() {
     showToast('Google Sheet synced rows removed from app');
   }, [setState, showToast]);
 
-  // 24/7 Live Auto-Sync effect: waits for IndexedDB & Admin Cloud Vault hydration first so
-  // cleared Google Sheet tabs ALWAYS clear stale restored rows, then syncs every N seconds.
+  // 24/7 Live Auto-Sync effect: starts immediately once local IndexedDB is ready
+  // (NEVER blocked by Firebase Cloud Vault hydration or Firestore quota limits!).
   useEffect(() => {
     if (!gsheetConfig.spreadsheetId || !gsheetConfig.autoSync) return;
     if (cloudSession.kind === 'seller' || isAdminRestoredView) return;
     if (!localIdbReady) return;
-    if (cloudSession.kind === 'admin' && !adminVaultHydrated) return;
 
     gsheetAuthPausedRef.current = false;
     void runGoogleSheetsSync(undefined, false);
@@ -1304,36 +1308,50 @@ export default function App() {
     };
 
     const timer = window.setInterval(tick, intervalMs);
-    const onVisible = () => {
-      if (document.visibilityState === 'visible' && !isAdminRestoredViewRef.current) {
-        gsheetAuthPausedRef.current = false;
-        void runGoogleSheetsSync(undefined, false);
-      }
-    };
-    const onOnline = () => {
+    const triggerImmediateSync = () => {
       if (isAdminRestoredViewRef.current) return;
       gsheetAuthPausedRef.current = false;
       void runGoogleSheetsSync(undefined, false);
     };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        triggerImmediateSync();
+      }
+    };
     document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('online', onOnline);
+    window.addEventListener('focus', triggerImmediateSync);
+    window.addEventListener('pageshow', triggerImmediateSync);
+    window.addEventListener('online', triggerImmediateSync);
 
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('online', onOnline);
+      window.removeEventListener('focus', triggerImmediateSync);
+      window.removeEventListener('pageshow', triggerImmediateSync);
+      window.removeEventListener('online', triggerImmediateSync);
     };
   }, [
     gsheetHasToken,
     gsheetConfig.spreadsheetId,
     gsheetConfig.autoSync,
     gsheetConfig.pollSeconds,
+    gsheetConfig.tabMapping['1PM'],
+    gsheetConfig.tabMapping['6PM'],
+    gsheetConfig.tabMapping['8PM'],
     cloudSession.kind,
     localIdbReady,
-    adminVaultHydrated,
     isAdminRestoredView,
     runGoogleSheetsSync,
   ]);
+
+  // If Admin Cloud Vault hydrates later with older data, immediately re-pull live Google Sheets rows
+  useEffect(() => {
+    if (!adminVaultHydrated) return;
+    if (!gsheetConfigRef.current.spreadsheetId || !gsheetConfigRef.current.autoSync) return;
+    if (cloudSession.kind === 'seller' || isAdminRestoredViewRef.current) return;
+    lastGsheetSigRef.current = '';
+    void runGoogleSheetsSync(undefined, false);
+  }, [adminVaultHydrated, cloudSession.kind, runGoogleSheetsSync]);
 
   useEffect(() => {
     initSoundEngine();
@@ -6894,6 +6912,8 @@ export default function App() {
           onRestoreSnapshot={handleRestoreSnapshot}
           onArchiveNow={() => performArchiveAndRollover('manual')}
           onOpenArchiveSheet={() => setActiveTab('Archive')}
+          activePhonesCount={cloudParties.filter((p) => p.active !== false).length}
+          cloudError={cloudError}
         />
       )}
 

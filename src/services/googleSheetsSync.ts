@@ -379,6 +379,20 @@ function gvizCellToString(cell: GvizCell | null | undefined): string {
   return '';
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 15000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 /**
  * Fetches a single tab directly via Google Sheets GViz JSON endpoint (requires zero OAuth token
  * and NEVER expires when the spreadsheet has "Anyone with the link -> Viewer" enabled).
@@ -397,11 +411,18 @@ async function fetchTabValuesViaGviz(spreadsheetId: string, tabTitle: string): P
 
   let res: Response;
   try {
-    res = await fetch(url, {
-      credentials: 'omit',
-      cache: 'no-store',
-    });
-  } catch {
+    res = await fetchWithTimeout(
+      url,
+      {
+        credentials: 'omit',
+        cache: 'no-store',
+      },
+      15000
+    );
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Google Sheet response slow hai — agli auto-sync tick me dubara try hoga.');
+    }
     // When a Google Sheet is Restricted/Private, Google redirects to accounts.google.com which fails CORS.
     // If the browser itself is offline, report offline cleanly.
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -554,12 +575,16 @@ export async function fetchSessionRowsFromGoogleSheet(
     spreadsheetId
   )}/values:batchGet?${params.toString()}`;
 
-  const res = await fetch(url, {
-    cache: 'no-store',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
+  const res = await fetchWithTimeout(
+    url,
+    {
+      cache: 'no-store',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
     },
-  });
+    15000
+  );
 
   if (res.status === 401) {
     throw new SheetsAuthExpiredError('Google Sheets session expired. Tap "Sign in with Google" to reconnect.');

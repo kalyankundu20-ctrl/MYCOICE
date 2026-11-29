@@ -1,4 +1,29 @@
-import { Check, Palette, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  Activity,
+  Check,
+  Clock,
+  Database,
+  ExternalLink,
+  Palette,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  FIREBASE_FIRESTORE_UPGRADE_URL,
+  FIREBASE_FIRESTORE_USAGE_URL,
+  FIRESTORE_FREE_DAILY_READ_LIMIT,
+  FIRESTORE_FREE_DAILY_WRITE_LIMIT,
+  type FirestoreDailyUsage,
+  getFirestoreDailyUsage,
+  getFirestoreQuotaResetInfo,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaExceededError,
+  resetLocalFirestoreUsageCounter,
+  subscribeFirestoreDailyUsage,
+} from '../firebase';
 import { AgencyConfig, AppState, DaySnapshot } from '../types/ledger';
 import { AppSounds, setSoundEnabled } from '../utils/sound';
 import { APP_THEMES, applyDocumentTheme, AppThemeId, resolveThemeOption } from '../utils/theme';
@@ -13,6 +38,8 @@ interface SettingsDrawerProps {
   onRestoreSnapshot?: (snapshot: DaySnapshot) => void;
   onArchiveNow?: () => void;
   onOpenArchiveSheet?: () => void;
+  activePhonesCount?: number;
+  cloudError?: string;
 }
 
 export function SettingsDrawer({
@@ -22,9 +49,24 @@ export function SettingsDrawer({
   onChangeBillingDate,
   onUpdateConfig,
   onUpdateExtraNames,
+  activePhonesCount = 0,
+  cloudError = '',
 }: SettingsDrawerProps) {
   const activeTheme = resolveThemeOption(state.config.theme).id;
   const soundOn = state.config.soundEnabled !== false;
+  const [usage, setUsage] = useState<FirestoreDailyUsage>(() => getFirestoreDailyUsage());
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const unsub = subscribeFirestoreDailyUsage((next) => setUsage(next));
+    setNowTick(Date.now());
+    const timer = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => {
+      unsub();
+      window.clearInterval(timer);
+    };
+  }, [isOpen]);
 
   const handleSelectTheme = (themeId: AppThemeId) => {
     applyDocumentTheme(themeId);
@@ -42,6 +84,69 @@ export function SettingsDrawer({
   };
 
   if (!isOpen) return null;
+
+  const resetInfo = getFirestoreQuotaResetInfo(nowTick);
+  const quotaExhausted =
+    usage.quotaExhausted ||
+    isFirestoreQuotaCooldownActive() ||
+    Boolean(cloudError && isFirestoreQuotaExceededError(cloudError));
+
+  const writeUsed = quotaExhausted
+    ? Math.max(usage.writeUnits, FIRESTORE_FREE_DAILY_WRITE_LIMIT)
+    : usage.writeUnits;
+  const writeRemaining = Math.max(0, FIRESTORE_FREE_DAILY_WRITE_LIMIT - writeUsed);
+  const writeUsedPct = Math.min(100, Math.round((writeUsed / FIRESTORE_FREE_DAILY_WRITE_LIMIT) * 100));
+  const writeRemainingPct = Math.max(0, 100 - writeUsedPct);
+
+  const readUsed = usage.readUnits;
+  const readRemaining = Math.max(0, FIRESTORE_FREE_DAILY_READ_LIMIT - readUsed);
+  const readUsedPct = Math.min(100, Math.round((readUsed / FIRESTORE_FREE_DAILY_READ_LIMIT) * 100));
+
+  const totalLiveRows =
+    (state.entries['1PM']?.length || 0) +
+    (state.entries['6PM']?.length || 0) +
+    (state.entries['8PM']?.length || 0);
+
+  // Estimate how long the remaining free daily write limit will last based on today's observed pace
+  const elapsedMinutes =
+    usage.firstActivityAt > 0 && usage.lastActivityAt > usage.firstActivityAt
+      ? (Math.max(nowTick, usage.lastActivityAt) - usage.firstActivityAt) / 60_000
+      : 0;
+  const hasBurnRate = !quotaExhausted && elapsedMinutes >= 3 && writeUsed >= 20;
+  const burnUnitsPerHour = hasBurnRate ? writeUsed / (elapsedMinutes / 60) : 0;
+  const projectedHoursLeft =
+    hasBurnRate && burnUnitsPerHour > 0 ? writeRemaining / burnUnitsPerHour : Infinity;
+  const hoursUntilReset = resetInfo.secondsUntilReset / 3600;
+
+  let statusTone: 'safe' | 'warn' | 'full' = 'safe';
+  let statusBadge = 'Safe';
+  let forecastTitle = 'Aaj poora din aaram se chalega';
+  let forecastSub = `~${writeRemainingPct}% bacha hai · Reset ${resetInfo.nextResetIstLabel} (${resetInfo.hoursUntilReset}h ${resetInfo.minutesUntilReset}m)`;
+
+  if (quotaExhausted || writeRemaining <= 0) {
+    statusTone = 'full';
+    statusBadge = 'Limit Full';
+    forecastTitle = 'Aaj ka free daily limit poora ho gaya';
+    forecastSub = `Auto reset: ${resetInfo.nextResetIstLabel} (${resetInfo.hoursUntilReset}h ${resetInfo.minutesUntilReset}m baaki)`;
+  } else if (hasBurnRate && projectedHoursLeft < hoursUntilReset) {
+    const pHours = Math.floor(projectedHoursLeft);
+    const pMins = Math.max(1, Math.round((projectedHoursLeft - pHours) * 60));
+    statusTone = projectedHoursLeft < 3 || writeUsedPct >= 85 ? 'full' : 'warn';
+    statusBadge = statusTone === 'full' ? 'High Use' : 'Moderate';
+    forecastTitle =
+      pHours > 0 ? `~${pHours}h ${pMins}m aur chalega` : `~${pMins} min aur chalega`;
+    forecastSub = `Speed ~${Math.round(burnUnitsPerHour).toLocaleString()} WU/hr · Reset ${resetInfo.nextResetIstLabel}`;
+  } else if (writeUsedPct >= 75) {
+    statusTone = 'warn';
+    statusBadge = `${writeRemainingPct}% Left`;
+    forecastTitle = 'Reset tak chal sakta hai (Dhyan rakhein)';
+    forecastSub = `${writeRemaining.toLocaleString()} write units bache hain · Reset ${resetInfo.nextResetIstLabel}`;
+  } else if (hasBurnRate) {
+    statusTone = 'safe';
+    statusBadge = `${writeRemainingPct}% Left`;
+    forecastTitle = 'Reset tak aaram se chalega';
+    forecastSub = `Speed ~${Math.round(burnUnitsPerHour).toLocaleString()} WU/hr · Reset ${resetInfo.nextResetIstLabel}`;
+  }
 
   return (
     <div
@@ -75,6 +180,181 @@ export function SettingsDrawer({
             </div>
 
             <div className="p-5 pb-[max(2.25rem,env(safe-area-inset-bottom))] space-y-6 flex-1 min-w-0">
+              {/* Admin Firebase Daily Limit Monitor */}
+              <section className="space-y-3 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded-lg bg-[var(--kk-tint)] border border-[var(--kk-tint-border)] text-[var(--kk-brand)] dark:text-teal-300 flex items-center justify-center">
+                      <Database className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                        Firebase Daily Limit
+                      </h3>
+                      <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        Free Tier Quota · Kab tak chalega (Admin Only)
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 text-[10px] font-extrabold rounded-md border ${
+                      statusTone === 'full'
+                        ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-200 border-rose-200 dark:border-rose-500/40'
+                        : statusTone === 'warn'
+                          ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-500/40'
+                          : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-200 border-emerald-200 dark:border-emerald-500/40'
+                    }`}
+                  >
+                    {statusBadge}
+                  </span>
+                </div>
+
+                <div
+                  className={`rounded-xl border p-3.5 space-y-3 ${
+                    statusTone === 'full'
+                      ? 'bg-rose-50/70 dark:bg-rose-950/35 border-rose-200 dark:border-rose-500/40'
+                      : statusTone === 'warn'
+                        ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-500/40'
+                        : 'bg-slate-50/80 dark:bg-slate-900/65 border-slate-200/90 dark:border-slate-700/70'
+                  }`}
+                >
+                  {/* Main Forecast */}
+                  <div className="space-y-0.5">
+                    <div
+                      className={`text-sm font-extrabold leading-snug ${
+                        statusTone === 'full'
+                          ? 'text-rose-800 dark:text-rose-200'
+                          : statusTone === 'warn'
+                            ? 'text-amber-900 dark:text-amber-200'
+                            : 'text-emerald-800 dark:text-emerald-300'
+                      }`}
+                    >
+                      {forecastTitle}
+                    </div>
+                    <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                      <Clock className="w-3 h-3 shrink-0 opacity-80" />
+                      <span>{forecastSub}</span>
+                    </div>
+                  </div>
+
+                  {/* Write Units Bar */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] font-bold">
+                      <span className="text-slate-700 dark:text-slate-200">
+                        Write Units (Main Limit)
+                      </span>
+                      <span className="font-mono-tabular text-slate-900 dark:text-white">
+                        {writeUsed.toLocaleString()} / {FIRESTORE_FREE_DAILY_WRITE_LIMIT.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-slate-200/90 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          statusTone === 'full'
+                            ? 'bg-rose-500'
+                            : statusTone === 'warn'
+                              ? 'bg-amber-500'
+                              : 'bg-emerald-500'
+                        }`}
+                        style={{ width: `${Math.max(writeUsed > 0 ? 3 : 0, writeUsedPct)}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                      <span>{writeRemaining.toLocaleString()} WU bacha</span>
+                      <span>{usage.writeOps.toLocaleString()} saves today</span>
+                    </div>
+                  </div>
+
+                  {/* Read Units Bar */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] font-bold">
+                      <span className="text-slate-700 dark:text-slate-200">Read Units</span>
+                      <span className="font-mono-tabular text-slate-900 dark:text-white">
+                        {readUsed.toLocaleString()} / {FIRESTORE_FREE_DAILY_READ_LIMIT.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-slate-200/90 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                        style={{ width: `${Math.max(readUsed > 0 ? 2 : 0, readUsedPct)}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                      <span>{readRemaining.toLocaleString()} RU bacha</span>
+                      <span>{usage.readOps.toLocaleString()} reads today</span>
+                    </div>
+                  </div>
+
+                  {/* Quick Stats Grid */}
+                  <div className="grid grid-cols-3 gap-2 pt-1">
+                    <div className="rounded-lg bg-white/85 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/60 px-2 py-1.5 text-center">
+                      <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        Reset In
+                      </div>
+                      <div className="text-xs font-extrabold font-mono-tabular text-slate-900 dark:text-white">
+                        {resetInfo.hoursUntilReset}h {resetInfo.minutesUntilReset}m
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-white/85 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/60 px-2 py-1.5 text-center">
+                      <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        Live Rows
+                      </div>
+                      <div className="text-xs font-extrabold font-mono-tabular text-slate-900 dark:text-white">
+                        {totalLiveRows.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-white/85 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/60 px-2 py-1.5 text-center">
+                      <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        Active IDs
+                      </div>
+                      <div className="text-xs font-extrabold font-mono-tabular text-slate-900 dark:text-white">
+                        {activePhonesCount}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Action Buttons */}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <a
+                      href={FIREBASE_FIRESTORE_USAGE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-bold rounded-lg bg-slate-900 dark:bg-teal-600 text-white hover:bg-slate-800 dark:hover:bg-teal-500 transition-colors"
+                    >
+                      <Activity className="w-3.5 h-3.5" />
+                      <span>Exact Firebase Usage</span>
+                    </a>
+                    <a
+                      href={FIREBASE_FIRESTORE_UPGRADE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-lg bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>Upgrade</span>
+                    </a>
+                    <button
+                      type="button"
+                      title="Reset local device meter"
+                      onClick={() => {
+                        AppSounds.tap();
+                        setUsage(resetLocalFirestoreUsageCounter());
+                      }}
+                      className="inline-flex items-center justify-center p-1.5 rounded-lg bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                      aria-label="Reset local usage counter"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <p className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
+                    Is phone ka live estimate hai (0 extra Firebase usage). Sabhi Master/Client phones ka combined exact graph dekhne ke liye &ldquo;Exact Firebase Usage&rdquo; kholein.
+                  </p>
+                </div>
+              </section>
+
+              <hr className="border-slate-200 dark:border-slate-700/70" />
+
               {/* Date & Agency Config */}
               <section className="space-y-3 min-w-0">
                 <h3 className="text-xs font-bold text-slate-900 dark:text-white">
