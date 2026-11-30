@@ -3,7 +3,11 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from '
 import { AppSounds, isSoundEnabled } from '../utils/sound';
 
 const BLESSING_EVENT_NAME = 'kk-maa-tara-blessing';
-const MAA_TARA_YT_VIDEO_ID = 'BDpSAqm_h7Q';
+const MAA_TARA_YT_VIDEO_ID = 'h9cz-kCnF3M';
+const MAA_TARA_VIDEO_MP4_SRC = '/assets/maa-tara-aarti.mp4';
+const MAA_TARA_VIDEO_MOV_FALLBACK_SRC =
+  '/assets/aistudio/ScreenRecording_11-30-2026_16-26-14_1_19461705.mov';
+const MAA_TARA_VIDEO_POSTER_SRC = '/assets/maa-tara-aarti-poster.jpg';
 const FALLBACK_OVERLAY_DURATION_MS = 5200;
 const FADE_OUT_MS = 450;
 
@@ -236,6 +240,30 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
   const ytReadyRef = useRef(false);
   const pendingPlayRef = useRef(false);
   const visibleRef = useRef(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const startBlessingVideo = useCallback((videoEl: HTMLVideoElement | null) => {
+    if (!videoEl) return;
+    try {
+      videoEl.defaultMuted = true;
+      videoEl.muted = true;
+      videoEl.playsInline = true;
+      videoEl.setAttribute('muted', '');
+      videoEl.setAttribute('playsinline', '');
+      videoEl.setAttribute('webkit-playsinline', '');
+      if (videoEl.readyState >= 1) {
+        videoEl.currentTime = 0;
+      }
+      const playPromise = videoEl.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          // Will retry on loadeddata/canplay once buffered
+        });
+      }
+    } catch {
+      // ignore playback errors
+    }
+  }, []);
 
   const clearHideTimers = useCallback(() => {
     if (hideTimerRef.current !== null) {
@@ -283,6 +311,11 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
     pendingPlayRef.current = false;
     setTonePlaying(false);
     setNeedsDirectTap(false);
+    try {
+      videoRef.current?.pause();
+    } catch {
+      // ignore
+    }
     try {
       ytPlayerRef.current?.stopVideo();
     } catch {
@@ -439,6 +472,20 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
     };
   }, [clearHideTimers, startTonePlayback]);
 
+  // Ensure Maa Tara Aarti video autoplays reliably (including iOS Safari) whenever overlay is active
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (visible && burstId > 0) {
+      startBlessingVideo(videoEl);
+    } else if (videoEl) {
+      try {
+        videoEl.pause();
+      } catch {
+        // ignore
+      }
+    }
+  }, [visible, burstId, startBlessingVideo]);
+
   // Deterministic rich shower layout (38 full-screen continuously falling hibiscus flowers + 14 center mandala burst flowers)
   const fallingFlowers = useMemo<FallingFlowerSpec[]>(() => {
     const list: FallingFlowerSpec[] = [];
@@ -541,13 +588,12 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
         </div>
       )}
 
-      {/* Full-screen GPU-Accelerated Hibiscus (🌺 জবা ফুল) Shower + Maa Tara Portrait Overlay */}
+      {/* Full-screen GPU-Accelerated Hibiscus (🌺 জবা ফুল) Shower + Maa Tara Aarti Video Overlay */}
       {visible && burstId > 0 && (
         <div
           key={burstId}
           aria-live="polite"
           aria-label="জয় মা তারা"
-          style={{ contain: 'strict' }}
           className={`kk-blessing-overlay ${closing ? 'kk-blessing-closing' : ''} fixed inset-0 z-[120] pointer-events-none overflow-hidden select-none`}
         >
           {/* Warm sacred crimson-gold glow backdrop */}
@@ -608,14 +654,39 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
             ))}
 
             <div className="kk-blessing-center flex flex-col items-center justify-center text-center px-5 py-5 rounded-3xl">
-              <div className="relative mb-3.5">
+              <div className="relative mb-3.5 isolate">
                 <span className="kk-kali-aura -inset-3 rounded-3xl" />
-                <div className="relative w-52 h-64 sm:w-60 sm:h-72 rounded-2xl overflow-hidden border-2 border-amber-300/90 shadow-[0_0_32px_rgba(251,191,36,0.55),0_12px_32px_rgba(159,18,57,0.65)]">
-                  <img
-                    src="/assets/aistudio/IMG_1098_6507b0dd.jpeg"
-                    alt="জয় মা তারা"
-                    className="w-full h-full object-cover object-center"
-                  />
+                <div className="relative z-10 w-52 h-[17.5rem] sm:w-60 sm:h-[20.25rem] rounded-2xl overflow-hidden bg-black border-2 border-amber-300/90 shadow-[0_0_32px_rgba(251,191,36,0.55),0_12px_32px_rgba(159,18,57,0.65)]">
+                  <video
+                    ref={videoRef}
+                    poster={MAA_TARA_VIDEO_POSTER_SRC}
+                    autoPlay
+                    muted
+                    loop
+                    playsInline
+                    preload="auto"
+                    disablePictureInPicture
+                    disableRemotePlayback
+                    aria-label="জয় মা তারা"
+                    onLoadedData={(e) => {
+                      const v = e.currentTarget;
+                      if (v.paused) {
+                        v.muted = true;
+                        void v.play().catch(() => {});
+                      }
+                    }}
+                    onCanPlay={(e) => {
+                      const v = e.currentTarget;
+                      if (v.paused) {
+                        v.muted = true;
+                        void v.play().catch(() => {});
+                      }
+                    }}
+                    className="block w-full h-full object-cover object-center bg-black"
+                  >
+                    <source src={MAA_TARA_VIDEO_MP4_SRC} type="video/mp4" />
+                    <source src={MAA_TARA_VIDEO_MOV_FALLBACK_SRC} type="video/quicktime" />
+                  </video>
                 </div>
               </div>
 

@@ -25,7 +25,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!assets/|.*\\.(?:png|jpg|jpeg|gif|svg|ico|webp|js|css|json|webmanifest|txt|xml|woff|woff2)$).*)",
+      "source": "/((?!assets/|.*\\.(?:png|jpg|jpeg|gif|svg|ico|webp|mp4|mov|webm|m4v|js|css|json|webmanifest|txt|xml|woff|woff2)$).*)",
       "destination": "/index.html"
     }
   ]

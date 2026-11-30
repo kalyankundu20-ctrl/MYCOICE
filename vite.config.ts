@@ -58,7 +58,7 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           navigateFallbackDenylist: [
             /^\/__/,
-            /\.(?:png|jpg|jpeg|gif|svg|ico|webp|webmanifest|json)$/i,
+            /\.(?:png|jpg|jpeg|gif|svg|ico|webp|mp4|mov|webm|m4v|webmanifest|json)$/i,
           ],
           runtimeCaching: [
             {
