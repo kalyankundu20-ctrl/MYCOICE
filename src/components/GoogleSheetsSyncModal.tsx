@@ -437,7 +437,7 @@ export function GoogleSheetsSyncModal({
                   </div>
 
                   <p className="text-[11px] text-slate-500 dark:text-slate-300 leading-relaxed">
-                    Google Sheet se aane wala data app ke manual entries aur Seller mobile entries ko delete nahi karega — dono saath me live merge honge.
+                    Google Sheet se aane wala data app ke manual entries aur Seller mobile entries ko delete nahi karega. Google Sheet tab clear karne par bhi app me save hua sara data 100% safe rahega (jab tak aap khud Clear ya Close Day na karein).
                   </p>
 
                   {totalSyncedRows > 0 && (

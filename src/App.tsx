@@ -878,6 +878,11 @@ export default function App() {
     }
     return { '1PM': 0, '6PM': 0, '8PM': 0 };
   })());
+  const gsheetNotifiedClearedRef = useRef<Record<SessionId, boolean>>({
+    '1PM': false,
+    '6PM': false,
+    '8PM': false,
+  });
   const gsheetConfigRef = useRef(gsheetConfig);
   gsheetConfigRef.current = gsheetConfig;
 
@@ -923,43 +928,86 @@ export default function App() {
           : [],
       };
 
-      const sig = JSON.stringify(normalizedIncoming);
-      const currentStateSig = JSON.stringify(actualCurrentGsheet);
+      const wasClearedBeforeBySession: Record<SessionId, boolean> = {
+        '1PM': prevGsheetCountsRef.current['1PM'] === 0,
+        '6PM': prevGsheetCountsRef.current['6PM'] === 0,
+        '8PM': prevGsheetCountsRef.current['8PM'] === 0,
+      };
 
-      const clearedSessions: SessionId[] = [];
+      // DATA-LOSS SHIELD: When a Google Sheet tab is cleared/empty (0 rows), NEVER auto-delete
+      // existing synced rows from the app! Keep them 100% safe until Admin explicitly uses
+      // Clear Sheet, Remove Google Sheet Rows, or Close Day.
+      const newlyClearedPreservedSessions: SessionId[] = [];
+      const effectiveTargetGsheet: Record<SessionId, TicketEntryRow[]> = {
+        '1PM': normalizedIncoming['1PM'],
+        '6PM': normalizedIncoming['6PM'],
+        '8PM': normalizedIncoming['8PM'],
+      };
       for (const sid of mappedSessions) {
         const incomingEmpty = normalizedIncoming[sid].length === 0;
         const hadGsheetInState = actualCurrentGsheet[sid].length > 0;
         if (incomingEmpty && hadGsheetInState) {
-          clearedSessions.push(sid);
+          effectiveTargetGsheet[sid] = actualCurrentGsheet[sid];
+          if (!gsheetNotifiedClearedRef.current[sid]) {
+            gsheetNotifiedClearedRef.current[sid] = true;
+            newlyClearedPreservedSessions.push(sid);
+          }
+        } else if (!incomingEmpty) {
+          gsheetNotifiedClearedRef.current[sid] = false;
+        }
+      }
+
+      const incomingSig = JSON.stringify(normalizedIncoming);
+      const effectiveTargetSig = JSON.stringify(effectiveTargetGsheet);
+      const currentStateSig = JSON.stringify(actualCurrentGsheet);
+
+      // Always keep prevGsheetCountsRef accurate so Cloud Vault knows immediately when a tab is empty
+      let prevCountsChanged = false;
+      for (const sid of mappedSessions) {
+        const nextCount = normalizedIncoming[sid].length;
+        if (prevGsheetCountsRef.current[sid] !== nextCount) {
+          prevGsheetCountsRef.current[sid] = nextCount;
+          prevCountsChanged = true;
+        }
+      }
+      if (prevCountsChanged) {
+        try {
+          window.localStorage.setItem(
+            'kk_agency_gsheet_prev_counts_v1',
+            JSON.stringify(prevGsheetCountsRef.current)
+          );
+        } catch {
+          // ignore storage write error
         }
       }
 
       if (
-        sig === lastGsheetSigRef.current &&
-        sig === currentStateSig &&
-        clearedSessions.length === 0
+        incomingSig === lastGsheetSigRef.current &&
+        effectiveTargetSig === currentStateSig &&
+        newlyClearedPreservedSessions.length === 0
       ) {
         return false;
       }
 
-      lastGsheetSigRef.current = sig;
-      for (const sid of mappedSessions) {
-        prevGsheetCountsRef.current[sid] = normalizedIncoming[sid].length;
-      }
-      try {
-        window.localStorage.setItem(
-          'kk_agency_gsheet_prev_counts_v1',
-          JSON.stringify(prevGsheetCountsRef.current)
-        );
-      } catch {
-        // ignore storage write error
-      }
+      lastGsheetSigRef.current = incomingSig;
 
       const totalIncoming =
         normalizedIncoming['1PM'].length +
         normalizedIncoming['6PM'].length +
         normalizedIncoming['8PM'].length;
+
+      // If every mapped session either had no changes or was empty-and-preserved, skip mutating state!
+      if (effectiveTargetSig === currentStateSig) {
+        if (newlyClearedPreservedSessions.length > 0) {
+          showToast(
+            `${newlyClearedPreservedSessions.join(', ')} Google Sheet clear hua — App me aapka saved data 100% safe hai!`
+          );
+        }
+        return false;
+      }
+
+      const buildContentKey = (r: TicketEntryRow) =>
+        `${r.name.trim().toUpperCase()}|${r.item.trim().toUpperCase()}|${r.start.trim()}|${r.end.trim()}|${r.qtyOverride.trim()}`;
 
       lastGsheetMergeAtRef.current = Date.now();
       setState((prev) => {
@@ -1006,15 +1054,57 @@ export default function App() {
             return existing.length > 0 ? existing : createBlankRows(1);
           }
 
-          // ALWAYS keep 100% of non-Google-Sheet rows (Admin manual/pasted + Seller/Sub-Seller phone rows) intact!
-          // Even if the Google Sheet tab is cleared or empty, ONLY `gsheet::` rows are removed — NEVER Admin's own data.
+          const incomingForSession = normalizedIncoming[sid];
+          const existingGsheet = existing.filter((r) => isGoogleSheetRowId(r.id));
+
+          // HARD PROTECTION: If Google Sheet tab is empty/cleared, NEVER wipe saved rows in the app!
+          if (incomingForSession.length === 0) {
+            return existing.length > 0 ? existing : createBlankRows(1);
+          }
+
+          // If the Google Sheet tab was previously cleared to 0 while the app kept saved gsheet:: rows,
+          // check if incoming rows are a Ctrl+Z Undo / re-paste (overlapping content) or brand-new entries.
+          // Brand-new non-overlapping entries NEVER wipe the earlier preserved session rows — promote old rows!
+          let promotePreviousGsheet = false;
+          if (wasClearedBeforeBySession[sid] && existingGsheet.length > 0) {
+            const existingKeys = new Set(existingGsheet.map(buildContentKey));
+            let overlapCount = 0;
+            for (const inc of incomingForSession) {
+              if (existingKeys.has(buildContentKey(inc))) {
+                overlapCount += 1;
+              }
+            }
+            const overlapRatio = overlapCount / Math.max(1, incomingForSession.length);
+            if (overlapRatio < 0.3) {
+              promotePreviousGsheet = true;
+            }
+          }
+
+          // ALWAYS keep 100% of non-Google-Sheet rows (Admin manual/pasted + Seller/Sub-Seller phone rows) intact
+          // and preserve exact inherited seller names even when surrounding gsheet:: rows change.
           let lastSeenName = '';
+          let lastPreservedName = '';
           const preserved: TicketEntryRow[] = [];
+          const promoteStamp = Date.now();
+          let promotedIdx = 0;
           for (const r of existing) {
             if (r.name.trim()) {
               lastSeenName = r.name.trim();
             }
-            if (isGoogleSheetRowId(r.id)) continue;
+            if (isGoogleSheetRowId(r.id)) {
+              if (promotePreviousGsheet && !isRowBlank(r)) {
+                const resolvedName = r.name.trim() || lastSeenName;
+                preserved.push({
+                  ...r,
+                  id: `row-gsaved-${sid}-${promoteStamp}-${promotedIdx++}`,
+                  name: resolvedName,
+                });
+                if (resolvedName) {
+                  lastPreservedName = resolvedName;
+                }
+              }
+              continue;
+            }
             if (
               r.name.trim() ||
               r.item.trim() ||
@@ -1023,14 +1113,18 @@ export default function App() {
               r.qtyOverride.trim() ||
               r.rangeOverride.trim()
             ) {
-              if (preserved.length === 0 && !r.name.trim() && lastSeenName) {
+              if (!r.name.trim() && lastSeenName && lastSeenName !== lastPreservedName) {
                 preserved.push({ ...r, name: lastSeenName });
+                lastPreservedName = lastSeenName;
               } else {
                 preserved.push(r);
+                if (r.name.trim()) {
+                  lastPreservedName = r.name.trim();
+                }
               }
             }
           }
-          const merged = [...normalizedIncoming[sid], ...preserved];
+          const merged = [...incomingForSession, ...preserved];
           return merged.length > 0 ? merged : createBlankRows(1);
         };
 
@@ -1045,15 +1139,10 @@ export default function App() {
         };
       });
 
-      if (clearedSessions.length > 0 && totalIncoming === 0) {
-        AppSounds.remove();
-        showToast(
-          `Google Sheet tab clear hua (${clearedSessions.join(', ')}) — Admin entries safe hain`
-        );
-      } else if (clearedSessions.length > 0 && totalIncoming > 0) {
+      if (newlyClearedPreservedSessions.length > 0 && totalIncoming > 0) {
         AppSounds.add();
         showToast(
-          `Google Sheet synced: ${totalIncoming} rows (${clearedSessions.join(', ')} sheet cleared, Admin safe)`
+          `Google Sheet synced: ${totalIncoming} rows (${newlyClearedPreservedSessions.join(', ')} cleared — app data safe)`
         );
       } else if (!silentToast && totalIncoming > 0) {
         AppSounds.add();
@@ -1295,6 +1384,7 @@ export default function App() {
     setGsheetRowCounts({ '1PM': 0, '6PM': 0, '8PM': 0 });
     lastGsheetSigRef.current = '';
     prevGsheetCountsRef.current = { '1PM': 0, '6PM': 0, '8PM': 0 };
+    gsheetNotifiedClearedRef.current = { '1PM': false, '6PM': false, '8PM': false };
     showToast('Google Sheet synced rows removed from app');
   }, [setState, showToast]);
 
@@ -1930,13 +2020,19 @@ export default function App() {
           }
 
           // On initial hydration of a fresh/second Admin device, restore Admin's cloud-backed manual rows if missing locally.
-          // Skip resurrecting old Google Sheet rows when Google Sheet live sync is active (live Sheet is source of truth).
-          const hasLiveGsheet = Boolean(gsheetConfigRef.current.spreadsheetId);
+          // Only skip old Google Sheet rows when that session's live Google Sheet tab STILL has rows.
+          const hasLiveGsheetForSession =
+            Boolean(gsheetConfigRef.current.spreadsheetId) &&
+            Boolean((gsheetConfigRef.current.tabMapping[sid] || '').trim()) &&
+            prevGsheetCountsRef.current[sid] > 0;
           const restoredAdminRows: TicketEntryRow[] = [];
           if (isInitialHydration) {
             for (const r of incomingAdminRows) {
               const rawAdminId = r.id.slice('admin::'.length);
-              if (hasLiveGsheet && (isGoogleSheetRowId(r.id) || isGoogleSheetRowId(rawAdminId))) {
+              if (
+                hasLiveGsheetForSession &&
+                (isGoogleSheetRowId(r.id) || isGoogleSheetRowId(rawAdminId))
+              ) {
                 continue;
               }
               if (rawAdminId && !keptIds.has(rawAdminId) && !keptIds.has(r.id)) {
@@ -2333,10 +2429,24 @@ export default function App() {
             '6PM': agency?.winning6PM ?? local.winningRaw['6PM'],
             '8PM': agency?.winning8PM ?? local.winningRaw['8PM'],
           };
+          const mergeCloudWithLocalProtected = (sid: SessionId): TicketEntryRow[] => {
+            const cloudRows = (vault.entries[sid] || []).filter((r) => r && !isRowBlank(r));
+            const seenIds = new Set(cloudRows.map((r) => r.id));
+            const localProtected = (local.entries[sid] || []).filter(
+              (r) =>
+                r &&
+                !isRowBlank(r) &&
+                !seenIds.has(r.id) &&
+                (r.id.startsWith('seller::') ||
+                  r.id.startsWith('sub::') ||
+                  isGoogleSheetRowId(r.id))
+            );
+            return normalizeRowsKeepOneTrailing([...cloudRows, ...localProtected]);
+          };
           const mergedEntries: Record<SessionId, TicketEntryRow[]> = {
-            '1PM': normalizeRowsKeepOneTrailing(vault.entries['1PM']),
-            '6PM': normalizeRowsKeepOneTrailing(vault.entries['6PM']),
-            '8PM': normalizeRowsKeepOneTrailing(vault.entries['8PM']),
+            '1PM': mergeCloudWithLocalProtected('1PM'),
+            '6PM': mergeCloudWithLocalProtected('6PM'),
+            '8PM': mergeCloudWithLocalProtected('8PM'),
           };
           const mergedConfig: AgencyConfig = {
             ...local.config,
@@ -2635,17 +2745,25 @@ export default function App() {
       rawEntries: Record<SessionId, TicketEntryRow[]>
     ): Record<SessionId, TicketEntryRow[]> => {
       const hasLiveGsheet = Boolean(gsheetConfigRef.current.spreadsheetId);
-      const keepOwn = (rows: TicketEntryRow[]) =>
-        (rows || []).filter((r) => {
+      const keepOwn = (sid: SessionId, rows: TicketEntryRow[]) => {
+        // Only skip backing up gsheet:: rows to Cloud Vault while that Google Sheet tab
+        // STILL has live rows in Google Sheets. Once cleared (0 rows), those preserved rows
+        // live only in the app — so include them in Admin's Cloud Vault backup automatically!
+        const liveTabStillPopulated =
+          hasLiveGsheet &&
+          Boolean((gsheetConfigRef.current.tabMapping[sid] || '').trim()) &&
+          prevGsheetCountsRef.current[sid] > 0;
+        return (rows || []).filter((r) => {
           if (!r || isRowBlank(r)) return false;
           if (r.id.startsWith('seller::') || r.id.startsWith('sub::')) return false;
-          if (hasLiveGsheet && isGoogleSheetRowId(r.id)) return false;
+          if (liveTabStillPopulated && isGoogleSheetRowId(r.id)) return false;
           return true;
         });
+      };
       return {
-        '1PM': keepOwn(rawEntries['1PM']),
-        '6PM': keepOwn(rawEntries['6PM']),
-        '8PM': keepOwn(rawEntries['8PM']),
+        '1PM': keepOwn('1PM', rawEntries['1PM']),
+        '6PM': keepOwn('6PM', rawEntries['6PM']),
+        '8PM': keepOwn('8PM', rawEntries['8PM']),
       };
     };
 
@@ -2742,6 +2860,7 @@ export default function App() {
     state.entries,
     state.date,
     gsheetConfig.spreadsheetId,
+    gsheetRowCounts,
     persistAdminVaultMetaLocal,
   ]);
 
@@ -5192,6 +5311,7 @@ export default function App() {
     // Reset Google Sheet sync tracking for the fresh new date
     lastGsheetSigRef.current = '';
     prevGsheetCountsRef.current = { '1PM': 0, '6PM': 0, '8PM': 0 };
+    gsheetNotifiedClearedRef.current = { '1PM': false, '6PM': false, '8PM': false };
     try {
       window.localStorage.setItem(
         'kk_agency_gsheet_prev_counts_v1',
@@ -6232,6 +6352,17 @@ export default function App() {
 
     const target = currentRows[idx];
     let merged = { ...target, ...patch };
+    // If Admin manually edits a Google-Sheet-synced row, promote it to an Admin-owned row ID
+    // (preserving its resolved seller name) so future Google Sheet polls NEVER overwrite or clear it!
+    if (isGoogleSheetRowId(merged.id)) {
+      const resolvedNames = computeResolvedNames(currentRows);
+      merged = {
+        ...merged,
+        id: createEmptyRow().id,
+        name:
+          merged.name.trim() || ('name' in patch ? merged.name : resolvedNames[idx] || ''),
+      };
+    }
     // Mirror Apps Script onEdit: if Item, Start, and End are all cleared (and Name wasn't edited directly), clear Name too
     const editedCDE = 'item' in patch || 'start' in patch || 'end' in patch;
     if (editedCDE && !('name' in patch)) {
@@ -6327,11 +6458,21 @@ export default function App() {
     if (patches.length === 0) return;
     const patchMap = new Map(patches.map((p) => [p.rowId, p.patch]));
     const prevRows = state.entries[sessionId];
+    const resolvedNames = computeResolvedNames(prevRows);
     pushUndoSnapshot(sessionId, prevRows);
-    const updated = prevRows.map((row) => {
+    const updated = prevRows.map((row, idx) => {
       const p = patchMap.get(row.id);
       if (!p) return row;
-      return { ...row, ...p };
+      const merged = { ...row, ...p };
+      // Promote any cell-pasted/edited Google Sheet row to an Admin-owned row ID so Google Sheet sync never wipes it
+      if (isGoogleSheetRowId(merged.id)) {
+        return {
+          ...merged,
+          id: `${createEmptyRow().id}-${idx}`,
+          name: merged.name.trim() || ('name' in p ? merged.name : resolvedNames[idx] || ''),
+        };
+      }
+      return merged;
     });
     commitSessionRows(sessionId, updated);
   };
