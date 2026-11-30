@@ -6,7 +6,6 @@ import { AdminAnnouncementModal } from './components/AdminAnnouncementModal';
 import { AnnouncementBanner } from './components/AnnouncementBanner';
 import { AppShell } from './components/AppShell';
 import { ArchiveView } from './components/ArchiveView';
-import { GoogleSheetsSyncModal } from './components/GoogleSheetsSyncModal';
 import { LimitPrizeView } from './components/LimitPrizeView';
 import { LiveChainEntriesPanel } from './components/LiveChainEntriesPanel';
 import { MessagePreviewModal } from './components/MessagePreviewModal';
@@ -22,34 +21,15 @@ import type { BillReceiptPayload } from './utils/billImageGenerator';
 import {
   auth,
   clearFirestoreQuotaCooldown,
-  clearGoogleSheetsAccessToken,
   ensureAnonymousSellerAuth,
   formatFirebaseAuthError,
-  getGoogleSheetsAccessToken,
   googleProvider,
   isFirestoreQuotaCooldownActive,
   isFirestoreQuotaExceededError,
-  isGoogleSheetsTokenExpiringSoon,
   popupRedirectResolver,
   recoverFirestoreNetwork,
-  signInForGoogleSheets,
-  subscribeGoogleSheetsTokenState,
-  trySilentGoogleSheetsTokenRefresh,
   withNetworkTimeout,
 } from './firebase';
-import {
-  autoDetectSessionTabs,
-  createDefaultGoogleSheetConfig,
-  fetchSessionRowsSmart,
-  fetchSpreadsheetMetadata,
-  GoogleSheetSyncConfig,
-  GoogleSheetTabInfo,
-  isGoogleSheetRowId,
-  loadGoogleSheetConfig,
-  saveGoogleSheetConfig,
-  SheetPrivateAuthRequiredError,
-  SheetsAuthExpiredError,
-} from './services/googleSheetsSync';
 import {
   AGENCY_ID,
   bootstrapAdminAgency,
@@ -830,626 +810,13 @@ export default function App() {
     }, ms);
   }, []);
 
-  // Live Google Sheets Sync state (access token is kept strictly in memory in firebase.ts)
-  const [googleSheetsModalOpen, setGoogleSheetsModalOpen] = useState(false);
-  const [gsheetConfig, setGsheetConfig] = useState<GoogleSheetSyncConfig>(() =>
-    loadGoogleSheetConfig()
-  );
-  const [gsheetHasToken, setGsheetHasToken] = useState<boolean>(() =>
-    Boolean(getGoogleSheetsAccessToken())
-  );
-  const [gsheetConnectionMode, setGsheetConnectionMode] = useState<'none' | 'always-on' | 'oauth'>(
-    () => (getGoogleSheetsAccessToken() ? 'oauth' : 'none')
-  );
-  const [gsheetTabs, setGsheetTabs] = useState<GoogleSheetTabInfo[]>([]);
-  const [gsheetSyncing, setGsheetSyncing] = useState(false);
-  const [gsheetConnecting, setGsheetConnecting] = useState(false);
-  const [gsheetLastSyncedAt, setGsheetLastSyncedAt] = useState('');
-  const [gsheetRowCounts, setGsheetRowCounts] = useState<Record<SessionId, number>>({
-    '1PM': 0,
-    '6PM': 0,
-    '8PM': 0,
-  });
-  const [gsheetError, setGsheetError] = useState('');
-  const gsheetInFlightRef = useRef(false);
-  const gsheetAuthPausedRef = useRef(false);
-  const gsheetSilentTriedRef = useRef(false);
-  const lastGsheetSigRef = useRef<string>('');
-  const lastGsheetMergeAtRef = useRef<number>(0);
+  // Cloud sync deduplication & coalescing refs (ultra-low Firebase Read/Write footprint)
   const lastOwnLedgerSyncSigRef = useRef<string>('');
   const lastOwnLedgerFlushAtRef = useRef<number>(0);
   const lastSheetPushFlushAtRef = useRef<number>(0);
   const partyPushTimersRef = useRef<Record<string, number>>({});
   const partyLastQueuedSigRef = useRef<Record<string, string>>({});
   const attemptedLineageSigRef = useRef<Record<string, string>>({});
-  const prevGsheetCountsRef = useRef<Record<SessionId, number>>((() => {
-    try {
-      const raw = window.localStorage.getItem('kk_agency_gsheet_prev_counts_v1');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        return {
-          '1PM': Number(parsed?.['1PM']) || 0,
-          '6PM': Number(parsed?.['6PM']) || 0,
-          '8PM': Number(parsed?.['8PM']) || 0,
-        };
-      }
-    } catch {
-      // ignore storage read error
-    }
-    return { '1PM': 0, '6PM': 0, '8PM': 0 };
-  })());
-  const gsheetNotifiedClearedRef = useRef<Record<SessionId, boolean>>({
-    '1PM': false,
-    '6PM': false,
-    '8PM': false,
-  });
-  const gsheetConfigRef = useRef(gsheetConfig);
-  gsheetConfigRef.current = gsheetConfig;
-
-  useEffect(() => {
-    return subscribeGoogleSheetsTokenState((ready) => {
-      setGsheetHasToken(ready);
-      if (ready) {
-        gsheetAuthPausedRef.current = false;
-      }
-    });
-  }, []);
-
-  useEffect(() => {
-    saveGoogleSheetConfig(gsheetConfig);
-  }, [gsheetConfig]);
-
-  const mergeGoogleSheetEntriesIntoState = useCallback(
-    (
-      entriesBySession: Record<SessionId, TicketEntryRow[]>,
-      sellerNames: string[],
-      tabMapping: Record<SessionId, string>,
-      silentToast = false,
-      _manualTrigger = false
-    ) => {
-      const sessions: SessionId[] = ['1PM', '6PM', '8PM'];
-      const mappedSessions = sessions.filter((sid) => Boolean((tabMapping[sid] || '').trim()));
-      const currEntries = latestStateRef.current.entries;
-
-      const normalizedIncoming: Record<SessionId, TicketEntryRow[]> = {
-        '1PM': (tabMapping['1PM'] || '').trim() ? entriesBySession['1PM'] || [] : [],
-        '6PM': (tabMapping['6PM'] || '').trim() ? entriesBySession['6PM'] || [] : [],
-        '8PM': (tabMapping['8PM'] || '').trim() ? entriesBySession['8PM'] || [] : [],
-      };
-      const actualCurrentGsheet: Record<SessionId, TicketEntryRow[]> = {
-        '1PM': (tabMapping['1PM'] || '').trim()
-          ? (currEntries['1PM'] || []).filter((r) => isGoogleSheetRowId(r.id))
-          : [],
-        '6PM': (tabMapping['6PM'] || '').trim()
-          ? (currEntries['6PM'] || []).filter((r) => isGoogleSheetRowId(r.id))
-          : [],
-        '8PM': (tabMapping['8PM'] || '').trim()
-          ? (currEntries['8PM'] || []).filter((r) => isGoogleSheetRowId(r.id))
-          : [],
-      };
-
-      const wasClearedBeforeBySession: Record<SessionId, boolean> = {
-        '1PM': prevGsheetCountsRef.current['1PM'] === 0,
-        '6PM': prevGsheetCountsRef.current['6PM'] === 0,
-        '8PM': prevGsheetCountsRef.current['8PM'] === 0,
-      };
-
-      // DATA-LOSS SHIELD: When a Google Sheet tab is cleared/empty (0 rows), NEVER auto-delete
-      // existing synced rows from the app! Keep them 100% safe until Admin explicitly uses
-      // Clear Sheet, Remove Google Sheet Rows, or Close Day.
-      const newlyClearedPreservedSessions: SessionId[] = [];
-      const effectiveTargetGsheet: Record<SessionId, TicketEntryRow[]> = {
-        '1PM': normalizedIncoming['1PM'],
-        '6PM': normalizedIncoming['6PM'],
-        '8PM': normalizedIncoming['8PM'],
-      };
-      for (const sid of mappedSessions) {
-        const incomingEmpty = normalizedIncoming[sid].length === 0;
-        const hadGsheetInState = actualCurrentGsheet[sid].length > 0;
-        if (incomingEmpty && hadGsheetInState) {
-          effectiveTargetGsheet[sid] = actualCurrentGsheet[sid];
-          if (!gsheetNotifiedClearedRef.current[sid]) {
-            gsheetNotifiedClearedRef.current[sid] = true;
-            newlyClearedPreservedSessions.push(sid);
-          }
-        } else if (!incomingEmpty) {
-          gsheetNotifiedClearedRef.current[sid] = false;
-        }
-      }
-
-      const incomingSig = JSON.stringify(normalizedIncoming);
-      const effectiveTargetSig = JSON.stringify(effectiveTargetGsheet);
-      const currentStateSig = JSON.stringify(actualCurrentGsheet);
-
-      // Always keep prevGsheetCountsRef accurate so Cloud Vault knows immediately when a tab is empty
-      let prevCountsChanged = false;
-      for (const sid of mappedSessions) {
-        const nextCount = normalizedIncoming[sid].length;
-        if (prevGsheetCountsRef.current[sid] !== nextCount) {
-          prevGsheetCountsRef.current[sid] = nextCount;
-          prevCountsChanged = true;
-        }
-      }
-      if (prevCountsChanged) {
-        try {
-          window.localStorage.setItem(
-            'kk_agency_gsheet_prev_counts_v1',
-            JSON.stringify(prevGsheetCountsRef.current)
-          );
-        } catch {
-          // ignore storage write error
-        }
-      }
-
-      if (
-        incomingSig === lastGsheetSigRef.current &&
-        effectiveTargetSig === currentStateSig &&
-        newlyClearedPreservedSessions.length === 0
-      ) {
-        return false;
-      }
-
-      lastGsheetSigRef.current = incomingSig;
-
-      const totalIncoming =
-        normalizedIncoming['1PM'].length +
-        normalizedIncoming['6PM'].length +
-        normalizedIncoming['8PM'].length;
-
-      // If every mapped session either had no changes or was empty-and-preserved, skip mutating state!
-      if (effectiveTargetSig === currentStateSig) {
-        if (newlyClearedPreservedSessions.length > 0) {
-          showToast(
-            `${newlyClearedPreservedSessions.join(', ')} Google Sheet clear hua — App me aapka saved data 100% safe hai!`
-          );
-        }
-        return false;
-      }
-
-      const buildContentKey = (r: TicketEntryRow) =>
-        `${r.name.trim().toUpperCase()}|${r.item.trim().toUpperCase()}|${r.start.trim()}|${r.end.trim()}|${r.qtyOverride.trim()}`;
-
-      lastGsheetMergeAtRef.current = Date.now();
-      setState((prev) => {
-        const excludedUpper = new Set(
-          (prev.config.excludedPrizeNames || []).map((n) => n.trim().toUpperCase())
-        );
-        const existingSellerNames = new Set(
-          prev.sellers.map((s) => s.name.trim().toUpperCase())
-        );
-        // Only auto-create a brand-new Seller from Google Sheets when that name has at least 1
-        // complete ticket row (item + start digits), preventing half-typed names from spawning
-        // phantom Firestore party/sheet/invite documents mid-typing!
-        const completedSheetSellerNames = new Set<string>();
-        for (const sid of sessions) {
-          for (const row of normalizedIncoming[sid]) {
-            const cleanName = row.name.trim().toUpperCase();
-            if (cleanName && row.item.trim() && row.start.trim()) {
-              completedSheetSellerNames.add(cleanName);
-            }
-          }
-        }
-        const nextSellers = [...prev.sellers];
-        for (const rawName of sellerNames) {
-          const clean = rawName.trim().toUpperCase();
-          if (!clean || excludedUpper.has(clean) || isMyChoiceName(clean)) continue;
-          if (!completedSheetSellerNames.has(clean)) continue;
-          if (!existingSellerNames.has(clean)) {
-            existingSellerNames.add(clean);
-            nextSellers.push({
-              id: `seller-gs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              name: clean,
-              mobile: '',
-              rate: 10,
-              due: 0,
-              joma: 0,
-            });
-          }
-        }
-
-        const mergeSession = (sid: SessionId): TicketEntryRow[] => {
-          const existing = prev.entries[sid] || [];
-          // Leave unmapped / skipped tabs completely untouched
-          if (!(tabMapping[sid] || '').trim()) {
-            return existing.length > 0 ? existing : createBlankRows(1);
-          }
-
-          const incomingForSession = normalizedIncoming[sid];
-          const existingGsheet = existing.filter((r) => isGoogleSheetRowId(r.id));
-
-          // HARD PROTECTION: If Google Sheet tab is empty/cleared, NEVER wipe saved rows in the app!
-          if (incomingForSession.length === 0) {
-            return existing.length > 0 ? existing : createBlankRows(1);
-          }
-
-          // If the Google Sheet tab was previously cleared to 0 while the app kept saved gsheet:: rows,
-          // check if incoming rows are a Ctrl+Z Undo / re-paste (overlapping content) or brand-new entries.
-          // Brand-new non-overlapping entries NEVER wipe the earlier preserved session rows — promote old rows!
-          let promotePreviousGsheet = false;
-          if (wasClearedBeforeBySession[sid] && existingGsheet.length > 0) {
-            const existingKeys = new Set(existingGsheet.map(buildContentKey));
-            let overlapCount = 0;
-            for (const inc of incomingForSession) {
-              if (existingKeys.has(buildContentKey(inc))) {
-                overlapCount += 1;
-              }
-            }
-            const overlapRatio = overlapCount / Math.max(1, incomingForSession.length);
-            if (overlapRatio < 0.3) {
-              promotePreviousGsheet = true;
-            }
-          }
-
-          // ALWAYS keep 100% of non-Google-Sheet rows (Admin manual/pasted + Seller/Sub-Seller phone rows) intact
-          // and preserve exact inherited seller names even when surrounding gsheet:: rows change.
-          let lastSeenName = '';
-          let lastPreservedName = '';
-          const preserved: TicketEntryRow[] = [];
-          const promoteStamp = Date.now();
-          let promotedIdx = 0;
-          for (const r of existing) {
-            if (r.name.trim()) {
-              lastSeenName = r.name.trim();
-            }
-            if (isGoogleSheetRowId(r.id)) {
-              if (promotePreviousGsheet && !isRowBlank(r)) {
-                const resolvedName = r.name.trim() || lastSeenName;
-                preserved.push({
-                  ...r,
-                  id: `row-gsaved-${sid}-${promoteStamp}-${promotedIdx++}`,
-                  name: resolvedName,
-                });
-                if (resolvedName) {
-                  lastPreservedName = resolvedName;
-                }
-              }
-              continue;
-            }
-            if (
-              r.name.trim() ||
-              r.item.trim() ||
-              r.start.trim() ||
-              r.end.trim() ||
-              r.qtyOverride.trim() ||
-              r.rangeOverride.trim()
-            ) {
-              if (!r.name.trim() && lastSeenName && lastSeenName !== lastPreservedName) {
-                preserved.push({ ...r, name: lastSeenName });
-                lastPreservedName = lastSeenName;
-              } else {
-                preserved.push(r);
-                if (r.name.trim()) {
-                  lastPreservedName = r.name.trim();
-                }
-              }
-            }
-          }
-          const merged = [...incomingForSession, ...preserved];
-          return merged.length > 0 ? merged : createBlankRows(1);
-        };
-
-        return {
-          ...prev,
-          sellers: nextSellers,
-          entries: {
-            '1PM': mergeSession('1PM'),
-            '6PM': mergeSession('6PM'),
-            '8PM': mergeSession('8PM'),
-          },
-        };
-      });
-
-      if (newlyClearedPreservedSessions.length > 0 && totalIncoming > 0) {
-        AppSounds.add();
-        showToast(
-          `Google Sheet synced: ${totalIncoming} rows (${newlyClearedPreservedSessions.join(', ')} cleared — app data safe)`
-        );
-      } else if (!silentToast && totalIncoming > 0) {
-        AppSounds.add();
-        showToast(`Google Sheet synced: ${totalIncoming} rows live`);
-      }
-      return true;
-    },
-    [setState, showToast]
-  );
-
-  const runGoogleSheetsSync = useCallback(
-    async (overrideCfg?: GoogleSheetSyncConfig, manualTrigger = false) => {
-      const cfg = overrideCfg || gsheetConfigRef.current;
-      if (!cfg.spreadsheetId) return;
-      if (isAdminRestoredViewRef.current) {
-        if (manualTrigger) {
-          showToast('Restored archive mode me Google Sheet sync paused hai — pehle Back to Live karein');
-        }
-        return;
-      }
-      if (!manualTrigger && gsheetAuthPausedRef.current) return;
-      if (gsheetInFlightRef.current) return;
-
-      gsheetInFlightRef.current = true;
-      const showSpinner = manualTrigger || lastGsheetSigRef.current === '';
-      if (showSpinner) {
-        setGsheetSyncing(true);
-      }
-      if (manualTrigger) {
-        gsheetAuthPausedRef.current = false;
-        lastGsheetSigRef.current = '';
-        setGsheetError('');
-      }
-      try {
-        let token = getGoogleSheetsAccessToken();
-        if (token && isGoogleSheetsTokenExpiringSoon()) {
-          const refreshed = await trySilentGoogleSheetsTokenRefresh(
-            auth.currentUser?.email || undefined
-          );
-          if (refreshed) token = refreshed;
-        }
-
-        let result;
-        try {
-          result = await fetchSessionRowsSmart(cfg.spreadsheetId, cfg.tabMapping, token);
-        } catch (firstErr) {
-          if (
-            (firstErr instanceof SheetPrivateAuthRequiredError ||
-              firstErr instanceof SheetsAuthExpiredError) &&
-            !gsheetSilentTriedRef.current &&
-            auth.currentUser?.email
-          ) {
-            gsheetSilentTriedRef.current = true;
-            const refreshed = await trySilentGoogleSheetsTokenRefresh(auth.currentUser.email);
-            if (refreshed) {
-              result = await fetchSessionRowsSmart(cfg.spreadsheetId, cfg.tabMapping, refreshed);
-            } else {
-              throw firstErr;
-            }
-          } else {
-            throw firstErr;
-          }
-        }
-
-        gsheetAuthPausedRef.current = false;
-        setGsheetConnectionMode(result.syncMode);
-        setGsheetRowCounts(result.rowCounts);
-        setGsheetLastSyncedAt(result.syncedAt);
-        setGsheetError('');
-        const changed = mergeGoogleSheetEntriesIntoState(
-          result.entriesBySession,
-          result.sellerNames,
-          cfg.tabMapping,
-          !manualTrigger && lastGsheetSigRef.current === '',
-          manualTrigger
-        );
-        if (manualTrigger && !changed) {
-          const total =
-            result.rowCounts['1PM'] + result.rowCounts['6PM'] + result.rowCounts['8PM'];
-          AppSounds.success();
-          showToast(
-            result.syncMode === 'always-on'
-              ? `24/7 Google Sheet synced (${total} rows)`
-              : `Google Sheet up to date (${total} rows)`
-          );
-        }
-      } catch (err) {
-        if (err instanceof SheetsAuthExpiredError) {
-          clearGoogleSheetsAccessToken();
-          setGsheetConnectionMode('none');
-          gsheetAuthPausedRef.current = true;
-          setGsheetError(err.message);
-        } else if (err instanceof SheetPrivateAuthRequiredError) {
-          setGsheetConnectionMode('none');
-          gsheetAuthPausedRef.current = true;
-          setGsheetError(err.message);
-        } else {
-          setGsheetError(
-            err instanceof Error ? err.message : 'Google Sheets sync failed.'
-          );
-        }
-      } finally {
-        gsheetInFlightRef.current = false;
-        setGsheetSyncing(false);
-      }
-    },
-    [mergeGoogleSheetEntriesIntoState, showToast]
-  );
-
-  const handleConnectSpreadsheet = useCallback(
-    async (spreadsheetId: string) => {
-      const token = getGoogleSheetsAccessToken();
-      gsheetAuthPausedRef.current = false;
-      setGsheetSyncing(true);
-      setGsheetError('');
-      try {
-        if (token) {
-          const meta = await fetchSpreadsheetMetadata(spreadsheetId, token);
-          setGsheetTabs(meta.tabs);
-          const tabMapping = autoDetectSessionTabs(meta.tabs, gsheetConfigRef.current.tabMapping);
-          const nextCfg: GoogleSheetSyncConfig = {
-            ...gsheetConfigRef.current,
-            spreadsheetId: meta.spreadsheetId,
-            spreadsheetTitle: meta.title,
-            tabMapping,
-          };
-          setGsheetConfig(nextCfg);
-          lastGsheetSigRef.current = '';
-          setGsheetSyncing(false);
-          await runGoogleSheetsSync(nextCfg, true);
-          return;
-        }
-
-        // No OAuth token in memory -> connect directly via 24/7 Always-On Direct Sync!
-        const prevMap = gsheetConfigRef.current.tabMapping;
-        const tabMapping: Record<SessionId, string> = {
-          '1PM': prevMap['1PM']?.trim() || '1PM',
-          '6PM': prevMap['6PM']?.trim() || '6PM',
-          '8PM': prevMap['8PM']?.trim() || '8PM',
-        };
-        const nextCfg: GoogleSheetSyncConfig = {
-          ...gsheetConfigRef.current,
-          spreadsheetId,
-          spreadsheetTitle:
-            gsheetConfigRef.current.spreadsheetId === spreadsheetId &&
-            gsheetConfigRef.current.spreadsheetTitle
-              ? gsheetConfigRef.current.spreadsheetTitle
-              : 'Google Sheet (24/7 Live)',
-          tabMapping,
-        };
-        setGsheetConfig(nextCfg);
-        lastGsheetSigRef.current = '';
-        setGsheetSyncing(false);
-        await runGoogleSheetsSync(nextCfg, true);
-      } catch (err) {
-        if (err instanceof SheetsAuthExpiredError) {
-          clearGoogleSheetsAccessToken();
-        }
-        setGsheetError(
-          err instanceof Error ? err.message : 'Google Sheet connect nahi ho payi.'
-        );
-      } finally {
-        setGsheetSyncing(false);
-      }
-    },
-    [runGoogleSheetsSync]
-  );
-
-  const handleSignInGoogleSheets = useCallback(async () => {
-    setGsheetConnecting(true);
-    setGsheetError('');
-    gsheetAuthPausedRef.current = false;
-    gsheetSilentTriedRef.current = false;
-    try {
-      await signInForGoogleSheets();
-      setGsheetConnectionMode('oauth');
-      AppSounds.success();
-      const existingId = gsheetConfigRef.current.spreadsheetId;
-      if (existingId) {
-        await handleConnectSpreadsheet(existingId);
-      } else {
-        showToast('Google Sheets connected! Ab apni Sheet ka link paste karein.');
-      }
-    } catch (err) {
-      setGsheetError(formatFirebaseAuthError(err));
-    } finally {
-      setGsheetConnecting(false);
-    }
-  }, [handleConnectSpreadsheet, showToast]);
-
-  const handleUpdateGsheetConfig = useCallback(
-    (patch: Partial<GoogleSheetSyncConfig>) => {
-      setGsheetConfig((prev) => {
-        const next: GoogleSheetSyncConfig = {
-          ...prev,
-          ...patch,
-          tabMapping: patch.tabMapping ? { ...prev.tabMapping, ...patch.tabMapping } : prev.tabMapping,
-        };
-        if (patch.tabMapping && next.spreadsheetId) {
-          lastGsheetSigRef.current = '';
-          gsheetAuthPausedRef.current = false;
-          window.setTimeout(() => {
-            void runGoogleSheetsSync(next, true);
-          }, 150);
-        }
-        return next;
-      });
-    },
-    [runGoogleSheetsSync]
-  );
-
-  const handleDisconnectGoogleSheet = useCallback(() => {
-    setGsheetConfig(createDefaultGoogleSheetConfig());
-    setGsheetTabs([]);
-    setGsheetConnectionMode('none');
-    setGsheetRowCounts({ '1PM': 0, '6PM': 0, '8PM': 0 });
-    setGsheetLastSyncedAt('');
-    setGsheetError('');
-    gsheetAuthPausedRef.current = false;
-    lastGsheetSigRef.current = '';
-    prevGsheetCountsRef.current = { '1PM': 0, '6PM': 0, '8PM': 0 };
-  }, []);
-
-  const handleClearGoogleSheetRows = useCallback(() => {
-    setState((prev) => {
-      const strip = (sid: SessionId) => {
-        const remaining = (prev.entries[sid] || []).filter((r) => !isGoogleSheetRowId(r.id));
-        return remaining.length > 0 ? remaining : createBlankRows(1);
-      };
-      return {
-        ...prev,
-        entries: {
-          '1PM': strip('1PM'),
-          '6PM': strip('6PM'),
-          '8PM': strip('8PM'),
-        },
-      };
-    });
-    setGsheetRowCounts({ '1PM': 0, '6PM': 0, '8PM': 0 });
-    lastGsheetSigRef.current = '';
-    prevGsheetCountsRef.current = { '1PM': 0, '6PM': 0, '8PM': 0 };
-    gsheetNotifiedClearedRef.current = { '1PM': false, '6PM': false, '8PM': false };
-    showToast('Google Sheet synced rows removed from app');
-  }, [setState, showToast]);
-
-  // 24/7 Live Auto-Sync effect: starts immediately once local IndexedDB is ready
-  // (NEVER blocked by Firebase Cloud Vault hydration or Firestore quota limits!).
-  useEffect(() => {
-    if (!gsheetConfig.spreadsheetId || !gsheetConfig.autoSync) return;
-    if (cloudSession.kind === 'seller' || isAdminRestoredView) return;
-    if (!localIdbReady) return;
-
-    gsheetAuthPausedRef.current = false;
-    void runGoogleSheetsSync(undefined, false);
-
-    const intervalMs = Math.max(1, gsheetConfig.pollSeconds || 2) * 1000;
-    const tick = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      if (isAdminRestoredViewRef.current) return;
-      void runGoogleSheetsSync(undefined, false);
-    };
-
-    const timer = window.setInterval(tick, intervalMs);
-    const triggerImmediateSync = () => {
-      if (isAdminRestoredViewRef.current) return;
-      gsheetAuthPausedRef.current = false;
-      void runGoogleSheetsSync(undefined, false);
-    };
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        triggerImmediateSync();
-      }
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('focus', triggerImmediateSync);
-    window.addEventListener('pageshow', triggerImmediateSync);
-    window.addEventListener('online', triggerImmediateSync);
-
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('focus', triggerImmediateSync);
-      window.removeEventListener('pageshow', triggerImmediateSync);
-      window.removeEventListener('online', triggerImmediateSync);
-    };
-  }, [
-    gsheetHasToken,
-    gsheetConfig.spreadsheetId,
-    gsheetConfig.autoSync,
-    gsheetConfig.pollSeconds,
-    gsheetConfig.tabMapping['1PM'],
-    gsheetConfig.tabMapping['6PM'],
-    gsheetConfig.tabMapping['8PM'],
-    cloudSession.kind,
-    localIdbReady,
-    isAdminRestoredView,
-    runGoogleSheetsSync,
-  ]);
-
-  // If Admin Cloud Vault hydrates later with older data, immediately re-pull live Google Sheets rows
-  useEffect(() => {
-    if (!adminVaultHydrated) return;
-    if (!gsheetConfigRef.current.spreadsheetId || !gsheetConfigRef.current.autoSync) return;
-    if (cloudSession.kind === 'seller' || isAdminRestoredViewRef.current) return;
-    lastGsheetSigRef.current = '';
-    void runGoogleSheetsSync(undefined, false);
-  }, [adminVaultHydrated, cloudSession.kind, runGoogleSheetsSync]);
 
   useEffect(() => {
     initSoundEngine();
@@ -2019,22 +1386,11 @@ export default function App() {
             }
           }
 
-          // On initial hydration of a fresh/second Admin device, restore Admin's cloud-backed manual rows if missing locally.
-          // Only skip old Google Sheet rows when that session's live Google Sheet tab STILL has rows.
-          const hasLiveGsheetForSession =
-            Boolean(gsheetConfigRef.current.spreadsheetId) &&
-            Boolean((gsheetConfigRef.current.tabMapping[sid] || '').trim()) &&
-            prevGsheetCountsRef.current[sid] > 0;
+          // On initial hydration of a fresh/second Admin device, restore Admin's cloud-backed rows if missing locally.
           const restoredAdminRows: TicketEntryRow[] = [];
           if (isInitialHydration) {
             for (const r of incomingAdminRows) {
               const rawAdminId = r.id.slice('admin::'.length);
-              if (
-                hasLiveGsheetForSession &&
-                (isGoogleSheetRowId(r.id) || isGoogleSheetRowId(rawAdminId))
-              ) {
-                continue;
-              }
               if (rawAdminId && !keptIds.has(rawAdminId) && !keptIds.has(r.id)) {
                 restoredAdminRows.push({ ...r, id: rawAdminId });
                 keptIds.add(rawAdminId);
@@ -2416,7 +1772,6 @@ export default function App() {
           lastSavedAtRef.current = ts;
           writeLocalStorageSafe(nextRestored, ts);
           void writeIndexedDbEnvelope(nextRestored, ts);
-          lastGsheetSigRef.current = '';
           setRawState(nextRestored);
           AppSounds.success();
           showToast('Cloud Backup Restored — Sab Admin Data Wapas Aa Gaya!');
@@ -2432,14 +1787,9 @@ export default function App() {
           const mergeCloudWithLocalProtected = (sid: SessionId): TicketEntryRow[] => {
             const cloudRows = (vault.entries[sid] || []).filter((r) => r && !isRowBlank(r));
             const seenIds = new Set(cloudRows.map((r) => r.id));
+            // NEVER lose local Seller, Sub-Seller, or unsaved Admin rows during cloud sync
             const localProtected = (local.entries[sid] || []).filter(
-              (r) =>
-                r &&
-                !isRowBlank(r) &&
-                !seenIds.has(r.id) &&
-                (r.id.startsWith('seller::') ||
-                  r.id.startsWith('sub::') ||
-                  isGoogleSheetRowId(r.id))
+              (r) => r && !isRowBlank(r) && !seenIds.has(r.id)
             );
             return normalizeRowsKeepOneTrailing([...cloudRows, ...localProtected]);
           };
@@ -2509,7 +1859,6 @@ export default function App() {
           lastSavedAtRef.current = ts;
           writeLocalStorageSafe(nextMerged, ts);
           void writeIndexedDbEnvelope(nextMerged, ts);
-          lastGsheetSigRef.current = '';
           setRawState(nextMerged);
           showToast('Latest Admin Data Synced from Cloud');
         } else {
@@ -2654,7 +2003,7 @@ export default function App() {
           }
           setCloudError(err instanceof Error ? err.message : 'Agency sync error');
         });
-    }, 800);
+    }, 2500);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -2724,8 +2073,8 @@ export default function App() {
   ]);
 
   // Admin -> Cloud Vault Sync: Admin-owned 1PM, 6PM & 8PM Ledger Backup (Chunked, Incremental)
-  // Skips seller:: and sub:: rows (already stored in /sheets/{partyId}) and live gsheet:: rows
-  // (already cloud-hosted in Google Sheets + cached locally in IndexedDB) to save 80-95% Firebase write units!
+  // Skips seller:: and sub:: rows (already stored in /sheets/{partyId}) and batches Admin edits
+  // with generous quiet windows (60s-120s, immediate flush on pagehide) to cut Firebase writes by ~75%!
   useEffect(() => {
     if (
       cloudSession.kind !== 'admin' ||
@@ -2744,26 +2093,16 @@ export default function App() {
     const filterAdminVaultEntries = (
       rawEntries: Record<SessionId, TicketEntryRow[]>
     ): Record<SessionId, TicketEntryRow[]> => {
-      const hasLiveGsheet = Boolean(gsheetConfigRef.current.spreadsheetId);
-      const keepOwn = (sid: SessionId, rows: TicketEntryRow[]) => {
-        // Only skip backing up gsheet:: rows to Cloud Vault while that Google Sheet tab
-        // STILL has live rows in Google Sheets. Once cleared (0 rows), those preserved rows
-        // live only in the app — so include them in Admin's Cloud Vault backup automatically!
-        const liveTabStillPopulated =
-          hasLiveGsheet &&
-          Boolean((gsheetConfigRef.current.tabMapping[sid] || '').trim()) &&
-          prevGsheetCountsRef.current[sid] > 0;
-        return (rows || []).filter((r) => {
+      const keepOwn = (rows: TicketEntryRow[]) =>
+        (rows || []).filter((r) => {
           if (!r || isRowBlank(r)) return false;
           if (r.id.startsWith('seller::') || r.id.startsWith('sub::')) return false;
-          if (liveTabStillPopulated && isGoogleSheetRowId(r.id)) return false;
           return true;
         });
-      };
       return {
-        '1PM': keepOwn('1PM', rawEntries['1PM']),
-        '6PM': keepOwn('6PM', rawEntries['6PM']),
-        '8PM': keepOwn('8PM', rawEntries['8PM']),
+        '1PM': keepOwn(rawEntries['1PM']),
+        '6PM': keepOwn(rawEntries['6PM']),
+        '8PM': keepOwn(rawEntries['8PM']),
       };
     };
 
@@ -2774,7 +2113,6 @@ export default function App() {
       previewFiltered['8PM']
     )}`;
     // Skip scheduling timer or attaching visibility listeners when Admin's own rows didn't change
-    // (e.g., when ONLY Google Sheets rows or Seller phone rows updated!).
     if (ownSig === lastOwnLedgerSyncSigRef.current) {
       return;
     }
@@ -2782,7 +2120,8 @@ export default function App() {
       previewFiltered['1PM'].length +
       previewFiltered['6PM'].length +
       previewFiltered['8PM'].length;
-    const debounceMs = totalOwnRows > 2000 ? 50000 : totalOwnRows > 500 ? 35000 : 25000;
+    // Ultra-low Firebase quota quiet window: local IndexedDB already saves in <250ms!
+    const debounceMs = totalOwnRows > 2000 ? 120000 : totalOwnRows > 500 ? 90000 : 60000;
 
     let pendingTimer: number | null = null;
     const runLedgerChunkSync = () => {
@@ -2830,7 +2169,7 @@ export default function App() {
       if (
         document.visibilityState === 'hidden' &&
         pendingTimer !== null &&
-        Date.now() - lastOwnLedgerFlushAtRef.current >= 15000
+        Date.now() - lastOwnLedgerFlushAtRef.current >= 45000
       ) {
         runLedgerChunkSync();
       }
@@ -2859,8 +2198,6 @@ export default function App() {
     isAdminRestoredView,
     state.entries,
     state.date,
-    gsheetConfig.spreadsheetId,
-    gsheetRowCounts,
     persistAdminVaultMetaLocal,
   ]);
 
@@ -3385,7 +2722,7 @@ export default function App() {
     const timer = window.setTimeout(() => {
       if (isAdminRestoredViewRef.current || !adminVaultHydratedRef.current) return;
       void syncAllSellersToCloud(false);
-    }, 450);
+    }, 2500);
     return () => window.clearTimeout(timer);
   }, [
     cloudSession,
@@ -3576,8 +2913,6 @@ export default function App() {
       }
     };
 
-    const isRecentGsheetSync = Date.now() - lastGsheetMergeAtRef.current < 3000;
-
     for (const party of directParties) {
       const remoteSheet = cloudSheetsByPartyId.get(party.partyId);
       const isActiveMobileParty = Boolean(party.assignedUid) && party.active !== false;
@@ -3647,21 +2982,11 @@ export default function App() {
       }
       partyLastQueuedSigRef.current[party.partyId] = queuedKey;
 
-      // Per-party adaptive quiet window:
-      // Google Sheet -> Admin screen is already 2s instant (0 Firebase cost).
-      // Coalesce Google Sheet -> Seller phone cloud pushes (35s-80s) so 5,000-row days cut
-      // both Firestore Write Units AND Admin/Seller/Master Echo Read Units by ~75%!
-      const partyDebounceMs = isRecentGsheetSync
-        ? partyRowCount > 200
-          ? 80000
-          : partyRowCount > 80
-            ? 55000
-            : 35000
-        : partyRowCount > 200
-          ? 24000
-          : partyRowCount > 80
-            ? 15000
-            : 8000;
+      // Ultra-low Firebase quota per-party quiet window: coalesce rapid Admin entries for
+      // active mobile sellers (18s-45s, immediate flush on pagehide) to cut both Firestore
+      // Write Units AND Admin/Seller Echo Read Units by ~75%!
+      const partyDebounceMs =
+        partyRowCount > 200 ? 45000 : partyRowCount > 80 ? 30000 : 18000;
 
       partyPushTimersRef.current[party.partyId] = window.setTimeout(() => {
         pushSinglePartyNow(party.partyId);
@@ -4402,7 +3727,6 @@ export default function App() {
 
   const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
   const handleOpenSellerIds = useCallback(() => setSellerIdsOpen(true), []);
-  const handleOpenGoogleSheets = useCallback(() => setGoogleSheetsModalOpen(true), []);
   const handleOpenAnnouncementModal = useCallback(() => {
     setAnnouncementError('');
     setAnnouncementModalOpen(true);
@@ -5265,7 +4589,6 @@ export default function App() {
     const nextDate = explicitNextDate || getNextIsoDate(closedDate);
 
     skipAutoRolloverDateRef.current = null;
-    prevGsheetCountsRef.current = { '1PM': 0, '6PM': 0, '8PM': 0 };
     setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
     setSessionHistory({
       '1PM': { undo: [], redo: [] },
@@ -5307,19 +4630,6 @@ export default function App() {
       winningRaw: { '1PM': '', '6PM': '', '8PM': '' },
       history: preserveSavedSnapshots([snapshot, ...prev.history]).slice(0, 180),
     }));
-
-    // Reset Google Sheet sync tracking for the fresh new date
-    lastGsheetSigRef.current = '';
-    prevGsheetCountsRef.current = { '1PM': 0, '6PM': 0, '8PM': 0 };
-    gsheetNotifiedClearedRef.current = { '1PM': false, '6PM': false, '8PM': false };
-    try {
-      window.localStorage.setItem(
-        'kk_agency_gsheet_prev_counts_v1',
-        JSON.stringify({ '1PM': 0, '6PM': 0, '8PM': 0 })
-      );
-    } catch {
-      // ignore storage error
-    }
 
     const activeActorUid = authUser?.uid || auth.currentUser?.uid || '';
     if (cloudSession.kind === 'admin' && activeActorUid) {
@@ -6352,17 +5662,6 @@ export default function App() {
 
     const target = currentRows[idx];
     let merged = { ...target, ...patch };
-    // If Admin manually edits a Google-Sheet-synced row, promote it to an Admin-owned row ID
-    // (preserving its resolved seller name) so future Google Sheet polls NEVER overwrite or clear it!
-    if (isGoogleSheetRowId(merged.id)) {
-      const resolvedNames = computeResolvedNames(currentRows);
-      merged = {
-        ...merged,
-        id: createEmptyRow().id,
-        name:
-          merged.name.trim() || ('name' in patch ? merged.name : resolvedNames[idx] || ''),
-      };
-    }
     // Mirror Apps Script onEdit: if Item, Start, and End are all cleared (and Name wasn't edited directly), clear Name too
     const editedCDE = 'item' in patch || 'start' in patch || 'end' in patch;
     if (editedCDE && !('name' in patch)) {
@@ -6458,21 +5757,11 @@ export default function App() {
     if (patches.length === 0) return;
     const patchMap = new Map(patches.map((p) => [p.rowId, p.patch]));
     const prevRows = state.entries[sessionId];
-    const resolvedNames = computeResolvedNames(prevRows);
     pushUndoSnapshot(sessionId, prevRows);
-    const updated = prevRows.map((row, idx) => {
+    const updated = prevRows.map((row) => {
       const p = patchMap.get(row.id);
       if (!p) return row;
-      const merged = { ...row, ...p };
-      // Promote any cell-pasted/edited Google Sheet row to an Admin-owned row ID so Google Sheet sync never wipes it
-      if (isGoogleSheetRowId(merged.id)) {
-        return {
-          ...merged,
-          id: `${createEmptyRow().id}-${idx}`,
-          name: merged.name.trim() || ('name' in p ? merged.name : resolvedNames[idx] || ''),
-        };
-      }
-      return merged;
+      return { ...row, ...p };
     });
     commitSessionRows(sessionId, updated);
   };
@@ -6722,12 +6011,6 @@ export default function App() {
       onOpenSellerIds={handleOpenSellerIds}
       onOpenAnnouncement={handleOpenAnnouncementModal}
       announcementActive={isAnnouncementLive}
-      onOpenGoogleSheets={handleOpenGoogleSheets}
-      googleSheetsActive={Boolean(
-        (gsheetConnectionMode !== 'none' || gsheetHasToken) &&
-          gsheetConfig.spreadsheetId &&
-          gsheetConfig.autoSync
-      )}
       cloudConnected={cloudSession.kind === 'admin'}
       soundEnabled={state.config.soundEnabled}
       onToggleSound={handleToggleSound}
@@ -7157,29 +6440,6 @@ export default function App() {
             setCloudError('');
             setSellerLoginMode(true);
           }}
-        />
-      )}
-
-      {googleSheetsModalOpen && (
-        <GoogleSheetsSyncModal
-          isOpen={googleSheetsModalOpen}
-          onClose={() => setGoogleSheetsModalOpen(false)}
-          config={gsheetConfig}
-          hasAccessToken={gsheetHasToken}
-          connectionMode={gsheetConnectionMode}
-          connectedEmail={authUser?.email || ''}
-          availableTabs={gsheetTabs}
-          syncing={gsheetSyncing}
-          connecting={gsheetConnecting}
-          lastSyncedAt={gsheetLastSyncedAt}
-          rowCounts={gsheetRowCounts}
-          errorMessage={gsheetError}
-          onSignInGoogleSheets={handleSignInGoogleSheets}
-          onConnectSpreadsheet={handleConnectSpreadsheet}
-          onUpdateConfig={handleUpdateGsheetConfig}
-          onSyncNow={() => runGoogleSheetsSync(undefined, true)}
-          onDisconnectSheet={handleDisconnectGoogleSheet}
-          onClearSyncedRows={handleClearGoogleSheetRows}
         />
       )}
 

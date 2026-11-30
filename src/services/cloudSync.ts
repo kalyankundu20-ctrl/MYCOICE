@@ -5636,7 +5636,7 @@ export async function savePublicAnnouncementCloud(
 
 // Compact 100-row chunks (~5 KiB with 1-letter row encoding = ~6 Write Units/chunk)
 // Supports up to 10,000 rows/session (30,000 rows/day) within firestore.rules totalChunks <= 100.
-const ADMIN_LEDGER_CHUNK_SIZE = 100;
+const ADMIN_LEDGER_CHUNK_SIZE = 80;
 const ADMIN_LEDGER_MAX_CHUNKS_PER_SESSION = 100;
 
 export interface CloudAdminPrivateConfigDoc {

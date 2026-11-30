@@ -23,10 +23,8 @@ interface AppShellProps {
   onChangeBillingDate: (newDate: string) => void;
   onOpenSettings: () => void;
   onOpenSellerIds: () => void;
-  onOpenGoogleSheets?: () => void;
   onOpenAnnouncement?: () => void;
   announcementActive?: boolean;
-  googleSheetsActive?: boolean;
   cloudConnected: boolean;
   soundEnabled: boolean;
   onToggleSound: () => void;
@@ -66,10 +64,8 @@ export const AppShell = memo(function AppShell({
   onChangeBillingDate,
   onOpenSettings,
   onOpenSellerIds,
-  onOpenGoogleSheets,
   onOpenAnnouncement,
   announcementActive = false,
-  googleSheetsActive = false,
   cloudConnected,
   counts,
   children,
@@ -230,25 +226,6 @@ export const AppShell = memo(function AppShell({
             </button>
           )}
 
-          {onOpenGoogleSheets && (
-            <button
-              type="button"
-              onClick={() => {
-                AppSounds.tap();
-                onOpenGoogleSheets();
-              }}
-              className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm font-semibold text-white bg-white/12 hover:bg-white/20 rounded-xl transition-colors duration-100 cursor-pointer"
-            >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <FileSpreadsheet className="w-4 h-4 shrink-0 text-emerald-300" aria-hidden="true" />
-                <span className="truncate">Google Sheet</span>
-              </span>
-              {googleSheetsActive && (
-                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0 animate-pulse" />
-              )}
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => {
@@ -390,28 +367,6 @@ export const AppShell = memo(function AppShell({
                     <span
                       aria-hidden="true"
                       className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-300 animate-pulse"
-                    />
-                  )}
-                </button>
-              )}
-
-              {onOpenGoogleSheets && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    AppSounds.tap();
-                    onOpenGoogleSheets();
-                  }}
-                  aria-label="Google Sheets Live Sync"
-                  title="Google Sheets Live Sync"
-                  className="relative inline-flex items-center justify-center gap-1 w-9 min-[390px]:w-9.5 sm:w-auto h-9 min-[390px]:h-9.5 sm:h-10 sm:px-3 text-xs font-extrabold text-emerald-100 bg-emerald-500/24 hover:bg-emerald-500/34 border border-emerald-300/40 rounded-xl transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
-                >
-                  <FileSpreadsheet className="w-[17px] h-[17px] shrink-0 text-emerald-300" aria-hidden="true" />
-                  <span className="hidden sm:inline">Sheet</span>
-                  {googleSheetsActive && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-300 animate-pulse"
                     />
                   )}
                 </button>

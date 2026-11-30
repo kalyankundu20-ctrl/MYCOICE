@@ -571,7 +571,7 @@ export function SellerPortalApp({
       setAgency(docData);
     };
 
-    // Fallback stateless dbLite read ONLY if live subscribeSellerPortal hasn't delivered /agencies/{agencyId} within 2s
+    // Fallback stateless dbLite read ONLY if live subscribeSellerPortal hasn't delivered /agencies/{agencyId} within 5s
     const agencyFallbackTimer = window.setTimeout(() => {
       if (cancelledAgencyFetch || receivedLiveAgency) return;
       void fetchAgencyDocOnce(agencyId).then((freshAgency) => {
@@ -579,7 +579,7 @@ export function SellerPortalApp({
           handleAgencyDoc(freshAgency);
         }
       });
-    }, 2000);
+    }, 5000);
 
     const unsub = subscribeSellerPortal(agencyId, partyId, {
       onAgency: (docData) => {
@@ -839,18 +839,18 @@ export function SellerPortalApp({
 
       setSyncState('saving');
 
-      // Adaptive batching debounce: coalesce rapid entries on heavy sheets to save 75-85% Firebase
-      // Write Units AND security-rule Read Units (each save verifies /agencies/{agencyId}).
-      // Any pending edit is also flushed immediately when closing tab or switching apps.
+      // Ultra-low Firebase quota adaptive batching: coalesce rapid entries & WhatsApp copy-pastes
+      // on heavy sheets to save 80-90% Firestore Write Units AND security-rule Read Units.
+      // Entries are saved locally immediately and flushed automatically when closing the app.
       const totalFilledRows = clean1.length + clean6.length + clean8.length;
       const debounceMs =
         totalFilledRows > 250
-          ? 22000
+          ? 40000
           : totalFilledRows > 120
-            ? 16000
+            ? 28000
             : totalFilledRows > 40
-              ? 10000
-              : 6000;
+              ? 18000
+              : 10000;
 
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
@@ -860,8 +860,8 @@ export function SellerPortalApp({
     [flushCloudSave]
   );
 
-  // Flush pending debounced seller edits when closing tab (immediate) or switching apps (throttled to 8s
-  // so rapid WhatsApp <-> Seller switching doesn't burn extra Firestore Write Units on heavy sheets).
+  // Flush pending debounced seller edits when closing tab (immediate) or switching apps (throttled to 30s
+  // so rapid WhatsApp <-> Seller copy-paste switching batches into 1 Firestore write instead of 10!).
   useEffect(() => {
     let lastVisibilityFlushAt = 0;
     const flushPendingBeforeLeave = () => {
@@ -873,7 +873,7 @@ export function SellerPortalApp({
       void flushCloudSave(latestEntriesRef.current);
     };
     const handleVisibility = () => {
-      if (document.visibilityState === 'hidden' && Date.now() - lastVisibilityFlushAt >= 8000) {
+      if (document.visibilityState === 'hidden' && Date.now() - lastVisibilityFlushAt >= 30000) {
         flushPendingBeforeLeave();
       }
     };
