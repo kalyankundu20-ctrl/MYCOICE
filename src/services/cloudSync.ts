@@ -2283,6 +2283,8 @@ export function subscribeAdminPartyPrivates(
   return onSnapshot(
     q,
     (snap) => {
+      const changed = snap.docChanges().length || snap.docs.length;
+      if (changed > 0) recordFirestoreReadUnits(changed * 600, changed);
       onData(snap.docs.map((d) => d.data() as CloudPartyPrivateDoc));
     },
     (err) => {
@@ -2302,23 +2304,41 @@ export function subscribeAdminSheets(
     collection(db, 'agencies', AGENCY_ID, 'sheets'),
     where('ownerUid', '==', ownerUid)
   );
+  let initialDelivered = false;
   return onSnapshot(
     q,
     (snap) => {
       const sheets = snap.docs.map((d) => hydrateCloudSheetDoc(d.data() as CloudPartySheetDoc));
       const changedDocs = snap.docChanges();
       if (changedDocs.length > 0) {
+        const myUid = auth.currentUser?.uid || '';
         let approxBytes = 0;
+        let remoteSellerWriteBytes = 0;
+        let remoteSellerWriteCount = 0;
         for (const ch of changedDocs) {
           const d = ch.doc.data() as Partial<CloudPartySheetDoc>;
           const rowCount =
             (Array.isArray(d.entries1PM) ? d.entries1PM.length : 0) +
             (Array.isArray(d.entries6PM) ? d.entries6PM.length : 0) +
             (Array.isArray(d.entries8PM) ? d.entries8PM.length : 0);
-          approxBytes += rowCount * 90 + 640;
+          const docBytes = rowCount * 60 + 640;
+          approxBytes += docBytes;
+          // After initial snapshot hydration, when a Seller/Master phone saves their sheet live,
+          // also account for their write + security-rule reads in Admin's live daily quota meter
+          // (zero extra Firestore ops — piggybacks on the snapshot Admin already receives!).
+          if (initialDelivered && d.updatedByUid && myUid && d.updatedByUid !== myUid) {
+            remoteSellerWriteBytes += docBytes;
+            remoteSellerWriteCount += 1;
+          }
         }
         recordFirestoreReadUnits(approxBytes, changedDocs.length);
+        if (remoteSellerWriteCount > 0) {
+          recordFirestoreWriteUnits(remoteSellerWriteBytes, remoteSellerWriteCount, 'sheets');
+          // Security rule verification on seller save reads member + party + agency docs (~3 docs / ~12 KiB)
+          recordFirestoreReadUnits(remoteSellerWriteCount * 12288, remoteSellerWriteCount * 3);
+        }
       }
+      initialDelivered = true;
       onData(sheets);
     },
     (err) => {
@@ -2351,6 +2371,19 @@ export async function fetchAdminPartiesAndSheetsOnce(
       )
     ),
   ]);
+  const totalDocs = partiesSnap.docs.length + sheetsSnap.docs.length;
+  if (totalDocs > 0) {
+    let sheetBytes = 0;
+    for (const d of sheetsSnap.docs) {
+      const data = d.data() as Partial<CloudPartySheetDoc>;
+      const rows =
+        (Array.isArray(data.entries1PM) ? data.entries1PM.length : 0) +
+        (Array.isArray(data.entries6PM) ? data.entries6PM.length : 0) +
+        (Array.isArray(data.entries8PM) ? data.entries8PM.length : 0);
+      sheetBytes += rows * 60 + 640;
+    }
+    recordFirestoreReadUnits(partiesSnap.docs.length * 700 + sheetBytes, totalDocs);
+  }
   return {
     parties: partiesSnap.docs.map((d) => d.data() as CloudPartyDoc),
     sheets: sheetsSnap.docs.map((d) => hydrateCloudSheetDoc(d.data() as CloudPartySheetDoc)),
@@ -2374,6 +2407,7 @@ export async function fetchAdminPartiesOnlyOnce(
         10000
       );
       if (snap.docs.length > 0) {
+        recordFirestoreReadUnits(snap.docs.length * 700, snap.docs.length);
         return snap.docs.map((d) => d.data() as CloudPartyDoc);
       }
     } catch {
@@ -2382,6 +2416,9 @@ export async function fetchAdminPartiesOnlyOnce(
   }
   try {
     const snap = await withNetworkTimeout(getDocsLite(partiesCol), 10000);
+    if (snap.docs.length > 0) {
+      recordFirestoreReadUnits(snap.docs.length * 700, snap.docs.length);
+    }
     return snap.docs.map((d) => d.data() as CloudPartyDoc);
   } catch {
     return [];
@@ -5468,6 +5505,8 @@ export async function fetchPublicAnnouncementCached(
       updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : '',
       updatedAtMs: parseTimestampMs(data.updatedAt) || Date.now(),
     };
+    const imgBytes = imageDataUrls.reduce((acc, u) => acc + u.length, 0);
+    recordFirestoreReadUnits(imgBytes + parsed.title.length + parsed.message.length + 512, 1);
     writeCachedPublicAnnouncement(cleanAgencyId, parsed);
     return parsed;
   } catch (err) {
@@ -5577,6 +5616,12 @@ export async function savePublicAnnouncementCloud(
       updatedByUid: adminUid,
       updatedAtMs: Date.now(),
     };
+    const adBytes =
+      cleanImageDataUrls.reduce((acc, u) => acc + u.length, 0) +
+      cleanTitle.length +
+      cleanMessage.length +
+      512;
+    recordFirestoreWriteUnits(adBytes, 1, 'agency');
     writeCachedPublicAnnouncement(cleanAgencyId, result);
     return result;
   } catch (err) {

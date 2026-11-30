@@ -19,6 +19,8 @@ import {
   detectFirestoreQuotaType,
   FIREBASE_FIRESTORE_UPGRADE_URL,
   FIREBASE_FIRESTORE_USAGE_URL,
+  FIRESTORE_FREE_DAILY_READ_LIMIT,
+  FIRESTORE_FREE_DAILY_WRITE_LIMIT,
   type FirestoreDailyUsage,
   getFirestoreDailyUsage,
   getFirestoreQuotaResetInfo,
@@ -179,7 +181,7 @@ export function SettingsDrawer({
         ? 'Limit Full'
         : effectiveStatus === 'offline' || effectiveStatus === 'error'
           ? 'Not Verified'
-          : 'Working OK';
+          : 'OK';
   const readStatusIsBad = effectiveStatus === 'read-full' || effectiveStatus === 'quota-full';
 
   const writeStatusLabel =
@@ -188,14 +190,33 @@ export function SettingsDrawer({
       : effectiveStatus === 'write-full' || effectiveStatus === 'quota-full'
         ? 'Limit Full'
         : effectiveStatus === 'read-full'
-          ? 'Blocked (Read Full)'
+          ? 'Blocked'
           : effectiveStatus === 'offline' || effectiveStatus === 'error'
             ? 'Not Verified'
-            : 'Working OK';
+            : 'OK';
   const writeStatusIsBad =
     effectiveStatus === 'write-full' ||
     effectiveStatus === 'quota-full' ||
     effectiveStatus === 'read-full';
+
+  const displayReadUnits = readStatusIsBad
+    ? FIRESTORE_FREE_DAILY_READ_LIMIT
+    : Math.min(FIRESTORE_FREE_DAILY_READ_LIMIT, Math.max(0, usage.readUnits));
+  const readRemaining = Math.max(0, FIRESTORE_FREE_DAILY_READ_LIMIT - displayReadUnits);
+  const readPct = Math.min(
+    100,
+    Math.round((displayReadUnits / FIRESTORE_FREE_DAILY_READ_LIMIT) * 100)
+  );
+
+  const writeHardFull = effectiveStatus === 'write-full' || effectiveStatus === 'quota-full';
+  const displayWriteUnits = writeHardFull
+    ? FIRESTORE_FREE_DAILY_WRITE_LIMIT
+    : Math.min(FIRESTORE_FREE_DAILY_WRITE_LIMIT, Math.max(0, usage.writeUnits));
+  const writeRemaining = Math.max(0, FIRESTORE_FREE_DAILY_WRITE_LIMIT - displayWriteUnits);
+  const writePct = Math.min(
+    100,
+    Math.round((displayWriteUnits / FIRESTORE_FREE_DAILY_WRITE_LIMIT) * 100)
+  );
 
   return (
     <div
@@ -303,38 +324,119 @@ export function SettingsDrawer({
                     </div>
                   </div>
 
-                  {/* Honest Live Read / Write Server Health (NO fake 0/20,000 or 50,000/50,000 guesses) */}
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="rounded-lg bg-white/85 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/60 px-2.5 py-2">
-                      <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                        Daily Read (50K/day)
+                  {/* Live Daily Read & Write Limit Usage Meters (50K Reads / 20K Writes) */}
+                  <div className="space-y-2">
+                    <div className="rounded-lg bg-white/90 dark:bg-slate-950/65 border border-slate-200/80 dark:border-slate-700/60 px-3 py-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                          Daily Read Limit (50K/day)
+                        </span>
+                        <span
+                          className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded ${
+                            readStatusIsBad
+                              ? 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
+                              : effectiveStatus === 'live' || effectiveStatus === 'write-full'
+                                ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {readStatusLabel}
+                        </span>
                       </div>
-                      <div
-                        className={`text-xs font-extrabold mt-0.5 ${
-                          readStatusIsBad
-                            ? 'text-rose-600 dark:text-rose-300'
-                            : effectiveStatus === 'live' || effectiveStatus === 'write-full'
-                              ? 'text-emerald-700 dark:text-emerald-300'
-                              : 'text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        {readStatusLabel}
+                      <div className="flex items-baseline justify-between gap-2">
+                        <div className="text-sm font-extrabold font-mono-tabular text-slate-900 dark:text-white">
+                          {displayReadUnits.toLocaleString()}
+                          <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                            {' '}
+                            / {FIRESTORE_FREE_DAILY_READ_LIMIT.toLocaleString()}
+                          </span>
+                        </div>
+                        <span
+                          className={`text-[11px] font-extrabold font-mono-tabular ${
+                            readStatusIsBad || readPct >= 90
+                              ? 'text-rose-600 dark:text-rose-300'
+                              : readPct >= 70
+                                ? 'text-amber-600 dark:text-amber-300'
+                                : 'text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {readPct}% kharch
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-slate-200/90 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            readStatusIsBad || readPct >= 90
+                              ? 'bg-rose-500'
+                              : readPct >= 70
+                                ? 'bg-amber-500'
+                                : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${Math.max(displayReadUnits > 0 ? 2 : 0, readPct)}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        <span>{usage.readOps.toLocaleString()} reads aaj</span>
+                        <span className="font-mono-tabular text-slate-700 dark:text-slate-300">
+                          Baaki: {readRemaining.toLocaleString()}
+                        </span>
                       </div>
                     </div>
-                    <div className="rounded-lg bg-white/85 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/60 px-2.5 py-2">
-                      <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                        Daily Write (20K/day)
+
+                    <div className="rounded-lg bg-white/90 dark:bg-slate-950/65 border border-slate-200/80 dark:border-slate-700/60 px-3 py-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                          Daily Write Limit (20K/day)
+                        </span>
+                        <span
+                          className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded ${
+                            writeStatusIsBad
+                              ? 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
+                              : effectiveStatus === 'live'
+                                ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {writeStatusLabel}
+                        </span>
                       </div>
-                      <div
-                        className={`text-xs font-extrabold mt-0.5 ${
-                          writeStatusIsBad
-                            ? 'text-rose-600 dark:text-rose-300'
-                            : effectiveStatus === 'live'
-                              ? 'text-emerald-700 dark:text-emerald-300'
-                              : 'text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        {writeStatusLabel}
+                      <div className="flex items-baseline justify-between gap-2">
+                        <div className="text-sm font-extrabold font-mono-tabular text-slate-900 dark:text-white">
+                          {displayWriteUnits.toLocaleString()}
+                          <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                            {' '}
+                            / {FIRESTORE_FREE_DAILY_WRITE_LIMIT.toLocaleString()}
+                          </span>
+                        </div>
+                        <span
+                          className={`text-[11px] font-extrabold font-mono-tabular ${
+                            writeHardFull || writePct >= 90
+                              ? 'text-rose-600 dark:text-rose-300'
+                              : writePct >= 70
+                                ? 'text-amber-600 dark:text-amber-300'
+                                : 'text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {writePct}% kharch
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-slate-200/90 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            writeHardFull || writePct >= 90
+                              ? 'bg-rose-500'
+                              : writePct >= 70
+                                ? 'bg-amber-500'
+                                : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${Math.max(displayWriteUnits > 0 ? 2 : 0, writePct)}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        <span>{usage.writeOps.toLocaleString()} saves aaj</span>
+                        <span className="font-mono-tabular text-slate-700 dark:text-slate-300">
+                          Baaki: {writeRemaining.toLocaleString()}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -366,15 +468,6 @@ export function SettingsDrawer({
                       </div>
                     </div>
                   </div>
-
-                  {(usage.writeOps > 0 || usage.readOps > 0) && (
-                    <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between px-0.5">
-                      <span>Sirf is phone ki activity (aaj):</span>
-                      <span className="font-mono-tabular font-semibold text-slate-700 dark:text-slate-300">
-                        {usage.writeOps.toLocaleString()} saves · {usage.readOps.toLocaleString()} reads
-                      </span>
-                    </div>
-                  )}
 
                   {/* Action Buttons */}
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -412,7 +505,7 @@ export function SettingsDrawer({
                   </div>
 
                   <p className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
-                    Yahan sirf real live Firebase server status dikhta hai (koi fake guess nahi). Sabhi Admin/Master/Client phones ka exact total Read/Write count (50K / 20K me se kitna kharch hua) &ldquo;Real Firebase Usage Graph&rdquo; me dekhein.
+                    Upar aaj (1:30 PM IST reset ke baad) is phone aur live Seller sync ka meter hai. Sabhi phones ka 100% official server total dekhne ke liye &ldquo;Real Firebase Usage Graph&rdquo; kholein.
                   </p>
                 </div>
               </section>
