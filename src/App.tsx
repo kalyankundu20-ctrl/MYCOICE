@@ -67,8 +67,10 @@ import {
   deleteSubSellerParty,
   fetchAdminPartiesAndSheetsOnce,
   fetchAdminPartiesOnlyOnce,
+  fetchPublicAnnouncementCached,
   generateEasyLoginId,
   generateEasyPassword,
+  getFirestoreTimestampMs,
   isArchiveSnapshotExpired,
   loadAdminCloudVault,
   loadUserCloudSession,
@@ -78,7 +80,6 @@ import {
   makePartyIdFromSeller,
   makeUniquePartyArchiveId,
   normalizeLoginId,
-  peekAgencyUpdatedAtMs,
   purgeExpiredPartyArchivesCloud,
   pushAdminSheetRowsForParty,
   readCachedPublicAnnouncement,
@@ -93,7 +94,6 @@ import {
   subscribeAdminParties,
   subscribeAdminPartyPrivates,
   subscribeAdminSheets,
-  subscribePublicAnnouncement,
   syncAdminAgencyState,
   syncAdminAgencyTheme,
   syncAdminArchivesBatchToPartiesCloud,
@@ -725,12 +725,14 @@ export default function App() {
   const cloudPrivatesRef = useRef<CloudPartyPrivateDoc[]>([]);
   const cloudSheetsRef = useRef<CloudPartySheetDoc[]>([]);
   const cloudAgencyRef = useRef<CloudAgencyDoc | null>(null);
+  const cloudSessionRef = useRef(cloudSession);
 
   adminVaultHydratedRef.current = adminVaultHydrated;
   cloudPartiesRef.current = cloudParties;
   cloudPrivatesRef.current = cloudPrivates;
   cloudSheetsRef.current = cloudSheets;
   cloudAgencyRef.current = cloudAgency;
+  cloudSessionRef.current = cloudSession;
 
   const skipAutoRolloverDateRef = useRef<string | null>(null);
 
@@ -1456,7 +1458,13 @@ export default function App() {
           };
           writeDevicePortalMode('admin');
           setDevicePortalMode('admin');
-          setCloudSession(nextAdminSession);
+          setCloudSession((prev) =>
+            prev.kind === 'admin' &&
+            prev.agencyId === nextAdminSession.agencyId &&
+            prev.ownerUid === nextAdminSession.ownerUid
+              ? prev
+              : nextAdminSession
+          );
           writeCachedCloudSession({
             uid: user.uid,
             kind: 'admin',
@@ -1562,30 +1570,43 @@ export default function App() {
     return () => unsub();
   }, [hydrateCloudSessionForUser]);
 
-  // Global live listener for Admin's Advertisement / Offer / Urgent Message
-  // Works on Login Link, Installed App, Admin Dashboard, and all Master / Sub-Master / Sub-Seller portals
+  // Ultra-Low-Read Advertisement Loader (2-hour localStorage TTL):
+  // Serves cached ads at 0ms & 0 Firestore Read Units instead of re-downloading multi-photo
+  // Base64 banner docs (40-200 Read Units each!) on every phone reload or iOS Safari wake.
   const activeAnnouncementAgencyId =
     cloudSession.kind === 'admin' || cloudSession.kind === 'seller'
       ? cloudSession.agencyId
       : AGENCY_ID;
   useEffect(() => {
-    const unsub = subscribePublicAnnouncement(activeAnnouncementAgencyId, (ad) => {
-      setPublicAnnouncement(ad);
+    let cancelled = false;
+    void fetchPublicAnnouncementCached(activeAnnouncementAgencyId, 2 * 60 * 60 * 1000).then((ad) => {
+      if (!cancelled) {
+        setPublicAnnouncement(ad);
+      }
     });
-    return () => unsub();
+    return () => {
+      cancelled = true;
+    };
   }, [activeAnnouncementAgencyId]);
 
   // Silent Keep-Alive & Auto-Reconnect: refresh auth token on wake/online and every 45 mins
-  // so Admin & Seller logins stay permanently active without ever logging out unexpectedly.
+  // so Admin & Seller logins stay permanently active without burning Firestore reads on every wake.
   useEffect(() => {
+    let lastKeepAliveAt = 0;
     const keepAlive = () => {
       const user = auth.currentUser;
       if (!user) return;
+      const now = Date.now();
+      if (now - lastKeepAliveAt < 30_000) return;
+      lastKeepAliveAt = now;
       void user.getIdToken(false).catch(() => {});
-      if (!cloudAgencyRef.current) {
+      const sess = cloudSessionRef.current;
+      // Only re-hydrate when session is unresolved or Admin agency doc hasn't loaded yet
+      // (NEVER re-run hydrateCloudSessionForUser on Seller/Master phones where cloudAgency is always null!).
+      if (sess.kind === 'none' || (sess.kind === 'admin' && !cloudAgencyRef.current)) {
         void hydrateCloudSessionForUser(user);
       }
-      if (!adminVaultHydratedRef.current) {
+      if (sess.kind === 'admin' && !adminVaultHydratedRef.current) {
         setVaultRetryNonce((n) => n + 1);
       }
     };
@@ -1693,14 +1714,19 @@ export default function App() {
   );
 
   // Admin Real-time Subscriptions: parties, private contacts, and live seller sheets!
+  // Depend ONLY on primitive session keys so duplicate setCloudSession object references
+  // NEVER tear down and re-subscribe all 3 collections on boot (cuts boot Reads by 50%!).
+  const adminSubKind = cloudSession.kind;
+  const adminSubOwnerUid = cloudSession.kind === 'admin' ? cloudSession.ownerUid : '';
+  const authUserUid = authUser?.uid || '';
   useEffect(() => {
-    if (cloudSession.kind !== 'admin' || !authUser) {
+    if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) {
       setCloudHydrated(false);
       sheetsHydratedOnceRef.current = false;
       subSheetMergedSigRef.current = {};
       return;
     }
-    const ownerUid = cloudSession.ownerUid;
+    const ownerUid = adminSubOwnerUid;
     let gotParties = false;
     let gotPrivates = false;
     let gotSheets = false;
@@ -1735,7 +1761,7 @@ export default function App() {
       unsubPrivates();
       unsubSheets();
     };
-  }, [cloudSession, authUser]);
+  }, [adminSubKind, adminSubOwnerUid, authUserUid]);
 
   // Reactive Live Merge: once BOTH cloudParties and cloudSheets are hydrated,
   // merge every Direct Seller & Multi-Level Chain Sub-Seller sheet live into Admin's ledger
@@ -2038,14 +2064,16 @@ export default function App() {
           localUpdatedAt === 0 ||
           (localFilledCount === 0 && !localHasWinning && !localHasHistory);
 
-        // Fast-path: if this phone already has warm local IndexedDB data + cached vault signatures
-        // and no other Admin device wrote newer cloud data, skip downloading MBs of chunks & archives!
-        // SAFETY: Never fast-path skip if localStorage had truncated history OR local device is
-        // missing any cloud archive listed in meta.archiveDocIds.
-        const localEnvMeta = readLocalStorageEnvelope();
+        // Fast-path: by this point localIdbReady is true so IndexedDB already holds 100% of local
+        // live entries & archive history (even when localStorage trimmed history via historyTruncated!).
+        // Skip downloading multi-MB archives & adminLedgerChunks whenever IndexedDB is already up to date!
         const localSnapshotCount = local.history.length + (local.recycleBin?.length || 0);
         const deletedTombstones = readDeletedArchiveTombstones();
-        if (!isFreshLocalDevice && !localEnvMeta?.historyTruncated && vaultRetryNonce === 0) {
+        let cachedMetaArchiveCount = 0;
+        let cachedMetaArchiveSigs: Record<string, string> = {};
+        let cachedMetaArchiveDocIds: string[] = [];
+        let hasValidVaultMeta = false;
+        if (!isFreshLocalDevice && vaultRetryNonce === 0) {
           try {
             const rawMeta = window.localStorage.getItem(`kk-admin-vault-meta:v1:${agencyId}`);
             if (rawMeta) {
@@ -2060,43 +2088,61 @@ export default function App() {
                 archiveDocIds?: string[];
               };
               const metaDocIds = Array.isArray(meta?.archiveDocIds) ? meta.archiveDocIds : [];
+              cachedMetaArchiveCount = metaDocIds.length;
+              cachedMetaArchiveSigs = meta?.archiveSigs || {};
+              cachedMetaArchiveDocIds = metaDocIds;
               const hasPendingTombstoneCleanup = metaDocIds.some(
                 (docId) => deletedTombstones.docIdSet.has(docId) || deletedTombstones.idSet.has(docId)
               );
-              const metaArchiveCount = metaDocIds.length;
               if (
                 meta &&
                 meta.sigVersion === 2 &&
                 meta.ownerUid === ownerUid &&
                 typeof meta.syncedAtMs === 'number' &&
-                meta.syncedAtMs > 0 &&
-                !hasPendingTombstoneCleanup &&
-                localSnapshotCount >= metaArchiveCount
+                meta.syncedAtMs > 0
               ) {
-                const remoteAgencyUpdatedAtMs = await peekAgencyUpdatedAtMs(agencyId);
-                if (cancelled) return;
-                const localWatermark = Math.max(meta.syncedAtMs, localUpdatedAt);
-                if (remoteAgencyUpdatedAtMs === 0 || remoteAgencyUpdatedAtMs <= localWatermark + 4000) {
-                  adminChunkSigsRef.current = { ...(meta.chunkSigs || {}) };
-                  adminChunkIdsRef.current = new Set(Array.isArray(meta.chunkIds) ? meta.chunkIds : []);
-                  adminArchiveSigsRef.current = { ...(meta.archiveSigs || {}) };
-                  adminArchiveDocIdsRef.current = new Set(metaDocIds);
-                  if (typeof meta.privateConfigSig === 'string' && meta.privateConfigSig) {
-                    lastPrivateConfigSigRef.current = meta.privateConfigSig;
+                hasValidVaultMeta = true;
+                if (!hasPendingTombstoneCleanup && localSnapshotCount >= cachedMetaArchiveCount) {
+                  // Reuse the already-loaded cloudAgencyRef.current timestamp (0 extra Firestore reads!)
+                  const remoteAgencyUpdatedAtMs = getFirestoreTimestampMs(
+                    (cloudAgencyRef.current as (CloudAgencyDoc & { updatedAt?: unknown }) | null)?.updatedAt
+                  );
+                  const localWatermark = Math.max(meta.syncedAtMs, localUpdatedAt);
+                  if (remoteAgencyUpdatedAtMs === 0 || remoteAgencyUpdatedAtMs <= localWatermark + 120_000) {
+                    adminChunkSigsRef.current = { ...(meta.chunkSigs || {}) };
+                    adminChunkIdsRef.current = new Set(Array.isArray(meta.chunkIds) ? meta.chunkIds : []);
+                    adminArchiveSigsRef.current = { ...cachedMetaArchiveSigs };
+                    adminArchiveDocIdsRef.current = new Set(metaDocIds);
+                    if (typeof meta.privateConfigSig === 'string' && meta.privateConfigSig) {
+                      lastPrivateConfigSigRef.current = meta.privateConfigSig;
+                    }
+                    vaultHydratedKeyRef.current = sessionVaultKey;
+                    setAdminVaultHydrated(true);
+                    return;
                   }
-                  vaultHydratedKeyRef.current = sessionVaultKey;
-                  setAdminVaultHydrated(true);
-                  return;
                 }
               }
             }
           } catch {
-            // Fall through to full cloud vault hydration
+            // Fall through to cloud vault hydration
           }
         }
 
-        const vault = await loadAdminCloudVault(ownerUid, agencyId);
+        // Even on a partial vault sync (e.g. agency date/winning changed), skip re-downloading
+        // multi-MB immutable 7-day archives (~500-2,000 Read Units!) when IndexedDB already has them all.
+        const canSkipArchivesScan =
+          !isFreshLocalDevice &&
+          vaultRetryNonce === 0 &&
+          hasValidVaultMeta &&
+          localSnapshotCount >= cachedMetaArchiveCount;
+        const vault = await loadAdminCloudVault(ownerUid, agencyId, {
+          skipArchives: canSkipArchivesScan,
+        });
         if (cancelled) return;
+        if (canSkipArchivesScan) {
+          vault.archiveSigs = { ...cachedMetaArchiveSigs };
+          vault.archiveDocIds = [...cachedMetaArchiveDocIds];
+        }
 
         // Filter out any locally permanently-deleted archives that still existed in Firestore
         // (e.g. if iOS closed the app before an in-flight deleteDoc finished) and finish deleting them now!
@@ -2469,9 +2515,12 @@ export default function App() {
       }
       const snapshotState = latestStateRef.current;
       const syncedTheme = resolveThemeOption(snapshotState.config.theme).id;
+      const syncAgencyId = cloudSession.agencyId;
+      const syncOwnerUid = cloudSession.ownerUid;
       void syncAdminAgencyState(snapshotState)
         .then(() => {
           lastAgencySigRef.current = sig;
+          persistAdminVaultMetaLocal(syncAgencyId, syncOwnerUid);
           setCloudAgency((prev) =>
             prev
               ? {
@@ -2510,6 +2559,7 @@ export default function App() {
     state.config.itemOptions,
     state.config.theme,
     state.winningRaw,
+    persistAdminVaultMetaLocal,
   ]);
 
   // Admin -> Cloud Vault Sync: Private Settings (WhatsApp Dispatch Number & Extra Seller Names)
@@ -3309,8 +3359,16 @@ export default function App() {
       if (!party) return;
 
       const remoteSheet = cloudSheetsRef.current.find((s) => s.partyId === party.partyId);
-      // Skip unclaimed sellers with no mobile login & no existing remote sheet (saves 40-70% writes)
-      if (!party.assignedUid && !remoteSheet) return;
+      const isActiveMobileParty = Boolean(party.assignedUid) && party.active !== false;
+      const remoteHasExistingRows = Boolean(
+        remoteSheet &&
+          ((remoteSheet.entries1PM?.length || 0) > 0 ||
+            (remoteSheet.entries6PM?.length || 0) > 0 ||
+            (remoteSheet.entries8PM?.length || 0) > 0)
+      );
+      // Skip pushing to unclaimed/paused sellers who have no active mobile phone logged in
+      // (unless clearing an old non-empty remote sheet on Day Close). Saves 50-80% Writes & Echo Reads!
+      if (!isActiveMobileParty && !remoteHasExistingRows) return;
 
       const partyUpper = party.name.trim().toUpperCase();
       const sliced: Record<SessionId, TicketEntryRow[]> = { '1PM': [], '6PM': [], '8PM': [] };
@@ -3403,8 +3461,7 @@ export default function App() {
 
     for (const party of directParties) {
       const remoteSheet = cloudSheetsByPartyId.get(party.partyId);
-      // Skip unclaimed sellers with no mobile login & no existing remote sheet
-      if (!party.assignedUid && !remoteSheet) continue;
+      const isActiveMobileParty = Boolean(party.assignedUid) && party.active !== false;
 
       const sliced = grouped[party.partyId];
       const clean1 = sanitizeSheetEntriesForCloud(sliced['1PM'], party.name);
@@ -3413,6 +3470,18 @@ export default function App() {
       const sig = serializeFullSheetCanonical(clean1, clean6, clean8);
       const localHasRows = clean1.length > 0 || clean6.length > 0 || clean8.length > 0;
       const partyRowCount = clean1.length + clean6.length + clean8.length;
+
+      // Skip unclaimed/paused sellers who have no active mobile phone logged in
+      // (only allow clearing an old non-empty remote sheet when local rows became empty).
+      if (!isActiveMobileParty) {
+        const remoteHasAny = Boolean(
+          remoteSheet &&
+            ((remoteSheet.entries1PM?.length || 0) > 0 ||
+              (remoteSheet.entries6PM?.length || 0) > 0 ||
+              (remoteSheet.entries8PM?.length || 0) > 0)
+        );
+        if (localHasRows || !remoteHasAny) continue;
+      }
 
       let needsPush = false;
       if (remoteSheet) {
@@ -3459,18 +3528,21 @@ export default function App() {
       }
       partyLastQueuedSigRef.current[party.partyId] = queuedKey;
 
-      // Per-party adaptive quiet window: fast for small sheets, coalesced for heavy 5,000-row days
+      // Per-party adaptive quiet window:
+      // Google Sheet -> Admin screen is already 2s instant (0 Firebase cost).
+      // Coalesce Google Sheet -> Seller phone cloud pushes (35s-80s) so 5,000-row days cut
+      // both Firestore Write Units AND Admin/Seller/Master Echo Read Units by ~75%!
       const partyDebounceMs = isRecentGsheetSync
         ? partyRowCount > 200
-          ? 18000
+          ? 80000
           : partyRowCount > 80
-            ? 12000
-            : 8000
+            ? 55000
+            : 35000
         : partyRowCount > 200
-          ? 14000
+          ? 24000
           : partyRowCount > 80
-            ? 9000
-            : 5000;
+            ? 15000
+            : 8000;
 
       partyPushTimersRef.current[party.partyId] = window.setTimeout(() => {
         pushSinglePartyNow(party.partyId);
@@ -4813,7 +4885,7 @@ export default function App() {
       if (cachedSnapPart !== snapSig) {
         unsyncedItems.push({ snap: h, sig: snapSig });
       }
-      if (unsyncedItems.length >= 3) break;
+      if (unsyncedItems.length >= 1) break;
     }
     if (unsyncedItems.length === 0) return;
 

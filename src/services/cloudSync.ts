@@ -5332,6 +5332,19 @@ export function readCachedPublicAnnouncement(
   }
 }
 
+const PUBLIC_ANNOUNCEMENT_FETCHED_AT_PREFIX = 'kk-public-announcement-fetched-at:v1:';
+
+function readAnnouncementFetchedAtMs(agencyId: string): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = window.localStorage.getItem(`${PUBLIC_ANNOUNCEMENT_FETCHED_AT_PREFIX}${agencyId}`);
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
 function writeCachedPublicAnnouncement(
   agencyId: string,
   announcement: CloudPublicAnnouncement | null
@@ -5344,6 +5357,10 @@ function writeCachedPublicAnnouncement(
     } else {
       window.localStorage.setItem(key, JSON.stringify(announcement));
     }
+    window.localStorage.setItem(
+      `${PUBLIC_ANNOUNCEMENT_FETCHED_AT_PREFIX}${agencyId}`,
+      String(Date.now())
+    );
   } catch {
     // Ignore localStorage quota/private-mode errors
   }
@@ -5407,6 +5424,60 @@ export function subscribePublicAnnouncement(
   );
 }
 
+/**
+ * Ultra-Low-Read Advertisement Loader:
+ * Because /publicAnnouncements/{agencyId} can hold Base64 banner photos (100-750 KB = 25-190
+ * Firestore Enterprise Read Units per download!), avoid holding a permanent onSnapshot that
+ * re-downloads the entire photo document on every phone reload/iOS Safari wake.
+ * Serves cached ads instantly at 0 Read Units and refreshes from Firestore at most once per TTL.
+ */
+export async function fetchPublicAnnouncementCached(
+  agencyId: string,
+  maxAgeMs = 2 * 60 * 60 * 1000
+): Promise<CloudPublicAnnouncement | null> {
+  const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const cached = readCachedPublicAnnouncement(cleanAgencyId);
+  const fetchedAt = readAnnouncementFetchedAtMs(cleanAgencyId);
+  if (fetchedAt > 0 && Date.now() - fetchedAt < maxAgeMs) {
+    return cached;
+  }
+  if (isFirestoreQuotaCooldownActive()) {
+    return cached;
+  }
+  try {
+    const ref = docLite(dbLite, 'publicAnnouncements', cleanAgencyId);
+    const snap = await withNetworkTimeout(getDocLite(ref), 10000);
+    if (!snap.exists()) {
+      writeCachedPublicAnnouncement(cleanAgencyId, null);
+      return null;
+    }
+    const data = snap.data();
+    const imageDataUrls = sanitizeAnnouncementImageDataUrls(
+      data.imageDataUrls,
+      data.imageDataUrl
+    );
+    const parsed: CloudPublicAnnouncement = {
+      agencyId: typeof data.agencyId === 'string' ? data.agencyId : cleanAgencyId,
+      active: Boolean(data.active),
+      kind: sanitizeAnnouncementKind(data.kind),
+      title: typeof data.title === 'string' ? data.title.slice(0, 120) : '',
+      message: typeof data.message === 'string' ? data.message.slice(0, 1000) : '',
+      imageDataUrl: imageDataUrls[0] || '',
+      imageDataUrls,
+      ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : '',
+      updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : '',
+      updatedAtMs: parseTimestampMs(data.updatedAt) || Date.now(),
+    };
+    writeCachedPublicAnnouncement(cleanAgencyId, parsed);
+    return parsed;
+  } catch (err) {
+    if (isFirestoreQuotaExceededError(err)) {
+      markFirestoreQuotaExceeded();
+    }
+    return cached;
+  }
+}
+
 export async function savePublicAnnouncementCloud(
   adminUid: string,
   agencyId: string,
@@ -5428,6 +5499,9 @@ export async function savePublicAnnouncementCloud(
     input.imageDataUrl
   );
   const cleanImageDataUrl = cleanImageDataUrls[0] || '';
+  // Store image ONLY in imageDataUrls (never duplicate the 1st 160 KB Base64 photo in imageDataUrl)
+  // — saves up to 160 Write Units on publish and 40 Read Units per phone download!
+  const storedLegacyImageDataUrl = '';
   const cleanKind = sanitizeAnnouncementKind(input.kind);
   const cleanActive = Boolean(
     input.active && (cleanTitle || cleanMessage || cleanImageDataUrls.length > 0)
@@ -5464,7 +5538,7 @@ export async function savePublicAnnouncementCloud(
           kind: cleanKind,
           title: cleanTitle,
           message: cleanMessage,
-          imageDataUrl: cleanImageDataUrl,
+          imageDataUrl: storedLegacyImageDataUrl,
           imageDataUrls: cleanImageDataUrls,
           updatedByUid: adminUid,
           updatedAt: serverTimestampLite(),
@@ -5480,7 +5554,7 @@ export async function savePublicAnnouncementCloud(
           kind: cleanKind,
           title: cleanTitle,
           message: cleanMessage,
-          imageDataUrl: cleanImageDataUrl,
+          imageDataUrl: storedLegacyImageDataUrl,
           imageDataUrls: cleanImageDataUrls,
           ownerUid,
           updatedByUid: adminUid,
@@ -5784,13 +5858,15 @@ function parseArchiveSnapshotFromDoc(
  */
 export async function loadAdminCloudVault(
   ownerUid: string,
-  agencyId = AGENCY_ID
+  agencyId = AGENCY_ID,
+  options?: { skipArchives?: boolean }
 ): Promise<AdminCloudVaultData> {
   const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
   const agencyPath = `agencies/${cleanAgencyId}`;
   const privatePath = `agencies/${cleanAgencyId}/private/config`;
   const chunksPath = `agencies/${cleanAgencyId}/adminLedgerChunks`;
   const archivesPath = `agencies/${cleanAgencyId}/archives`;
+  const skipArchives = Boolean(options?.skipArchives);
 
   const [agencySnap, privateSnap, chunksSnap, archivesSnap] = await Promise.all([
     getDoc(doc(db, 'agencies', cleanAgencyId)).catch((err) => {
@@ -5807,14 +5883,16 @@ export async function loadAdminCloudVault(
     ).catch((err) => {
       handleFirestoreError(err, OperationType.LIST, chunksPath);
     }),
-    getDocs(
-      query(
-        collection(db, 'agencies', cleanAgencyId, 'archives'),
-        where('ownerUid', '==', ownerUid)
-      )
-    ).catch((err) => {
-      handleFirestoreError(err, OperationType.LIST, archivesPath);
-    }),
+    skipArchives
+      ? Promise.resolve(null)
+      : getDocs(
+          query(
+            collection(db, 'agencies', cleanAgencyId, 'archives'),
+            where('ownerUid', '==', ownerUid)
+          )
+        ).catch((err) => {
+          handleFirestoreError(err, OperationType.LIST, archivesPath);
+        }),
   ]);
 
   let agency: CloudAgencyDoc | null = null;

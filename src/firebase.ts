@@ -1000,7 +1000,21 @@ async function testConnection(attempt = 0) {
     return;
   }
   try {
+    if (typeof window !== 'undefined' && attempt === 0) {
+      if (window.sessionStorage.getItem('kk-fb-conn-ok:v1') === '1') {
+        return;
+      }
+    }
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
+  try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    try {
+      window.sessionStorage.setItem('kk-fb-conn-ok:v1', '1');
+    } catch {
+      // Ignore sessionStorage restrictions
+    }
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       if (attempt < 1) {
@@ -1015,10 +1029,9 @@ async function testConnection(attempt = 0) {
   }
 }
 
-if (typeof window !== 'undefined') {
-  window.addEventListener('online', () => {
-    void recoverFirestoreNetwork();
-  });
-}
+// Note: Do NOT call recoverFirestoreNetwork() (disableNetwork + enableNetwork) on every
+// window 'online' event — with memoryLocalCache(), tearing down the transport forces EVERY
+// active onSnapshot listener to re-download 100% of its collections from Firestore server.
+// Firestore's SDK already reconnects automatically without discarding active watch targets.
 
 void testConnection();

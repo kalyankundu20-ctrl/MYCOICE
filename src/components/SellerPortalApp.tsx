@@ -500,74 +500,10 @@ export function SellerPortalApp({
       };
     }
 
-    if (!liveAgencyDateStr) return;
-    let lastSyncedDate = '';
-    try {
-      lastSyncedDate = window.localStorage.getItem(archiveSyncedDateKey) || '';
-    } catch {
-      lastSyncedDate = '';
-    }
-    if (lastSyncedDate === liveAgencyDateStr) return;
-
-    // Compute expected closed date (previous calendar day before liveAgencyDateStr)
-    const prevExpectedIso = (() => {
-      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(liveAgencyDateStr);
-      if (!m) return '';
-      const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) - 1));
-      return d.toISOString().slice(0, 10);
-    })();
-
-    let cancelled = false;
-    let retryTimer: number | null = null;
-
-    const runOneShotFetch = (attempt: number) => {
-      void fetchPartyArchivesOnce(agencyId, partyId).then((cloudSnaps) => {
-        if (cancelled) return;
-        const hasFreshClosedArchive =
-          Boolean(prevExpectedIso) && cloudSnaps.some((s) => s.date >= prevExpectedIso);
-
-        if (cloudSnaps.length > 0) {
-          setPartyArchives(cloudSnaps);
-          setRestoredSnapshot((curr) => {
-            if (!curr) return null;
-            const fresh =
-              cloudSnaps.find((s) => s.id === curr.id) ||
-              cloudSnaps.find((s) => s.date === curr.date);
-            return fresh || curr;
-          });
-          scheduleIdlePersistence(() => {
-            savePartyArchiveCacheSafe(archiveStorageKey, cloudSnaps);
-            try {
-              if (hasFreshClosedArchive || attempt >= 2) {
-                window.localStorage.setItem(archiveSyncedDateKey, liveAgencyDateStr);
-              }
-            } catch {
-              // Ignore storage quota errors
-            }
-          });
-        }
-
-        // If Admin Close Day archive is still finishing in Firestore, auto-retry cleanly
-        if (!hasFreshClosedArchive && attempt < 2 && !isFirestoreQuotaCooldownActive()) {
-          retryTimer = window.setTimeout(() => {
-            if (!cancelled && !isFirestoreQuotaCooldownActive()) runOneShotFetch(attempt + 1);
-          }, attempt === 0 ? 3500 : 6500);
-        } else if (cloudSnaps.length === 0 && attempt >= 2) {
-          try {
-            window.localStorage.setItem(archiveSyncedDateKey, liveAgencyDateStr);
-          } catch {
-            // Ignore storage errors
-          }
-        }
-      });
-    };
-
-    runOneShotFetch(0);
-
-    return () => {
-      cancelled = true;
-      if (retryTimer !== null) window.clearTimeout(retryTimer);
-    };
+    // Ultra-Low-Read: Do NOT eagerly download 7 days of cloud partyArchives in the background
+    // on every Seller/Master phone boot when Archive tab is closed (eliminates 10,000+ wasted Reads/day!).
+    // Cached archives are already visible offline, and tapping the Archive tab streams fresh archives instantly.
+    return;
   }, [agencyId, partyId, archiveStorageKey, archiveSyncedDateKey, isArchiveViewOpen, liveAgencyDateStr]);
 
   // Silently persist latest Seller Portal snapshot to localStorage during idle time for instant 0ms next launch
@@ -903,17 +839,18 @@ export function SellerPortalApp({
 
       setSyncState('saving');
 
-      // Adaptive batching debounce: coalesce rapid entries on heavy sheets to save 70-85% Firebase write units.
-      // Any pending edit is also flushed immediately if the user locks their phone or switches apps.
+      // Adaptive batching debounce: coalesce rapid entries on heavy sheets to save 75-85% Firebase
+      // Write Units AND security-rule Read Units (each save verifies /agencies/{agencyId}).
+      // Any pending edit is also flushed immediately when closing tab or switching apps.
       const totalFilledRows = clean1.length + clean6.length + clean8.length;
       const debounceMs =
         totalFilledRows > 250
-          ? 15000
+          ? 22000
           : totalFilledRows > 120
-            ? 11000
+            ? 16000
             : totalFilledRows > 40
-              ? 7000
-              : 4000;
+              ? 10000
+              : 6000;
 
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;

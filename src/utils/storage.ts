@@ -103,26 +103,42 @@ function countSnapshotRows(snaps: AppState['history'] | undefined): number {
 export function writeLocalStorageSafe(state: AppState, updatedAt: number): void {
   if (typeof window === 'undefined') return;
 
-  // At high row counts (e.g. 2,000–30,000+ rows across 1PM/6PM/8PM), synchronous JSON.stringify
-  // blocks the main thread and risks exceeding localStorage's ~5MB quota. IndexedDB persists the
-  // full state asynchronously with a newer updatedAt and always wins on recovery!
+  // At high row counts (1,200+ rows across 1PM/6PM/8PM), IndexedDB persists 100% of full live rows
+  // and 30-day archive history asynchronously without hitting localStorage's ~5MB quota!
+  // Keeping localStorage lean (<500KB) ensures critical sync-watermark metadata keys
+  // (kk-admin-vault-meta, kk-synced-party-archive-dates, Google Sheets config) NEVER fail to save.
   const totalEntryRows =
     (state.entries?.['1PM']?.length || 0) +
     (state.entries?.['6PM']?.length || 0) +
     (state.entries?.['8PM']?.length || 0);
-  if (totalEntryRows > 2200) {
+  if (totalEntryRows > 1200) {
+    // Keep lightweight non-entry metadata fresh in localStorage while IndexedDB holds full rows + history
+    try {
+      const litePayload: PersistedEnvelope = {
+        state: {
+          ...state,
+          entries: { '1PM': [], '6PM': [], '8PM': [] },
+          history: [],
+          recycleBin: [],
+        },
+        updatedAt: Math.max(0, updatedAt - 1),
+        historyTruncated: true,
+      };
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(litePayload));
+    } catch {
+      // Ignore storage quota errors
+    }
     return;
   }
 
-  // Never synchronously JSON.stringify huge 30-day archive history arrays into localStorage
-  // (IndexedDB stores 100% of full history & recycleBin asynchronously without blocking UI!).
+  // Never dump large history arrays into localStorage (IndexedDB stores 100% of full history & recycleBin).
   const historyRows = countSnapshotRows(state.history);
   const recycleRows = countSnapshotRows(state.recycleBin);
-  const shouldCompactHistory = historyRows + recycleRows > 1200;
+  const shouldCompactHistory = historyRows + recycleRows > 250;
   const compactForLocal: AppState = shouldCompactHistory
     ? {
         ...state,
-        history: (state.history || []).slice(0, 2),
+        history: [],
         recycleBin: [],
       }
     : state;
