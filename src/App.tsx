@@ -578,16 +578,14 @@ export default function App() {
           (next.entries['1PM']?.length || 0) +
           (next.entries['6PM']?.length || 0) +
           (next.entries['8PM']?.length || 0);
-        const delayMs = totalRows > 3000 ? 650 : totalRows > 300 ? 250 : 60;
+        const delayMs = totalRows > 3000 ? 220 : totalRows > 300 ? 120 : 35;
         if (persistTimerRef.current !== null) {
           window.clearTimeout(persistTimerRef.current);
         }
         persistTimerRef.current = window.setTimeout(() => {
           persistTimerRef.current = null;
-          scheduleIdlePersistence(() => {
-            writeLocalStorageSafe(latestStateRef.current, lastSavedAtRef.current);
-            void writeIndexedDbEnvelope(latestStateRef.current, lastSavedAtRef.current);
-          });
+          writeLocalStorageSafe(latestStateRef.current, lastSavedAtRef.current);
+          void writeIndexedDbEnvelope(latestStateRef.current, lastSavedAtRef.current);
         }, delayMs);
         return next;
       });
@@ -2169,7 +2167,7 @@ export default function App() {
       if (
         document.visibilityState === 'hidden' &&
         pendingTimer !== null &&
-        Date.now() - lastOwnLedgerFlushAtRef.current >= 45000
+        Date.now() - lastOwnLedgerFlushAtRef.current >= 8000
       ) {
         runLedgerChunkSync();
       }
@@ -2858,9 +2856,19 @@ export default function App() {
       const localHasRows = clean1.length > 0 || clean6.length > 0 || clean8.length > 0;
 
       if (remoteSheet) {
+        // SAFETY SHIELD: Never let Admin overwrite a Master/Sub-Master's newly arrived sheet
+        // before Admin's live listener has merged it into local state!
+        if (!sheetsHydratedOnceRef.current) return;
         const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], party.name);
         const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], party.name);
         const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], party.name);
+        const remoteSigNow = serializeFullSheetCanonical(rem1, rem6, rem8);
+        if (
+          remoteSheet.updatedByUid !== adminUid &&
+          lastCloudSheetSigRef.current[party.partyId] !== remoteSigNow
+        ) {
+          return;
+        }
         const remoteHasRows = rem1.length > 0 || rem6.length > 0 || rem8.length > 0;
         const dateChanged = Boolean(
           remoteSheet.date !== liveState.date && (localHasRows || remoteHasRows)
@@ -3442,11 +3450,32 @@ export default function App() {
         );
       };
 
+      const countEnvFilledRows = (entriesObj: AppState['entries'] | undefined): number => {
+        if (!entriesObj) return 0;
+        let count = 0;
+        for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
+          const rows = entriesObj[sid] || [];
+          for (let i = 0; i < rows.length; i += 1) {
+            if (!isRowBlank(rows[i])) count += 1;
+          }
+        }
+        return count;
+      };
+
+      const lsFilled = countEnvFilledRows(lsEnv?.state?.entries);
+      const idbFilled = countEnvFilledRows(idbEnv?.state?.entries);
+      const liveFilled = countEnvFilledRows(latestStateRef.current.entries);
+
       let winner = lsEnv;
-      // Prefer IndexedDB when newer OR when localStorage had to truncate archives due to size/quota
+      // HARD DATA-LOSS SHIELD: Prefer IndexedDB whenever:
+      // 1) localStorage truncated entries or had 0 entries while IndexedDB has saved rows, OR
+      // 2) IndexedDB is newer, OR
+      // 3) localStorage truncated history and IndexedDB is at least as fresh.
       if (
         idbEnv &&
         (!winner ||
+          Boolean(lsEnv?.entriesTruncated) ||
+          (lsFilled === 0 && idbFilled > 0 && idbEnv.updatedAt >= (lsEnv?.updatedAt || 0) - 5000) ||
           idbEnv.updatedAt > winner.updatedAt ||
           (Boolean(lsEnv?.historyTruncated) && idbEnv.updatedAt >= winner.updatedAt))
       ) {
@@ -3458,7 +3487,15 @@ export default function App() {
         newestVault = idbVault;
       }
 
-      if (winner && (winner.updatedAt > lastSavedAtRef.current || (winner === idbEnv && Boolean(lsEnv?.historyTruncated)))) {
+      const winnerFilled = countEnvFilledRows(winner?.state?.entries);
+      // NEVER let a truncated/empty localStorage shell overwrite non-empty in-memory Admin rows!
+      const shouldApplyWinner =
+        Boolean(winner) &&
+        !(liveFilled > 0 && winnerFilled === 0 && Boolean(winner?.entriesTruncated || winner?.historyTruncated)) &&
+        (winner!.updatedAt > lastSavedAtRef.current ||
+          (winner === idbEnv && (Boolean(lsEnv?.historyTruncated) || Boolean(lsEnv?.entriesTruncated) || (liveFilled === 0 && idbFilled > 0))));
+
+      if (winner && shouldApplyWinner) {
         const normalized = normalizeLoadedState(winner.state);
         const restoredSellers =
           newestVault && newestVault.sellers.length > 0
@@ -3568,7 +3605,8 @@ export default function App() {
     });
 
     const flushCurrent = () => {
-      const ts = Math.max(Date.now(), lastSavedAtRef.current);
+      // Preserve true lastSavedAtRef (NEVER artificially bump timestamp ahead of IndexedDB!)
+      const ts = lastSavedAtRef.current > 0 ? lastSavedAtRef.current : Date.now();
       lastSavedAtRef.current = ts;
       flushPersistNow();
       if (latestStateRef.current.sellers.length > 0) {
@@ -3579,9 +3617,9 @@ export default function App() {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         flushCurrent();
-      } else if (document.visibilityState === 'visible') {
-        void syncFromNewestStore();
       }
+      // Note: Do NOT re-read storage on visibilityState === 'visible' in the same live tab;
+      // in-memory React state is already the newest source of truth (prevents iOS resume race).
     };
 
     const handlePageShow = (e: PageTransitionEvent) => {

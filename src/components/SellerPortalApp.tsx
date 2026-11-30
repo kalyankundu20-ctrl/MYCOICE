@@ -506,12 +506,10 @@ export function SellerPortalApp({
     return;
   }, [agencyId, partyId, archiveStorageKey, archiveSyncedDateKey, isArchiveViewOpen, liveAgencyDateStr]);
 
-  // Silently persist latest Seller Portal snapshot to localStorage during idle time for instant 0ms next launch
+  // Persist latest Seller Portal snapshot to localStorage immediately on updates for 0ms relaunch & zero data loss on iOS minimize
   useEffect(() => {
     if (!party) return;
-    return scheduleIdlePersistence(() => {
-      writeSellerBootCache(agencyId, partyId, agency, party, entries, dirtyLocalRef.current);
-    }, 600);
+    writeSellerBootCache(agencyId, partyId, agency, party, entries, dirtyLocalRef.current);
   }, [agencyId, partyId, agency, party, entries, syncState]);
 
   const lastLoadedPartyKeyRef = useRef<string>('');
@@ -608,8 +606,9 @@ export function SellerPortalApp({
           sanitizeSheetEntriesForCloud(next8, sName)
         );
 
-        // If Seller has unsaved local entries while Admin pushes rows, merge Admin's admin:: rows without losing Seller's entries
-        if (dirtyLocalRef.current && sheetDoc.updatedByUid !== uid) {
+        // If Seller/Master has unsaved local entries (e.g. minimized before save completed),
+        // NEVER overwrite their local rows with an older remote snapshot — merge Admin's admin:: rows safely!
+        if (dirtyLocalRef.current) {
           const mergeAdminIntoLocal = (
             localRows: TicketEntryRow[],
             remoteRows: TicketEntryRow[]
@@ -839,18 +838,15 @@ export function SellerPortalApp({
 
       setSyncState('saving');
 
-      // Ultra-low Firebase quota adaptive batching: coalesce rapid entries & WhatsApp copy-pastes
-      // on heavy sheets to save 80-90% Firestore Write Units AND security-rule Read Units.
-      // Entries are saved locally immediately and flushed automatically when closing the app.
+      // Fast real-time delivery to Admin (~1.2s-3s) while still coalescing rapid keystrokes
+      // & WhatsApp copy-pastes into 1 single Firestore write (zero Firebase quota spam!).
       const totalFilledRows = clean1.length + clean6.length + clean8.length;
       const debounceMs =
-        totalFilledRows > 250
-          ? 40000
-          : totalFilledRows > 120
-            ? 28000
-            : totalFilledRows > 40
-              ? 18000
-              : 10000;
+        totalFilledRows > 200
+          ? 3000
+          : totalFilledRows > 50
+            ? 2000
+            : 1200;
 
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
@@ -860,20 +856,43 @@ export function SellerPortalApp({
     [flushCloudSave]
   );
 
-  // Flush pending debounced seller edits when closing tab (immediate) or switching apps (throttled to 30s
-  // so rapid WhatsApp <-> Seller copy-paste switching batches into 1 Firestore write instead of 10!).
+  // Auto-push any unsaved local entries recovered from boot cache once agency & party are ready
   useEffect(() => {
-    let lastVisibilityFlushAt = 0;
+    if (!agency || !party || !dirtyLocalRef.current) return;
+    if (pendingSaveTimerRef.current !== null) return;
+    if (isFirestoreQuotaCooldownActive()) return;
+    const timer = window.setTimeout(() => {
+      if (dirtyLocalRef.current && pendingSaveTimerRef.current === null && !isFirestoreQuotaCooldownActive()) {
+        void flushCloudSave(latestEntriesRef.current);
+      }
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [agency, party, flushCloudSave]);
+
+  // Flush pending debounced seller edits IMMEDIATELY when minimizing or closing app
+  // (0 writes when nothing changed; 100% instant delivery to Admin when Master/Sub-Master switches apps!)
+  useEffect(() => {
     const flushPendingBeforeLeave = () => {
-      if (!dirtyLocalRef.current || pendingSaveTimerRef.current === null) return;
+      if (partyRef.current) {
+        writeSellerBootCache(
+          agencyId,
+          partyId,
+          agencyRef.current,
+          partyRef.current,
+          latestEntriesRef.current,
+          dirtyLocalRef.current
+        );
+      }
+      if (!dirtyLocalRef.current) return;
       if (isFirestoreQuotaCooldownActive()) return;
-      window.clearTimeout(pendingSaveTimerRef.current);
-      pendingSaveTimerRef.current = null;
-      lastVisibilityFlushAt = Date.now();
+      if (pendingSaveTimerRef.current !== null) {
+        window.clearTimeout(pendingSaveTimerRef.current);
+        pendingSaveTimerRef.current = null;
+      }
       void flushCloudSave(latestEntriesRef.current);
     };
     const handleVisibility = () => {
-      if (document.visibilityState === 'hidden' && Date.now() - lastVisibilityFlushAt >= 30000) {
+      if (document.visibilityState === 'hidden') {
         flushPendingBeforeLeave();
       }
     };
@@ -883,7 +902,7 @@ export function SellerPortalApp({
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('pagehide', flushPendingBeforeLeave);
     };
-  }, [flushCloudSave]);
+  }, [agencyId, partyId, flushCloudSave]);
 
   const handleManualRetrySync = useCallback(() => {
     AppSounds.tap();
@@ -918,6 +937,11 @@ export function SellerPortalApp({
     const normalized = normalizeSellerRows(rawNextRows, sellerName);
     setEntries((prev) => {
       const next = { ...prev, [sessionId]: normalized };
+      latestEntriesRef.current = next;
+      // Synchronous local backup BEFORE cloud save so minimizing/closing app NEVER loses rows
+      if (partyRef.current) {
+        writeSellerBootCache(agencyId, partyId, agencyRef.current, partyRef.current, next, true);
+      }
       scheduleCloudSave(next, sessionId);
       return next;
     });

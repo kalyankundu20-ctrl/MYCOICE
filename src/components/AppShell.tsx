@@ -244,9 +244,9 @@ export const AppShell = memo(function AppShell({
       <div className="relative z-10 flex-1 min-w-0 h-full flex flex-col overflow-hidden">
         {/* Executive Full-App Top Bar */}
         <header className="shrink-0 z-30 kk-brand-gradient kk-header-bar text-white border-b border-black/15 dark:border-slate-700/40 pt-[env(safe-area-inset-top)]">
-          <div className="min-h-[58px] sm:min-h-[64px] py-1.5 sm:py-2 px-2 min-[390px]:px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-2">
-            {/* Left Brand Cluster: Logo + Agency Name/Date + Animated Maa Kali PNG */}
-            <div className="flex items-center gap-1.5 min-[390px]:gap-2 sm:gap-3 min-w-0 flex-1">
+          <div className="min-h-[58px] sm:min-h-[64px] py-1.5 sm:py-2 px-2 min-[390px]:px-2.5 sm:px-6 grid grid-cols-[1fr_auto_1fr] lg:flex items-center justify-between gap-1.5 sm:gap-2">
+            {/* Left Brand Cluster: KK Logo + Agency Name/Date */}
+            <div className="flex items-center gap-1.5 min-[390px]:gap-2 sm:gap-3 min-w-0">
               <button
                 type="button"
                 onClick={() => handleNavClick('Seller Bill')}
@@ -266,7 +266,7 @@ export const AppShell = memo(function AppShell({
                 <button
                   type="button"
                   onClick={() => handleNavClick('Seller Bill')}
-                  className="lg:hidden text-left text-[15.5px] min-[390px]:text-[16.5px] sm:text-xl font-extrabold tracking-[-0.02em] text-white leading-tight whitespace-nowrap cursor-pointer"
+                  className="lg:hidden text-left text-[15px] min-[390px]:text-[16px] sm:text-xl font-extrabold tracking-[-0.02em] text-white leading-tight whitespace-nowrap cursor-pointer"
                 >
                   KK Agency
                 </button>
@@ -284,7 +284,7 @@ export const AppShell = memo(function AppShell({
 
                 <label
                   title="Change billing date"
-                  className="group relative self-start sm:self-auto inline-flex items-center gap-1 sm:gap-1.5 sm:px-2 py-0 sm:py-1 text-[11px] min-[390px]:text-[11.5px] sm:text-[13.5px] font-bold font-sans tabular-nums tracking-[0.01em] text-white/88 hover:text-white sm:hover:bg-white/10 rounded-md cursor-pointer whitespace-nowrap shrink-0 leading-tight"
+                  className="group relative self-start sm:self-auto inline-flex items-center gap-1 sm:gap-1.5 sm:px-2 py-0 sm:py-1 text-[10.5px] min-[390px]:text-[11px] sm:text-[13.5px] font-bold font-sans tabular-nums tracking-[0.01em] text-white/88 hover:text-white sm:hover:bg-white/10 rounded-md cursor-pointer whitespace-nowrap shrink-0 leading-tight"
                 >
                   <Calendar
                     className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-amber-300"
@@ -305,40 +305,16 @@ export const AppShell = memo(function AppShell({
                   />
                 </label>
               </div>
-
-              {/* Advertisement / Broadcast Button swapped into Maa Tara position beside KK Agency */}
-              {onOpenAnnouncement && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    AppSounds.tap();
-                    onOpenAnnouncement();
-                  }}
-                  aria-label="Advertisement & Urgent Message"
-                  title="Advertisement, Offer & Urgent Message"
-                  className="lg:hidden relative inline-flex items-center justify-center gap-1 w-9 min-[390px]:w-9.5 sm:w-auto h-9 min-[390px]:h-9.5 sm:h-10 sm:px-3 text-xs font-extrabold text-amber-200 bg-amber-400/16 hover:bg-amber-400/26 border border-amber-300/35 rounded-xl transition-colors duration-100 whitespace-nowrap shrink-0 ml-0.5 cursor-pointer shadow-xs"
-                >
-                  <Megaphone className="w-[17px] h-[17px] shrink-0 text-amber-300" aria-hidden="true" />
-                  <span className="hidden sm:inline">Ad</span>
-                  {announcementActive && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-300 animate-pulse"
-                    />
-                  )}
-                </button>
-              )}
             </div>
 
-            {/* Right Action Cluster: Maa Tara (swapped) · Sheet · IDs · Settings */}
-            <div className="flex items-center gap-1 min-[390px]:gap-1.5 sm:gap-2 shrink-0">
-              {/* Tappable Animated Maa Tara Emblem (triggers full-screen 🌺 shower + Bengali "জয় মা তারা" voice) */}
+            {/* Center Emblem (Mobile/Tablet): Animated Maa Tara Logo dead-center */}
+            <div className="lg:hidden flex items-center justify-center shrink-0 px-0.5">
               <button
                 type="button"
                 onClick={triggerMaaTaraBlessing}
                 aria-label="জয় মা তারা"
                 title="জয় মা তারা"
-                className="lg:hidden kk-kali-emblem w-9 h-9 min-[390px]:w-9.5 min-[390px]:h-9.5 sm:w-10 sm:h-10 shrink-0 cursor-pointer rounded-full focus:outline-none"
+                className="kk-kali-emblem w-9.5 h-9.5 min-[390px]:w-10 min-[390px]:h-10 sm:w-11 sm:h-11 shrink-0 cursor-pointer rounded-full focus:outline-none"
               >
                 <span className="kk-kali-aura" aria-hidden="true" />
                 <span className="kk-kali-rays" aria-hidden="true" />
@@ -349,7 +325,10 @@ export const AppShell = memo(function AppShell({
                   className="kk-kali-img"
                 />
               </button>
+            </div>
 
+            {/* Right Action Cluster: Ad · IDs · Settings (uniformly matched height & spacing) */}
+            <div className="flex items-center justify-end gap-1 min-[390px]:gap-1.5 sm:gap-2 shrink-0">
               {onOpenAnnouncement && (
                 <button
                   type="button"
@@ -359,10 +338,10 @@ export const AppShell = memo(function AppShell({
                   }}
                   aria-label="Advertisement & Urgent Message"
                   title="Advertisement, Offer & Urgent Message"
-                  className="hidden lg:inline-flex relative items-center justify-center gap-1 h-10 px-3 text-xs font-extrabold text-amber-200 bg-amber-400/16 hover:bg-amber-400/26 border border-amber-300/35 rounded-xl transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+                  className="relative inline-flex items-center justify-center gap-1 w-9 min-[390px]:w-9.5 sm:w-auto h-9 min-[390px]:h-9.5 sm:h-10 sm:px-3 text-xs font-extrabold text-amber-200 bg-amber-400/16 hover:bg-amber-400/26 border border-amber-300/35 rounded-xl transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
                 >
-                  <Megaphone className="w-[17px] h-[17px] shrink-0 text-amber-300" aria-hidden="true" />
-                  <span>Ad</span>
+                  <Megaphone className="w-[16px] h-[16px] min-[390px]:w-[17px] min-[390px]:h-[17px] shrink-0 text-amber-300" aria-hidden="true" />
+                  <span className="hidden sm:inline">Ad</span>
                   {announcementActive && (
                     <span
                       aria-hidden="true"
@@ -402,7 +381,7 @@ export const AppShell = memo(function AppShell({
                 title="Agency Settings"
                 className="inline-flex items-center justify-center gap-1.5 w-9 min-[390px]:w-9.5 sm:w-auto h-9 min-[390px]:h-9.5 sm:h-10 sm:px-3.5 text-xs sm:text-sm font-bold text-white bg-white/18 hover:bg-white/28 border border-white/30 rounded-xl transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
               >
-                <SlidersHorizontal className="w-[17px] h-[17px] shrink-0" aria-hidden="true" />
+                <SlidersHorizontal className="w-[16px] h-[16px] min-[390px]:w-[17px] min-[390px]:h-[17px] shrink-0" aria-hidden="true" />
                 <span className="hidden sm:inline">Settings</span>
               </button>
             </div>

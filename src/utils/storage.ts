@@ -1,4 +1,4 @@
-import { AppState, Seller } from '../types/ledger';
+import { AppState, Seller, SessionId, TicketEntryRow } from '../types/ledger';
 
 export const STORAGE_KEY = 'kk-agency-ledger-v1';
 export const PERMANENT_SELLERS_KEY = 'kk-agency-permanent-sellers-v1';
@@ -7,15 +7,79 @@ const IDB_STORE = 'state';
 const IDB_KEY = 'current';
 const IDB_SELLERS_KEY = 'permanent_sellers';
 
+type CompactEntryTuple = [string, string, string, string, string, string, string];
+
 export interface PersistedEnvelope {
   state: AppState;
   updatedAt: number;
   historyTruncated?: boolean;
+  entriesTruncated?: boolean;
+  compactEntries?: Record<SessionId, CompactEntryTuple[]>;
 }
 
 export interface PermanentSellersEnvelope {
   sellers: Seller[];
   updatedAt: number;
+}
+
+function encodeCompactEntries(
+  entries: AppState['entries'] | undefined
+): Record<SessionId, CompactEntryTuple[]> {
+  const pack = (rows: TicketEntryRow[] | undefined): CompactEntryTuple[] => {
+    if (!Array.isArray(rows)) return [];
+    const out: CompactEntryTuple[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r) continue;
+      if (
+        !r.name?.trim() &&
+        !r.item?.trim() &&
+        !r.start?.trim() &&
+        !r.end?.trim() &&
+        !r.qtyOverride?.trim() &&
+        !r.rangeOverride?.trim()
+      ) {
+        continue;
+      }
+      out.push([
+        r.id || '',
+        r.name || '',
+        r.item || '',
+        r.start || '',
+        r.end || '',
+        r.qtyOverride || '',
+        r.rangeOverride || '',
+      ]);
+    }
+    return out;
+  };
+  return {
+    '1PM': pack(entries?.['1PM']),
+    '6PM': pack(entries?.['6PM']),
+    '8PM': pack(entries?.['8PM']),
+  };
+}
+
+function decodeCompactEntries(
+  compact: Partial<Record<SessionId, CompactEntryTuple[]>> | undefined
+): Record<SessionId, TicketEntryRow[]> {
+  const unpack = (list: CompactEntryTuple[] | undefined, sid: SessionId): TicketEntryRow[] => {
+    if (!Array.isArray(list)) return [];
+    return list.map((t, idx) => ({
+      id: (t && t[0]) || `row-${sid}-${idx}`,
+      name: (t && t[1]) || '',
+      item: (t && t[2]) || '',
+      start: (t && t[3]) || '',
+      end: (t && t[4]) || '',
+      qtyOverride: (t && t[5]) || '',
+      rangeOverride: (t && t[6]) || '',
+    }));
+  };
+  return {
+    '1PM': unpack(compact?.['1PM'], '1PM'),
+    '6PM': unpack(compact?.['6PM'], '6PM'),
+    '8PM': unpack(compact?.['8PM'], '8PM'),
+  };
 }
 
 export function requestPersistentStorage(): void {
@@ -103,38 +167,60 @@ function countSnapshotRows(snaps: AppState['history'] | undefined): number {
 export function writeLocalStorageSafe(state: AppState, updatedAt: number): void {
   if (typeof window === 'undefined') return;
 
-  // At high row counts (1,200+ rows across 1PM/6PM/8PM), IndexedDB persists 100% of full live rows
-  // and 30-day archive history asynchronously without hitting localStorage's ~5MB quota!
-  // Keeping localStorage lean (<500KB) ensures critical sync-watermark metadata keys
-  // (kk-admin-vault-meta, kk-synced-party-archive-dates, Google Sheets config) NEVER fail to save.
+  // Never dump large history arrays into localStorage (IndexedDB stores 100% of full history & recycleBin).
   const totalEntryRows =
     (state.entries?.['1PM']?.length || 0) +
     (state.entries?.['6PM']?.length || 0) +
     (state.entries?.['8PM']?.length || 0);
-  if (totalEntryRows > 1200) {
-    // Keep lightweight non-entry metadata fresh in localStorage while IndexedDB holds full rows + history
+  const historyRows = countSnapshotRows(state.history);
+  const recycleRows = countSnapshotRows(state.recycleBin);
+  const shouldCompactHistory = totalEntryRows > 400 || historyRows + recycleRows > 250;
+
+  // At 500+ live rows, pack entries into ultra-compact 7-tuples (~60% smaller JSON!) so even
+  // 15,000+ live rows persist SYNCHRONOUSLY inside localStorage when iOS minimizes the PWA!
+  // NEVER write empty entries with a newer timestamp over IndexedDB.
+  if (totalEntryRows > 500) {
     try {
-      const litePayload: PersistedEnvelope = {
+      const compactPayload: PersistedEnvelope = {
         state: {
           ...state,
           entries: { '1PM': [], '6PM': [], '8PM': [] },
           history: [],
           recycleBin: [],
         },
-        updatedAt: Math.max(0, updatedAt - 1),
+        compactEntries: encodeCompactEntries(state.entries),
+        updatedAt,
         historyTruncated: true,
       };
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(litePayload));
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(compactPayload));
+      return;
     } catch {
-      // Ignore storage quota errors
+      // Genuine QuotaExceededError even in compact tuple format:
+      // NEVER write an empty entries shell with a newer updatedAt (which would clobber IndexedDB!).
+      // Keep existing localStorage or store entriesTruncated with updatedAt: 0 so IndexedDB ALWAYS wins.
+      try {
+        const existingRaw = window.localStorage.getItem(STORAGE_KEY);
+        if (!existingRaw) {
+          const fallbackMeta: PersistedEnvelope = {
+            state: {
+              ...state,
+              entries: { '1PM': [], '6PM': [], '8PM': [] },
+              history: [],
+              recycleBin: [],
+            },
+            updatedAt: 0,
+            historyTruncated: true,
+            entriesTruncated: true,
+          };
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(fallbackMeta));
+        }
+      } catch {
+        // Ignore storage quota errors
+      }
+      return;
     }
-    return;
   }
 
-  // Never dump large history arrays into localStorage (IndexedDB stores 100% of full history & recycleBin).
-  const historyRows = countSnapshotRows(state.history);
-  const recycleRows = countSnapshotRows(state.recycleBin);
-  const shouldCompactHistory = historyRows + recycleRows > 250;
   const compactForLocal: AppState = shouldCompactHistory
     ? {
         ...state,
@@ -157,19 +243,22 @@ export function writeLocalStorageSafe(state: AppState, updatedAt: number): void 
 
   if (tryWrite(compactForLocal, shouldCompactHistory)) return;
 
-  // Fallback on QuotaExceededError: keep live sheets/sellers/winning numbers intact, trim history
-  // and mark historyTruncated so boot recovery always restores full history from IndexedDB/Cloud.
-  if (
-    tryWrite(
-      {
+  // Fallback on QuotaExceededError: try compact tuple entries with history stripped
+  try {
+    const compactPayload: PersistedEnvelope = {
+      state: {
         ...state,
+        entries: { '1PM': [], '6PM': [], '8PM': [] },
         history: [],
         recycleBin: [],
       },
-      true
-    )
-  ) {
-    return;
+      compactEntries: encodeCompactEntries(state.entries),
+      updatedAt,
+      historyTruncated: true,
+    };
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(compactPayload));
+  } catch {
+    // Ignore storage quota errors; never overwrite existing live entries with an empty shell
   }
 }
 
@@ -179,12 +268,19 @@ export function readLocalStorageEnvelope(): PersistedEnvelope | null {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PersistedEnvelope> & Partial<AppState>;
-    // Support new envelope format { state, updatedAt } as well as legacy raw AppState
+    // Support envelope format { state, updatedAt, compactEntries? } as well as legacy raw AppState
     if (parsed && parsed.state && typeof parsed.updatedAt === 'number') {
+      const hydratedState: AppState = parsed.compactEntries
+        ? {
+            ...parsed.state,
+            entries: decodeCompactEntries(parsed.compactEntries),
+          }
+        : parsed.state;
       return {
-        state: parsed.state,
+        state: hydratedState,
         updatedAt: parsed.updatedAt,
         historyTruncated: Boolean(parsed.historyTruncated),
+        entriesTruncated: Boolean(parsed.entriesTruncated),
       };
     }
     if (parsed && parsed.sellers && parsed.entries) {
