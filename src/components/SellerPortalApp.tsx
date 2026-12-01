@@ -49,6 +49,7 @@ import {
   deletePartyArchiveCloud,
   fetchAgencyDocOnce,
   fetchPartyArchivesOnce,
+  getFirestoreTimestampMs,
   isArchiveSnapshotExpired,
   sanitizeSheetEntriesForCloud,
   savePartyArchiveCloud,
@@ -88,6 +89,7 @@ interface SellerPortalBootCache {
   agency: CloudAgencyDoc | null;
   party: CloudPartyDoc | null;
   entries: Record<SessionId, TicketEntryRow[]>;
+  date?: string;
   savedAt: number;
   hasUnsavedLocal?: boolean;
 }
@@ -111,6 +113,7 @@ function readSellerBootCache(agencyId: string, partyId: string): SellerPortalBoo
         '6PM': Array.isArray(parsed.entries?.['6PM']) && parsed.entries['6PM'].length > 0 ? parsed.entries['6PM'] : createBlankRows(1),
         '8PM': Array.isArray(parsed.entries?.['8PM']) && parsed.entries['8PM'].length > 0 ? parsed.entries['8PM'] : createBlankRows(1),
       },
+      date: typeof parsed.date === 'string' ? parsed.date : parsed.agency?.date || '',
       savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
       hasUnsavedLocal: Boolean(parsed.hasUnsavedLocal),
     };
@@ -125,7 +128,8 @@ function writeSellerBootCache(
   agency: CloudAgencyDoc | null,
   party: CloudPartyDoc | null,
   entries: Record<SessionId, TicketEntryRow[]>,
-  hasUnsavedLocal = false
+  hasUnsavedLocal = false,
+  entriesDate?: string
 ) {
   if (typeof window === 'undefined' || !party) return;
   try {
@@ -133,6 +137,7 @@ function writeSellerBootCache(
       agency,
       party,
       entries,
+      date: entriesDate || agency?.date || '',
       savedAt: Date.now(),
       hasUnsavedLocal,
     };
@@ -240,6 +245,7 @@ export function SellerPortalApp({
   const [agency, setAgency] = useState<CloudAgencyDoc | null>(() => initialBootCache?.agency ?? null);
   const [party, setParty] = useState<CloudPartyDoc | null>(() => initialBootCache?.party ?? null);
   const [sheetExists, setSheetExists] = useState(false);
+  const [sheetHydrated, setSheetHydrated] = useState(false);
   const [loading, setLoading] = useState(() => !initialBootCache?.party);
   const [revokedReason, setRevokedReason] = useState('');
   const [syncState, setSyncState] = useState<'synced' | 'saving' | 'error'>('synced');
@@ -306,7 +312,12 @@ export function SellerPortalApp({
   const retryAttemptRef = useRef<number>(0);
   const pendingDirtySessionsRef = useRef<Set<SessionId>>(new Set());
   const dirtyLocalRef = useRef(false);
-  const lastCloudFlushAtRef = useRef<number>(0);
+  const lastLocalEditAtRef = useRef<number>(
+    initialBootCache?.hasUnsavedLocal ? initialBootCache.savedAt || Date.now() : 0
+  );
+  const inFlightFlushRef = useRef(false);
+  const queuedFlushAfterFlightRef = useRef(false);
+  const entriesDateRef = useRef<string>(initialBootCache?.date || initialBootCache?.agency?.date || '');
   const latestEntriesRef = useRef<Record<SessionId, TicketEntryRow[]>>(entries);
   const partyRef = useRef<CloudPartyDoc | null>(null);
   const agencyRef = useRef<CloudAgencyDoc | null>(null);
@@ -510,7 +521,15 @@ export function SellerPortalApp({
   // Persist latest Seller Portal snapshot to localStorage immediately on updates for 0ms relaunch & zero data loss on iOS minimize
   useEffect(() => {
     if (!party) return;
-    writeSellerBootCache(agencyId, partyId, agency, party, entries, dirtyLocalRef.current);
+    writeSellerBootCache(
+      agencyId,
+      partyId,
+      agency,
+      party,
+      entries,
+      dirtyLocalRef.current,
+      entriesDateRef.current || agency?.date || ''
+    );
   }, [agencyId, partyId, agency, party, entries, syncState]);
 
   const lastLoadedPartyKeyRef = useRef<string>('');
@@ -523,26 +542,34 @@ export function SellerPortalApp({
       const cached = readSellerBootCache(agencyId, partyId);
       setRevokedReason('');
       setSheetExists(false);
+      setSheetHydrated(false);
       setActiveTab('My Bill');
       if (cached?.party) {
         setAgency(cached.agency);
         setParty(cached.party);
         setEntries(cached.entries);
+        latestEntriesRef.current = cached.entries;
+        entriesDateRef.current = cached.date || cached.agency?.date || '';
         setLoading(false);
         dirtyLocalRef.current = Boolean(cached.hasUnsavedLocal);
+        lastLocalEditAtRef.current = cached.hasUnsavedLocal ? cached.savedAt || Date.now() : 0;
         if (cached.hasUnsavedLocal) {
           setSyncState('error');
           setSyncErrorMsg('Pichhli entries phone me safe hain — cloud par bhejne ke liye Retry dabayein.');
         }
       } else {
-        setParty(null);
-        setEntries({
+        const blank = {
           '1PM': createBlankRows(1),
           '6PM': createBlankRows(1),
           '8PM': createBlankRows(1),
-        });
+        };
+        setParty(null);
+        setEntries(blank);
+        latestEntriesRef.current = blank;
+        entriesDateRef.current = '';
         setLoading(true);
         dirtyLocalRef.current = false;
+        lastLocalEditAtRef.current = 0;
       }
       setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
       setSessionHistory({
@@ -591,12 +618,10 @@ export function SellerPortalApp({
       },
       onSheet: (sheetDoc: CloudPartySheetDoc | null) => {
         setSheetExists(Boolean(sheetDoc));
+        setSheetHydrated(true);
         setLoading(false);
         if (!sheetDoc) return;
-        // Skip overwriting while seller has unsaved local entries pending save or offline/quota retry
-        if (dirtyLocalRef.current && sheetDoc.updatedByUid === uid) return;
 
-        // NEVER automatically blank loaded entries on date difference — always preserve saved sheet rows
         const sName = partyRef.current?.name || sheetDoc.partyName || '';
         const next1 = normalizeSellerRows(sheetDoc.entries1PM || [], sName);
         const next6 = normalizeSellerRows(sheetDoc.entries6PM || [], sName);
@@ -606,8 +631,71 @@ export function SellerPortalApp({
           sanitizeSheetEntriesForCloud(next6, sName),
           sanitizeSheetEntriesForCloud(next8, sName)
         );
+        const emptySig = serializeSheetEntries([], [], []);
+        const isRemoteEmpty = sig === emptySig;
+        const localEntriesDate = entriesDateRef.current || agencyRef.current?.date || '';
+        const sheetUpdatedMs = getFirestoreTimestampMs(sheetDoc.updatedAt);
+        const masterEditedAfterClear =
+          dirtyLocalRef.current &&
+          lastLocalEditAtRef.current > 0 &&
+          (!sheetUpdatedMs || lastLocalEditAtRef.current > sheetUpdatedMs);
+        // Only clear local/dirty rows if Admin EXPLICITLY closed a strictly older date
+        // AND Master did NOT edit newer entries after that sheet clear!
+        const isClearedNewDayByAdmin =
+          sheetDoc.updatedByUid !== uid &&
+          isRemoteEmpty &&
+          !masterEditedAfterClear &&
+          Boolean(localEntriesDate && sheetDoc.date && sheetDoc.date > localEntriesDate);
 
-        // If Seller/Master has unsaved local entries (e.g. minimized before save completed),
+        if (isClearedNewDayByAdmin) {
+          // Admin closed the day and cleared the new-date sheet: discard yesterday's cached/dirty rows cleanly
+          if (pendingSaveTimerRef.current !== null) {
+            window.clearTimeout(pendingSaveTimerRef.current);
+            pendingSaveTimerRef.current = null;
+          }
+          if (autoRetryTimerRef.current !== null) {
+            window.clearTimeout(autoRetryTimerRef.current);
+            autoRetryTimerRef.current = null;
+          }
+          pendingDirtySessionsRef.current.clear();
+          dirtyLocalRef.current = false;
+          lastLocalEditAtRef.current = 0;
+          queuedFlushAfterFlightRef.current = false;
+          lastSerializedRef.current = sig;
+          entriesDateRef.current = sheetDoc.date;
+          const blankNext: Record<SessionId, TicketEntryRow[]> = {
+            '1PM': next1,
+            '6PM': next6,
+            '8PM': next8,
+          };
+          latestEntriesRef.current = blankNext;
+          setEntries(blankNext);
+          setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
+          setSessionHistory({
+            '1PM': { undo: [], redo: [] },
+            '6PM': { undo: [], redo: [] },
+            '8PM': { undo: [], redo: [] },
+          });
+          setSyncState('synced');
+          setSyncErrorMsg('');
+          if (partyRef.current) {
+            writeSellerBootCache(
+              agencyId,
+              partyId,
+              agencyRef.current,
+              partyRef.current,
+              blankNext,
+              false,
+              sheetDoc.date
+            );
+          }
+          return;
+        }
+
+        // Skip overwriting while seller has unsaved local entries from the same active day pending save
+        if (dirtyLocalRef.current && sheetDoc.updatedByUid === uid) return;
+
+        // If Seller/Master has unsaved local entries on the SAME day (e.g. minimized before save completed),
         // NEVER overwrite their local rows with an older remote snapshot — merge Admin's admin:: rows safely!
         if (dirtyLocalRef.current) {
           const mergeAdminIntoLocal = (
@@ -618,21 +706,51 @@ export function SellerPortalApp({
             const remoteAdmin = remoteRows.filter((r) => !isRowBlank(r) && r.id.startsWith('admin::'));
             return normalizeSellerRows([...remoteAdmin, ...localOwn], sName);
           };
-          setEntries((prev) => ({
-            '1PM': mergeAdminIntoLocal(prev['1PM'], next1),
-            '6PM': mergeAdminIntoLocal(prev['6PM'], next6),
-            '8PM': mergeAdminIntoLocal(prev['8PM'], next8),
-          }));
+          const prevSnap = latestEntriesRef.current;
+          const mergedNext: Record<SessionId, TicketEntryRow[]> = {
+            '1PM': mergeAdminIntoLocal(prevSnap['1PM'], next1),
+            '6PM': mergeAdminIntoLocal(prevSnap['6PM'], next6),
+            '8PM': mergeAdminIntoLocal(prevSnap['8PM'], next8),
+          };
+          latestEntriesRef.current = mergedNext;
+          setEntries(mergedNext);
+          if (partyRef.current) {
+            writeSellerBootCache(
+              agencyId,
+              partyId,
+              agencyRef.current,
+              partyRef.current,
+              mergedNext,
+              true,
+              entriesDateRef.current || agencyRef.current?.date || ''
+            );
+          }
           return;
         }
 
-        if (sig !== lastSerializedRef.current) {
+        const hasAnyLocalNonBlank =
+          latestEntriesRef.current['1PM'].some((r) => !isRowBlank(r)) ||
+          latestEntriesRef.current['6PM'].some((r) => !isRowBlank(r)) ||
+          latestEntriesRef.current['8PM'].some((r) => !isRowBlank(r));
+
+        if (sig !== lastSerializedRef.current || (isRemoteEmpty && hasAnyLocalNonBlank)) {
           lastSerializedRef.current = sig;
-          setEntries({
+          entriesDateRef.current = sheetDoc.date || agencyRef.current?.date || entriesDateRef.current;
+          const nextApplied: Record<SessionId, TicketEntryRow[]> = {
             '1PM': next1,
             '6PM': next6,
             '8PM': next8,
-          });
+          };
+          latestEntriesRef.current = nextApplied;
+          setEntries(nextApplied);
+          if (isRemoteEmpty) {
+            setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
+            setSessionHistory({
+              '1PM': { undo: [], redo: [] },
+              '6PM': { undo: [], redo: [] },
+              '8PM': { undo: [], redo: [] },
+            });
+          }
         }
       },
       onAccessRevoked: (reason) => {
@@ -718,27 +836,39 @@ export function SellerPortalApp({
       const currentParty = partyRef.current;
       const currentAgency = agencyRef.current;
       if (!currentParty || !currentAgency) return;
+      if (inFlightFlushRef.current) {
+        queuedFlushAfterFlightRef.current = true;
+        return;
+      }
 
       const clean1 = sanitizeSheetEntriesForCloud(entriesSnapshot['1PM'], currentParty.name);
       const clean6 = sanitizeSheetEntriesForCloud(entriesSnapshot['6PM'], currentParty.name);
       const clean8 = sanitizeSheetEntriesForCloud(entriesSnapshot['8PM'], currentParty.name);
       const sig = serializeSheetEntries(clean1, clean6, clean8);
 
-      const sessionsToSave = Array.from(pendingDirtySessionsRef.current);
-      if (sessionsToSave.length === 0) {
+      const sessionsToSaveSet = new Set<SessionId>(pendingDirtySessionsRef.current);
+      if (!sheetExistsRef.current) {
+        // On initial sheet creation, never omit non-empty unlocked sessions from boot cache
+        if (clean1.length > 0 && (adminPreviewMode || !isSessionEditLocked('1PM'))) sessionsToSaveSet.add('1PM');
+        if (clean6.length > 0 && (adminPreviewMode || !isSessionEditLocked('6PM'))) sessionsToSaveSet.add('6PM');
+        if (clean8.length > 0 && (adminPreviewMode || !isSessionEditLocked('8PM'))) sessionsToSaveSet.add('8PM');
+      }
+      if (sessionsToSaveSet.size === 0) {
         if (fallbackSessionId && (adminPreviewMode || !isSessionEditLocked(fallbackSessionId))) {
-          sessionsToSave.push(fallbackSessionId);
+          sessionsToSaveSet.add(fallbackSessionId);
         } else {
           (['1PM', '6PM', '8PM'] as SessionId[]).forEach((sid) => {
             if (adminPreviewMode || !isSessionEditLocked(sid)) {
-              sessionsToSave.push(sid);
+              sessionsToSaveSet.add(sid);
             }
           });
         }
       }
+      const sessionsToSave = Array.from(sessionsToSaveSet);
       pendingDirtySessionsRef.current.clear();
 
-      lastCloudFlushAtRef.current = Date.now();
+      inFlightFlushRef.current = true;
+      queuedFlushAfterFlightRef.current = false;
       setSyncState('saving');
       setSyncErrorMsg('');
       try {
@@ -754,11 +884,22 @@ export function SellerPortalApp({
           sessionsToSave.length > 0 ? sessionsToSave : undefined
         );
         lastSerializedRef.current = sig;
+        entriesDateRef.current = currentAgency.date || entriesDateRef.current;
         retryAttemptRef.current = 0;
         setSheetExists(true);
-        dirtyLocalRef.current = false;
-        setSyncState('synced');
-        setSyncErrorMsg('');
+        const latestCleanSig = serializeSheetEntries(
+          sanitizeSheetEntriesForCloud(latestEntriesRef.current['1PM'], currentParty.name),
+          sanitizeSheetEntriesForCloud(latestEntriesRef.current['6PM'], currentParty.name),
+          sanitizeSheetEntriesForCloud(latestEntriesRef.current['8PM'], currentParty.name)
+        );
+        if (latestCleanSig === sig) {
+          dirtyLocalRef.current = false;
+          setSyncState('synced');
+          setSyncErrorMsg('');
+        } else {
+          dirtyLocalRef.current = true;
+          queuedFlushAfterFlightRef.current = true;
+        }
       } catch (err) {
         sessionsToSave.forEach((s) => pendingDirtySessionsRef.current.add(s));
         // Immediately halt automatic retries if Firestore daily quota is exhausted (prevents retry storms)
@@ -800,13 +941,23 @@ export function SellerPortalApp({
           );
           setSyncState('error');
         }
+      } finally {
+        inFlightFlushRef.current = false;
+        if (queuedFlushAfterFlightRef.current && dirtyLocalRef.current && !isFirestoreQuotaCooldownActive()) {
+          queuedFlushAfterFlightRef.current = false;
+          void flushCloudSave(latestEntriesRef.current, fallbackSessionId);
+        }
       }
     },
     [uid, agencyId, adminPreviewMode, isSessionEditLocked]
   );
 
   const scheduleCloudSave = useCallback(
-    (nextEntries: Record<SessionId, TicketEntryRow[]>, changedSessionId: SessionId) => {
+    (
+      nextEntries: Record<SessionId, TicketEntryRow[]>,
+      changedSessionId: SessionId,
+      instantDiscrete = false
+    ) => {
       const currentParty = partyRef.current;
       const currentAgency = agencyRef.current;
       if (!currentParty || !currentAgency) return;
@@ -840,15 +991,16 @@ export function SellerPortalApp({
 
       setSyncState('saving');
 
-      // Near-instant real-time delivery to Admin (~2.5s-6s) while coalescing rapid keystrokes
-      // & WhatsApp copy-pastes into 1 single Firestore write (protects 20k Write / 50k Read quota).
+      // Near-instant real-time delivery to Admin (~250ms for paste/delete/undo, ~700ms-1.8s typing)
+      // while coalescing rapid keystrokes into 1 single Firestore write.
       const totalFilledRows = clean1.length + clean6.length + clean8.length;
-      const debounceMs =
-        totalFilledRows > 200
-          ? 6000
+      const debounceMs = instantDiscrete
+        ? 250
+        : totalFilledRows > 200
+          ? 1800
           : totalFilledRows > 50
-            ? 4000
-            : 2500;
+            ? 1100
+            : 700;
 
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
@@ -858,18 +1010,19 @@ export function SellerPortalApp({
     [flushCloudSave]
   );
 
-  // Auto-push any unsaved local entries recovered from boot cache once agency & party are ready
+  // Auto-push any unsaved local entries recovered from boot cache once agency, party & live sheet check settle
+  // (waiting for sheetHydrated ensures yesterday's stale boot cache NEVER overwrites an Admin-cleared new day!)
   useEffect(() => {
-    if (!agency || !party || !dirtyLocalRef.current) return;
+    if (!agency || !party || !sheetHydrated || !dirtyLocalRef.current) return;
     if (pendingSaveTimerRef.current !== null) return;
     if (isFirestoreQuotaCooldownActive()) return;
     const timer = window.setTimeout(() => {
       if (dirtyLocalRef.current && pendingSaveTimerRef.current === null && !isFirestoreQuotaCooldownActive()) {
         void flushCloudSave(latestEntriesRef.current);
       }
-    }, 600);
+    }, 350);
     return () => window.clearTimeout(timer);
-  }, [agency, party, flushCloudSave]);
+  }, [agency, party, sheetHydrated, flushCloudSave]);
 
   // Flush pending debounced seller edits IMMEDIATELY when minimizing or closing app
   // (0 writes when nothing changed; 100% instant delivery to Admin when Master/Sub-Master switches apps!)
@@ -882,7 +1035,8 @@ export function SellerPortalApp({
           agencyRef.current,
           partyRef.current,
           latestEntriesRef.current,
-          dirtyLocalRef.current
+          dirtyLocalRef.current,
+          entriesDateRef.current || agencyRef.current?.date || ''
         );
       }
       if (!dirtyLocalRef.current) return;
@@ -894,27 +1048,19 @@ export function SellerPortalApp({
       void flushCloudSave(latestEntriesRef.current);
     };
     const handleVisibility = () => {
-      if (
-        document.visibilityState === 'hidden' &&
-        Date.now() - lastCloudFlushAtRef.current >= 8000
-      ) {
+      if (document.visibilityState === 'hidden') {
         flushPendingBeforeLeave();
-      } else if (document.visibilityState === 'hidden' && partyRef.current) {
-        writeSellerBootCache(
-          agencyId,
-          partyId,
-          agencyRef.current,
-          partyRef.current,
-          latestEntriesRef.current,
-          dirtyLocalRef.current
-        );
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('pagehide', flushPendingBeforeLeave);
+    window.addEventListener('beforeunload', flushPendingBeforeLeave);
+    window.addEventListener('blur', flushPendingBeforeLeave);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('pagehide', flushPendingBeforeLeave);
+      window.removeEventListener('beforeunload', flushPendingBeforeLeave);
+      window.removeEventListener('blur', flushPendingBeforeLeave);
     };
   }, [agencyId, partyId, flushCloudSave]);
 
@@ -945,20 +1091,34 @@ export function SellerPortalApp({
     }));
   };
 
-  const commitSessionRows = (sessionId: SessionId, rawNextRows: TicketEntryRow[]) => {
+  const commitSessionRows = (
+    sessionId: SessionId,
+    rawNextRows: TicketEntryRow[],
+    instantDiscrete = false
+  ) => {
     if (isSessionEditLocked(sessionId)) return;
-    const sellerName = party?.name || '';
+    const sellerName = partyRef.current?.name || party?.name || '';
     const normalized = normalizeSellerRows(rawNextRows, sellerName);
-    setEntries((prev) => {
-      const next = { ...prev, [sessionId]: normalized };
-      latestEntriesRef.current = next;
-      // Synchronous local backup BEFORE cloud save so minimizing/closing app NEVER loses rows
-      if (partyRef.current) {
-        writeSellerBootCache(agencyId, partyId, agencyRef.current, partyRef.current, next, true);
-      }
-      scheduleCloudSave(next, sessionId);
-      return next;
-    });
+    const activeBillingDate = agencyRef.current?.date || entriesDateRef.current;
+    entriesDateRef.current = activeBillingDate;
+    const prev = latestEntriesRef.current;
+    const next = { ...prev, [sessionId]: normalized };
+    latestEntriesRef.current = next;
+    lastLocalEditAtRef.current = Date.now();
+    // Synchronous local backup BEFORE cloud save & React re-render so minimizing/closing app NEVER loses rows
+    if (partyRef.current) {
+      writeSellerBootCache(
+        agencyId,
+        partyId,
+        agencyRef.current,
+        partyRef.current,
+        next,
+        true,
+        activeBillingDate
+      );
+    }
+    scheduleCloudSave(next, sessionId, instantDiscrete);
+    setEntries(next);
   };
 
   const handleUpdateSessionRow = (
@@ -976,7 +1136,7 @@ export function SellerPortalApp({
         !merged.item.trim() && !merged.start.trim() && !merged.end.trim() && !merged.qtyOverride.trim();
       return clearedData ? { ...merged, name: '' } : merged;
     });
-    commitSessionRows(sessionId, updated);
+    commitSessionRows(sessionId, updated, false);
   };
 
   const handleDeleteSessionRow = (sessionId: SessionId, rowId: string) => {
@@ -985,7 +1145,8 @@ export function SellerPortalApp({
     pushUndoSnapshot(sessionId, prevRows);
     commitSessionRows(
       sessionId,
-      prevRows.filter((r) => r.id !== rowId)
+      prevRows.filter((r) => r.id !== rowId),
+      true
     );
   };
 
@@ -997,7 +1158,8 @@ export function SellerPortalApp({
     pushUndoSnapshot(sessionId, prevRows);
     commitSessionRows(
       sessionId,
-      prevRows.filter((r) => !idSet.has(r.id))
+      prevRows.filter((r) => !idSet.has(r.id)),
+      true
     );
   };
 
@@ -1030,7 +1192,7 @@ export function SellerPortalApp({
       }
       return next;
     });
-    commitSessionRows(sessionId, updated);
+    commitSessionRows(sessionId, updated, true);
   };
 
   const handleBatchPatchSessionRows = (
@@ -1048,7 +1210,7 @@ export function SellerPortalApp({
       if (!p) return row;
       return { ...row, ...p, name: sellerName };
     });
-    commitSessionRows(sessionId, updated);
+    commitSessionRows(sessionId, updated, false);
   };
 
   const handleQuickAddEntry = (
@@ -1064,7 +1226,7 @@ export function SellerPortalApp({
       name: sellerName,
       id: createEmptyRow().id,
     };
-    commitSessionRows(sessionId, [...prevRows, newRow]);
+    commitSessionRows(sessionId, [...prevRows, newRow], true);
   };
 
   const handleBulkAddEntries = (
@@ -1092,11 +1254,11 @@ export function SellerPortalApp({
         const merged = isRowBlank(prevRows[idx])
           ? [...prevRows.slice(0, idx), ...newRows, ...prevRows.slice(idx + 1)]
           : [...prevRows.slice(0, idx + 1), ...newRows, ...prevRows.slice(idx + 1)];
-        commitSessionRows(sessionId, merged);
+        commitSessionRows(sessionId, merged, true);
         return;
       }
     }
-    commitSessionRows(sessionId, [...prevRows, ...newRows]);
+    commitSessionRows(sessionId, [...prevRows, ...newRows], true);
   };
 
   const handleUndoSession = (sessionId: SessionId) => {
@@ -1111,7 +1273,7 @@ export function SellerPortalApp({
         redo: [...prev[sessionId].redo.slice(-24), entries[sessionId].map((r) => ({ ...r }))],
       },
     }));
-    commitSessionRows(sessionId, prevSnapshot);
+    commitSessionRows(sessionId, prevSnapshot, true);
   };
 
   const handleRedoSession = (sessionId: SessionId) => {
@@ -1126,7 +1288,7 @@ export function SellerPortalApp({
         redo: prev[sessionId].redo.slice(0, -1),
       },
     }));
-    commitSessionRows(sessionId, nextSnapshot);
+    commitSessionRows(sessionId, nextSnapshot, true);
   };
 
   // Calculations scoped strictly to this Seller's entries & Admin's official rate + winning numbers

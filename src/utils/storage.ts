@@ -243,7 +243,22 @@ export function writeLocalStorageSafe(state: AppState, updatedAt: number): void 
 
   if (tryWrite(compactForLocal, shouldCompactHistory)) return;
 
-  // Fallback on QuotaExceededError: try compact tuple entries with history stripped
+  // Fallback on QuotaExceededError: try stripping history first, then compact tuple entries
+  if (!shouldCompactHistory) {
+    if (
+      tryWrite(
+        {
+          ...state,
+          history: [],
+          recycleBin: [],
+        },
+        true
+      )
+    ) {
+      return;
+    }
+  }
+
   try {
     const compactPayload: PersistedEnvelope = {
       state: {

@@ -158,6 +158,7 @@ export interface CloudPartySheetDoc {
   entries6PM: TicketEntryRow[];
   entries8PM: TicketEntryRow[];
   updatedByUid: string;
+  updatedAt?: unknown;
 }
 
 export interface CloudPartyInviteDoc {
@@ -1601,8 +1602,18 @@ export async function pushAdminSheetRowsForParty(
   const e6 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries6PM, party.name), party.name);
   const e8 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries8PM, party.name), party.name);
 
+  let resolvedExists = sheetExists;
   try {
-    if (sheetExists) {
+    if (!resolvedExists) {
+      try {
+        const snap = await withNetworkTimeout(getDocLite(sheetRef), 8000);
+        resolvedExists = snap.exists();
+      } catch {
+        // Proceed with create attempt if existence check fails transiently
+      }
+    }
+
+    if (resolvedExists) {
       // If caller explicitly passes an empty array [], update metadata ONLY (date/partyName)
       // without re-uploading all 3 session arrays. Undefined still updates all 3 sessions.
       const targetSessions =
@@ -1653,7 +1664,7 @@ export async function pushAdminSheetRowsForParty(
     const approxBytes = (e1.length + e6.length + e8.length) * 55 + 600;
     recordFirestoreWriteUnits(approxBytes, 1, 'sheets');
   } catch (err) {
-    handleFirestoreError(err, sheetExists ? OperationType.UPDATE : OperationType.CREATE, path);
+    handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
 }
 

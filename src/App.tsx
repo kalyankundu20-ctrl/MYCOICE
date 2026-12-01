@@ -551,6 +551,7 @@ export default function App() {
   const latestStateRef = useRef<AppState>(initialRef.current.state);
   const lastSavedAtRef = useRef<number>(initialRef.current.updatedAt);
   const persistTimerRef = useRef<number | null>(null);
+  const hasLocalMutatedSinceBootRef = useRef<boolean>(false);
 
   const flushPersistNow = useCallback(() => {
     if (persistTimerRef.current !== null) {
@@ -558,16 +559,55 @@ export default function App() {
       persistTimerRef.current = null;
     }
     const curr = latestStateRef.current;
-    const ts = lastSavedAtRef.current;
+    const ts = lastSavedAtRef.current > 0 ? lastSavedAtRef.current : Date.now();
+    lastSavedAtRef.current = ts;
     writeLocalStorageSafe(curr, ts);
     void writeIndexedDbEnvelope(curr, ts);
   }, []);
 
+  const applyImmediateState = useCallback(
+    (next: AppState, flushImmediately = false) => {
+      if (next === latestStateRef.current) return;
+      const now = Math.max(Date.now(), lastSavedAtRef.current + 1);
+      hasLocalMutatedSinceBootRef.current = true;
+      latestStateRef.current = next;
+      lastSavedAtRef.current = now;
+      if (next.sellers.length > 0) {
+        writePermanentSellers(next.sellers, now);
+      }
+      if (flushImmediately) {
+        if (persistTimerRef.current !== null) {
+          window.clearTimeout(persistTimerRef.current);
+          persistTimerRef.current = null;
+        }
+        writeLocalStorageSafe(next, now);
+        void writeIndexedDbEnvelope(next, now);
+      } else {
+        const totalRows =
+          (next.entries['1PM']?.length || 0) +
+          (next.entries['6PM']?.length || 0) +
+          (next.entries['8PM']?.length || 0);
+        const delayMs = totalRows > 3000 ? 220 : totalRows > 300 ? 120 : 35;
+        if (persistTimerRef.current !== null) {
+          window.clearTimeout(persistTimerRef.current);
+        }
+        persistTimerRef.current = window.setTimeout(() => {
+          persistTimerRef.current = null;
+          writeLocalStorageSafe(latestStateRef.current, lastSavedAtRef.current);
+          void writeIndexedDbEnvelope(latestStateRef.current, lastSavedAtRef.current);
+        }, delayMs);
+      }
+      setRawState(next);
+    },
+    []
+  );
+
   const setState = useCallback(
     (updater: AppState | ((prev: AppState) => AppState)) => {
-      setRawState((prev) => {
-        const next = typeof updater === 'function' ? updater(prev) : updater;
-        if (next === prev) return prev;
+      const prev = latestStateRef.current;
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      if (next !== prev) {
+        hasLocalMutatedSinceBootRef.current = true;
         const now = Math.max(Date.now(), lastSavedAtRef.current + 1);
         latestStateRef.current = next;
         lastSavedAtRef.current = now;
@@ -587,8 +627,8 @@ export default function App() {
           writeLocalStorageSafe(latestStateRef.current, lastSavedAtRef.current);
           void writeIndexedDbEnvelope(latestStateRef.current, lastSavedAtRef.current);
         }, delayMs);
-        return next;
-      });
+      }
+      setRawState(next);
     },
     []
   );
@@ -699,6 +739,8 @@ export default function App() {
   const lastAdminPushSigRef = useRef<Record<string, string>>({});
   const subSheetMergedSigRef = useRef<Record<string, string>>({});
   const sheetsHydratedOnceRef = useRef<boolean>(false);
+  const adminExplicitlyDeletedSellerRowsRef = useRef<Set<string>>(new Set());
+  const inFlightLedgerChunkSyncRef = useRef<boolean>(false);
   const cloudPartiesRef = useRef<CloudPartyDoc[]>([]);
   const cloudPrivatesRef = useRef<CloudPartyPrivateDoc[]>([]);
   const cloudSheetsRef = useRef<CloudPartySheetDoc[]>([]);
@@ -752,6 +794,14 @@ export default function App() {
   const pendingRestoredCloudPromiseRef = useRef<Promise<void> | null>(null);
   const reconciledHistorySigRef = useRef<string>('');
   const dayCloseSyncingRef = useRef<boolean>(false);
+  const dayCloseGuardRef = useRef<{
+    closedDate: string;
+    nextDate: string;
+    startedAtMs: number;
+    pendingClearPartyIds: Set<string>;
+    preCloseSigs: Record<string, string>;
+  } | null>(null);
+  const [closeDayDoneTick, setCloseDayDoneTick] = useState<number>(0);
 
   const updateAdminRestoredMode = useCallback(
     (next: AdminRestoredArchiveMode | null) => {
@@ -1227,15 +1277,16 @@ export default function App() {
       !authUser ||
       !cloudHydrated ||
       !adminVaultHydrated ||
-      isAdminRestoredView
+      isAdminRestoredView ||
+      dayCloseSyncingRef.current
     ) {
       return;
     }
     const adminUid = authUser.uid;
-    const currentLiveDate = latestStateRef.current.date;
     const emptySig = serializeFullSheetCanonical([], [], []);
     const isInitialHydration = !sheetsHydratedOnceRef.current;
     sheetsHydratedOnceRef.current = true;
+    const closeGuard = dayCloseGuardRef.current;
 
     const changedRemoteSheets: {
       sheet: CloudPartySheetDoc;
@@ -1255,6 +1306,38 @@ export default function App() {
         sanitizeSheetEntriesForCloud(sheet.entries6PM || [], sheet.partyName),
         sanitizeSheetEntriesForCloud(sheet.entries8PM || [], sheet.partyName)
       );
+
+      // Skip stale pre-Close-Day snapshots while Firestore onSnapshot catches up with cleared new-day sheets.
+      if (closeGuard && closeGuard.pendingClearPartyIds.has(sheet.partyId)) {
+        if (sig === emptySig) {
+          closeGuard.pendingClearPartyIds.delete(sheet.partyId);
+          lastCloudSheetSigRef.current[sheet.partyId] = emptySig;
+          if (isSubSheet) {
+            const rootMaster =
+              resolveTopLevelMasterParty(sheet.partyId, cloudParties) ||
+              cloudParties.find((p) => p.partyId === sheet.parentMasterId);
+            const effName = (rootMaster?.name || sheet.partyName).trim();
+            subSheetMergedSigRef.current[sheet.partyId] = `${effName.toUpperCase()}::${emptySig}`;
+          }
+          if (closeGuard.pendingClearPartyIds.size === 0) {
+            dayCloseGuardRef.current = null;
+          }
+          continue;
+        }
+        const sheetUpdatedMs = getFirestoreTimestampMs(sheet.updatedAt);
+        const isStalePreCloseSnapshot =
+          (sheet.date && sheet.date <= closeGuard.closedDate) ||
+          (sig === closeGuard.preCloseSigs[sheet.partyId] &&
+            (!sheetUpdatedMs || sheetUpdatedMs <= closeGuard.startedAtMs + 5000));
+        if (isStalePreCloseSnapshot) {
+          continue;
+        }
+        // Truly new post-Close-Day entry arrived from Master/Sub-Master
+        closeGuard.pendingClearPartyIds.delete(sheet.partyId);
+        if (closeGuard.pendingClearPartyIds.size === 0) {
+          dayCloseGuardRef.current = null;
+        }
+      }
 
       if (isSubSheet) {
         const rootMaster =
@@ -1276,6 +1359,16 @@ export default function App() {
         const lastPushed = lastAdminPushSigRef.current[sheet.partyId];
         if (sheet.updatedByUid !== adminUid && sig !== prevSig) {
           lastCloudSheetSigRef.current[sheet.partyId] = sig;
+          // Any seller-authored row re-sent by Master/Seller clears older deletion marks for those IDs
+          for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
+            const list =
+              sid === '1PM' ? sheet.entries1PM : sid === '6PM' ? sheet.entries6PM : sheet.entries8PM;
+            for (const r of list || []) {
+              if (r?.id && !r.id.startsWith('admin::')) {
+                adminExplicitlyDeletedSellerRowsRef.current.delete(`${sheet.partyId}::${sid}::${r.id}`);
+              }
+            }
+          }
           changedRemoteSheets.push({
             sheet,
             effectiveSellerName: sheet.partyName.trim(),
@@ -1298,9 +1391,47 @@ export default function App() {
           });
         } else if (prevSig === undefined) {
           lastCloudSheetSigRef.current[sheet.partyId] = sig;
-          // On a fresh device / reinstall, merge Seller's own cloud rows even when Admin last updated the sheet
-          // (since seller:: rows are kept exclusively in /sheets/{partyId} to avoid duplicate Firestore writes).
-          if (wasFreshLocalBootRef.current && sig !== emptySig) {
+          // Ensure Master/Seller's cloud-backed rows are NEVER orphaned/wiped on boot
+          // even when localStorage already had Admin data or updatedByUid === adminUid:
+          // if ANY seller-authored cloud rows are missing locally (and weren't explicitly deleted), merge them now!
+          const liveEntriesSnap = latestStateRef.current.entries;
+          const sellerPrefix = `seller::${sheet.partyId}::`;
+          let hasMissingSellerRows = false;
+          if (sig !== emptySig) {
+            if (wasFreshLocalBootRef.current) {
+              hasMissingSellerRows = true;
+            } else {
+              for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
+                const remoteSellerList = sanitizeSheetEntriesForCloud(
+                  (sid === '1PM'
+                    ? sheet.entries1PM
+                    : sid === '6PM'
+                      ? sheet.entries6PM
+                      : sheet.entries8PM) || [],
+                  sheet.partyName
+                ).filter((r) => !r.id.startsWith('admin::'));
+                if (remoteSellerList.length === 0) continue;
+                const localIdSet = new Set(
+                  (liveEntriesSnap[sid] || [])
+                    .filter((r) => !isRowBlank(r))
+                    .map((r) => (r.id.startsWith(sellerPrefix) ? r.id.slice(sellerPrefix.length) : r.id))
+                );
+                if (
+                  remoteSellerList.some(
+                    (r) =>
+                      !localIdSet.has(r.id) &&
+                      !adminExplicitlyDeletedSellerRowsRef.current.has(
+                        `${sheet.partyId}::${sid}::${r.id}`
+                      )
+                  )
+                ) {
+                  hasMissingSellerRows = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (hasMissingSellerRows) {
             changedRemoteSheets.push({
               sheet,
               effectiveSellerName: sheet.partyName.trim(),
@@ -1438,7 +1569,7 @@ export default function App() {
     cloudParties,
     cloudSheets,
     isAdminRestoredView,
-    state.date,
+    closeDayDoneTick,
     setState,
     showToast,
   ]);
@@ -1653,6 +1784,23 @@ export default function App() {
         }
         persistAdminVaultMetaLocal(agencyId, ownerUid);
 
+        // Re-read freshest in-memory local state AFTER async cloud fetch so any rows Admin
+        // pasted/edited while cloud vault was downloading are NEVER overwritten!
+        const liveLocal = latestStateRef.current;
+        const liveLocalUpdatedAt = lastSavedAtRef.current;
+        const liveLocalFilledCount = countFilled(liveLocal.entries);
+        const liveLocalHasWinning = Boolean(
+          liveLocal.winningRaw['1PM'].trim() ||
+            liveLocal.winningRaw['6PM'].trim() ||
+            liveLocal.winningRaw['8PM'].trim()
+        );
+        const liveLocalHasHistory =
+          liveLocal.history.length > 0 || (liveLocal.recycleBin?.length || 0) > 0;
+        const liveIsFreshLocalDevice =
+          !hasLocalMutatedSinceBootRef.current &&
+          (liveLocalUpdatedAt === 0 ||
+            (liveLocalFilledCount === 0 && !liveLocalHasWinning && !liveLocalHasHistory));
+
         const cloudFilledCount = countFilled(vault.entries);
         const cloudHasWinning = Boolean(
           (vault.agency?.winning1PM || '').trim() ||
@@ -1667,9 +1815,11 @@ export default function App() {
           Boolean(vault.privateConfig?.extraNames?.length);
 
         // NEVER automatically discard Admin's cloud-loaded entries on date mismatch;
-        // manual Close Day explicitly clears adminLedgerChunks when Admin chooses to start a fresh day.
+        // NEVER overwrite live edits made after boot or during cloud vault hydration!
         const cloudIsStrictlyNewer =
-          vault.ledgerRevisionMs > localUpdatedAt + 2500 &&
+          !hasLocalMutatedSinceBootRef.current &&
+          liveLocalUpdatedAt <= localUpdatedAt &&
+          vault.ledgerRevisionMs > liveLocalUpdatedAt + 2500 &&
           (cloudFilledCount > 0 || cloudHasWinning);
 
         const unionSnapshots = (primary: DaySnapshot[], secondary: DaySnapshot[]): DaySnapshot[] => {
@@ -1685,15 +1835,15 @@ export default function App() {
           );
         };
 
-        if (isFreshLocalDevice && cloudHasAnyData && !isAdminRestoredViewRef.current) {
+        if (liveIsFreshLocalDevice && cloudHasAnyData && !isAdminRestoredViewRef.current) {
           wasFreshLocalBootRef.current = true;
           const agency = vault.agency;
           const priv = vault.privateConfig;
-          const restoredDate = agency?.date || vault.ledgerDate || local.date;
+          const restoredDate = agency?.date || vault.ledgerDate || liveLocal.date;
           const restoredWinning = {
-            '1PM': agency?.winning1PM ?? local.winningRaw['1PM'],
-            '6PM': agency?.winning6PM ?? local.winningRaw['6PM'],
-            '8PM': agency?.winning8PM ?? local.winningRaw['8PM'],
+            '1PM': agency?.winning1PM ?? liveLocal.winningRaw['1PM'],
+            '6PM': agency?.winning6PM ?? liveLocal.winningRaw['6PM'],
+            '8PM': agency?.winning8PM ?? liveLocal.winningRaw['8PM'],
           };
           const restoredEntries: Record<SessionId, TicketEntryRow[]> = {
             '1PM': normalizeRowsKeepOneTrailing(vault.entries['1PM']),
@@ -1701,40 +1851,40 @@ export default function App() {
             '8PM': normalizeRowsKeepOneTrailing(vault.entries['8PM']),
           };
           const restoredConfig: AgencyConfig = {
-            ...local.config,
+            ...liveLocal.config,
             limitThreshold:
               typeof agency?.limitThreshold === 'number' && agency.limitThreshold >= 1
                 ? agency.limitThreshold
-                : local.config.limitThreshold,
+                : liveLocal.config.limitThreshold,
             sellerLimitThreshold:
               typeof agency?.sellerLimitThreshold === 'number' && agency.sellerLimitThreshold >= 1
                 ? agency.sellerLimitThreshold
-                : local.config.sellerLimitThreshold ?? 20,
+                : liveLocal.config.sellerLimitThreshold ?? 20,
             excludedPrizeNames:
               Array.isArray(agency?.excludedPrizeNames) && agency.excludedPrizeNames.length > 0
                 ? agency.excludedPrizeNames
-                : local.config.excludedPrizeNames,
+                : liveLocal.config.excludedPrizeNames,
             itemOptions:
               Array.isArray(agency?.itemOptions) && agency.itemOptions.length > 0
                 ? agency.itemOptions
-                : local.config.itemOptions,
+                : liveLocal.config.itemOptions,
             whatsappNumber:
               priv && priv.whatsappNumber.trim()
                 ? priv.whatsappNumber
-                : local.config.whatsappNumber,
-            autoArchiveDaily: priv ? Boolean(priv.autoArchiveDaily) : local.config.autoArchiveDaily,
+                : liveLocal.config.whatsappNumber,
+            autoArchiveDaily: priv ? Boolean(priv.autoArchiveDaily) : liveLocal.config.autoArchiveDaily,
             pausedAutoArchiveDate: priv
               ? priv.pausedAutoArchiveDate
-              : local.config.pausedAutoArchiveDate,
+              : liveLocal.config.pausedAutoArchiveDate,
             theme: agency?.theme
               ? resolveThemeOption(agency.theme).id
-              : local.config.theme,
+              : liveLocal.config.theme,
             themeVersion: 4,
           };
           const restoredExtraNames =
-            priv && priv.extraNames.length > 0 ? priv.extraNames : local.extraNames;
-          const restoredHistory = unionSnapshots(vault.history, local.history);
-          const restoredRecycleBin = unionSnapshots(vault.recycleBin, local.recycleBin || []);
+            priv && priv.extraNames.length > 0 ? priv.extraNames : liveLocal.extraNames;
+          const restoredHistory = unionSnapshots(vault.history, liveLocal.history);
+          const restoredRecycleBin = unionSnapshots(vault.recycleBin, liveLocal.recycleBin || []);
 
           // Pre-seed agency & private signatures so restoring doesn't bounce redundant writes
           lastAgencySigRef.current = JSON.stringify({
@@ -1756,7 +1906,7 @@ export default function App() {
           });
 
           const nextRestored: AppState = {
-            ...local,
+            ...liveLocal,
             date: restoredDate,
             config: restoredConfig,
             extraNames: restoredExtraNames,
@@ -1776,17 +1926,17 @@ export default function App() {
         } else if (cloudIsStrictlyNewer && !isAdminRestoredViewRef.current) {
           const agency = vault.agency;
           const priv = vault.privateConfig;
-          const mergedDate = agency?.date || vault.ledgerDate || local.date;
+          const mergedDate = agency?.date || vault.ledgerDate || liveLocal.date;
           const mergedWinning = {
-            '1PM': agency?.winning1PM ?? local.winningRaw['1PM'],
-            '6PM': agency?.winning6PM ?? local.winningRaw['6PM'],
-            '8PM': agency?.winning8PM ?? local.winningRaw['8PM'],
+            '1PM': agency?.winning1PM ?? liveLocal.winningRaw['1PM'],
+            '6PM': agency?.winning6PM ?? liveLocal.winningRaw['6PM'],
+            '8PM': agency?.winning8PM ?? liveLocal.winningRaw['8PM'],
           };
           const mergeCloudWithLocalProtected = (sid: SessionId): TicketEntryRow[] => {
             const cloudRows = (vault.entries[sid] || []).filter((r) => r && !isRowBlank(r));
             const seenIds = new Set(cloudRows.map((r) => r.id));
             // NEVER lose local Seller, Sub-Seller, or unsaved Admin rows during cloud sync
-            const localProtected = (local.entries[sid] || []).filter(
+            const localProtected = (liveLocal.entries[sid] || []).filter(
               (r) => r && !isRowBlank(r) && !seenIds.has(r.id)
             );
             return normalizeRowsKeepOneTrailing([...cloudRows, ...localProtected]);
@@ -1797,38 +1947,38 @@ export default function App() {
             '8PM': mergeCloudWithLocalProtected('8PM'),
           };
           const mergedConfig: AgencyConfig = {
-            ...local.config,
+            ...liveLocal.config,
             limitThreshold:
               typeof agency?.limitThreshold === 'number' && agency.limitThreshold >= 1
                 ? agency.limitThreshold
-                : local.config.limitThreshold,
+                : liveLocal.config.limitThreshold,
             sellerLimitThreshold:
               typeof agency?.sellerLimitThreshold === 'number' && agency.sellerLimitThreshold >= 1
                 ? agency.sellerLimitThreshold
-                : local.config.sellerLimitThreshold ?? 20,
+                : liveLocal.config.sellerLimitThreshold ?? 20,
             excludedPrizeNames:
               Array.isArray(agency?.excludedPrizeNames) && agency.excludedPrizeNames.length > 0
                 ? agency.excludedPrizeNames
-                : local.config.excludedPrizeNames,
+                : liveLocal.config.excludedPrizeNames,
             itemOptions:
               Array.isArray(agency?.itemOptions) && agency.itemOptions.length > 0
                 ? agency.itemOptions
-                : local.config.itemOptions,
+                : liveLocal.config.itemOptions,
             whatsappNumber:
               priv && priv.whatsappNumber.trim()
                 ? priv.whatsappNumber
-                : local.config.whatsappNumber,
+                : liveLocal.config.whatsappNumber,
             theme: agency?.theme
               ? resolveThemeOption(agency.theme).id
-              : local.config.theme,
+              : liveLocal.config.theme,
             themeVersion: 4,
           };
           const mergedExtraNames =
             priv && priv.extraNames.length > 0
-              ? Array.from(new Set([...local.extraNames, ...priv.extraNames]))
-              : local.extraNames;
-          const mergedHistory = unionSnapshots(vault.history, local.history);
-          const mergedRecycleBin = unionSnapshots(vault.recycleBin, local.recycleBin || []);
+              ? Array.from(new Set([...liveLocal.extraNames, ...priv.extraNames]))
+              : liveLocal.extraNames;
+          const mergedHistory = unionSnapshots(vault.history, liveLocal.history);
+          const mergedRecycleBin = unionSnapshots(vault.recycleBin, liveLocal.recycleBin || []);
 
           lastAgencySigRef.current = JSON.stringify({
             date: mergedDate,
@@ -1843,7 +1993,7 @@ export default function App() {
           });
 
           const nextMerged: AppState = {
-            ...local,
+            ...liveLocal,
             date: mergedDate,
             config: mergedConfig,
             extraNames: mergedExtraNames,
@@ -1862,10 +2012,10 @@ export default function App() {
         } else {
           // Local has current/newer data: safely union-merge any cloud archives missing locally
           // (never resurrecting tombstoned or locally-binned records!)
-          const localBin = local.recycleBin || [];
+          const localBin = liveLocal.recycleBin || [];
           const missingHistory = vault.history.filter(
             (ch) =>
-              !local.history.some((lh) => lh.id === ch.id) &&
+              !liveLocal.history.some((lh) => lh.id === ch.id) &&
               !localBin.some((lb) => lb.id === ch.id) &&
               !activeBinnedIds.has(ch.id) &&
               !isSnapshotTombstoned(ch, activeTombstones)
@@ -1877,7 +2027,7 @@ export default function App() {
               !isSnapshotTombstoned(cb, activeTombstones)
           );
           const missingExtra = (vault.privateConfig?.extraNames || []).filter(
-            (n) => !local.extraNames.some((ln) => ln.toUpperCase() === n.toUpperCase())
+            (n) => !liveLocal.extraNames.some((ln) => ln.toUpperCase() === n.toUpperCase())
           );
 
           if (missingHistory.length > 0 || missingBin.length > 0 || missingExtra.length > 0) {
@@ -2001,7 +2151,7 @@ export default function App() {
           }
           setCloudError(err instanceof Error ? err.message : 'Agency sync error');
         });
-    }, 2500);
+    }, 750);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -2128,6 +2278,7 @@ export default function App() {
         pendingTimer = null;
       }
       if (
+        inFlightLedgerChunkSyncRef.current ||
         isAdminRestoredViewRef.current ||
         !adminVaultHydratedRef.current ||
         isFirestoreQuotaCooldownActive()
@@ -2142,6 +2293,8 @@ export default function App() {
         filtered['6PM'],
         filtered['8PM']
       )}`;
+      if (runOwnSig === lastOwnLedgerSyncSigRef.current) return;
+      inFlightLedgerChunkSyncRef.current = true;
       lastOwnLedgerFlushAtRef.current = Date.now();
       void syncAdminLedgerChunksCloud(
         adminUid,
@@ -2158,17 +2311,16 @@ export default function App() {
           lastOwnLedgerSyncSigRef.current = runOwnSig;
           persistAdminVaultMetaLocal(agencyId, ownerUid);
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          inFlightLedgerChunkSyncRef.current = false;
+        });
     };
 
     pendingTimer = window.setTimeout(runLedgerChunkSync, debounceMs);
 
     const handleVisibility = () => {
-      if (
-        document.visibilityState === 'hidden' &&
-        pendingTimer !== null &&
-        Date.now() - lastOwnLedgerFlushAtRef.current >= 25000
-      ) {
+      if (document.visibilityState === 'hidden' && pendingTimer !== null) {
         runLedgerChunkSync();
       }
     };
@@ -2720,7 +2872,7 @@ export default function App() {
     const timer = window.setTimeout(() => {
       if (isAdminRestoredViewRef.current || !adminVaultHydratedRef.current) return;
       void syncAllSellersToCloud(false);
-    }, 2500);
+    }, 750);
     return () => window.clearTimeout(timer);
   }, [
     cloudSession,
@@ -2747,7 +2899,8 @@ export default function App() {
       !cloudHydrated ||
       !adminVaultHydrated ||
       cloudParties.length === 0 ||
-      isAdminRestoredView
+      isAdminRestoredView ||
+      dayCloseSyncingRef.current
     ) {
       return;
     }
@@ -2799,13 +2952,45 @@ export default function App() {
       }
     }
 
+    const preserveRemoteSellerRowsUnlessDeleted = (
+      partyId: string,
+      partyName: string,
+      sid: SessionId,
+      localCleaned: TicketEntryRow[],
+      remoteRaw: TicketEntryRow[] | undefined
+    ): TicketEntryRow[] => {
+      if (dayCloseSyncingRef.current || dayCloseGuardRef.current?.pendingClearPartyIds.has(partyId)) {
+        return localCleaned;
+      }
+      const remSellerRows = sanitizeSheetEntriesForCloud(remoteRaw || [], partyName).filter(
+        (r) => !r.id.startsWith('admin::')
+      );
+      if (remSellerRows.length === 0) return localCleaned;
+      const localIds = new Set(localCleaned.map((r) => r.id));
+      const preserved: TicketEntryRow[] = [];
+      for (const remRow of remSellerRows) {
+        if (localIds.has(remRow.id)) continue;
+        if (adminExplicitlyDeletedSellerRowsRef.current.has(`${partyId}::${sid}::${remRow.id}`)) {
+          continue;
+        }
+        preserved.push(remRow);
+      }
+      return preserved.length > 0 ? [...localCleaned, ...preserved] : localCleaned;
+    };
+
     const pushSinglePartyNow = (targetPartyId: string) => {
       const existingTimer = partyPushTimersRef.current[targetPartyId];
       if (existingTimer !== undefined) {
         window.clearTimeout(existingTimer);
         delete partyPushTimersRef.current[targetPartyId];
       }
-      if (isAdminRestoredViewRef.current || isFirestoreQuotaCooldownActive()) return;
+      if (
+        dayCloseSyncingRef.current ||
+        isAdminRestoredViewRef.current ||
+        isFirestoreQuotaCooldownActive()
+      ) {
+        return;
+      }
       const liveState = latestStateRef.current;
       const party = cloudPartiesRef.current.find(
         (p) => p.partyId === targetPartyId && !p.parentMasterId
@@ -2849,9 +3034,18 @@ export default function App() {
         }
       }
 
-      const clean1 = sanitizeSheetEntriesForCloud(sliced['1PM'], party.name);
-      const clean6 = sanitizeSheetEntriesForCloud(sliced['6PM'], party.name);
-      const clean8 = sanitizeSheetEntriesForCloud(sliced['8PM'], party.name);
+      const rawClean1 = sanitizeSheetEntriesForCloud(sliced['1PM'], party.name);
+      const rawClean6 = sanitizeSheetEntriesForCloud(sliced['6PM'], party.name);
+      const rawClean8 = sanitizeSheetEntriesForCloud(sliced['8PM'], party.name);
+      const clean1 = remoteSheet
+        ? preserveRemoteSellerRowsUnlessDeleted(party.partyId, party.name, '1PM', rawClean1, remoteSheet.entries1PM)
+        : rawClean1;
+      const clean6 = remoteSheet
+        ? preserveRemoteSellerRowsUnlessDeleted(party.partyId, party.name, '6PM', rawClean6, remoteSheet.entries6PM)
+        : rawClean6;
+      const clean8 = remoteSheet
+        ? preserveRemoteSellerRowsUnlessDeleted(party.partyId, party.name, '8PM', rawClean8, remoteSheet.entries8PM)
+        : rawClean8;
       const sig = serializeFullSheetCanonical(clean1, clean6, clean8);
       const localHasRows = clean1.length > 0 || clean6.length > 0 || clean8.length > 0;
 
@@ -2903,7 +3097,16 @@ export default function App() {
           clean8,
           true,
           changedSessions
-        ).catch(() => {});
+        )
+          .then(() => {
+            const prefix = `${party.partyId}::`;
+            for (const key of Array.from(adminExplicitlyDeletedSellerRowsRef.current)) {
+              if (key.startsWith(prefix)) {
+                adminExplicitlyDeletedSellerRowsRef.current.delete(key);
+              }
+            }
+          })
+          .catch(() => {});
       } else if (localHasRows) {
         lastCloudSheetSigRef.current[party.partyId] = sig;
         lastAdminPushSigRef.current[party.partyId] = sig;
@@ -2926,9 +3129,18 @@ export default function App() {
       const isActiveMobileParty = Boolean(party.assignedUid) && party.active !== false;
 
       const sliced = grouped[party.partyId];
-      const clean1 = sanitizeSheetEntriesForCloud(sliced['1PM'], party.name);
-      const clean6 = sanitizeSheetEntriesForCloud(sliced['6PM'], party.name);
-      const clean8 = sanitizeSheetEntriesForCloud(sliced['8PM'], party.name);
+      const rawClean1 = sanitizeSheetEntriesForCloud(sliced['1PM'], party.name);
+      const rawClean6 = sanitizeSheetEntriesForCloud(sliced['6PM'], party.name);
+      const rawClean8 = sanitizeSheetEntriesForCloud(sliced['8PM'], party.name);
+      const clean1 = remoteSheet
+        ? preserveRemoteSellerRowsUnlessDeleted(party.partyId, party.name, '1PM', rawClean1, remoteSheet.entries1PM)
+        : rawClean1;
+      const clean6 = remoteSheet
+        ? preserveRemoteSellerRowsUnlessDeleted(party.partyId, party.name, '6PM', rawClean6, remoteSheet.entries6PM)
+        : rawClean6;
+      const clean8 = remoteSheet
+        ? preserveRemoteSellerRowsUnlessDeleted(party.partyId, party.name, '8PM', rawClean8, remoteSheet.entries8PM)
+        : rawClean8;
       const sig = serializeFullSheetCanonical(clean1, clean6, clean8);
       const localHasRows = clean1.length > 0 || clean6.length > 0 || clean8.length > 0;
       const partyRowCount = clean1.length + clean6.length + clean8.length;
@@ -2990,11 +3202,10 @@ export default function App() {
       }
       partyLastQueuedSigRef.current[party.partyId] = queuedKey;
 
-      // Ultra-low Firebase quota per-party quiet window: coalesce rapid Admin entries for
-      // active mobile sellers (18s-45s, immediate flush on pagehide) to cut both Firestore
-      // Write Units AND Admin/Seller Echo Read Units by ~75%!
+      // Near-instant Admin -> Master/Seller delivery (~750ms-2s, immediate flush on minimize/pagehide)
+      // while coalescing rapid keystrokes into 1 compact Firestore write.
       const partyDebounceMs =
-        partyRowCount > 200 ? 45000 : partyRowCount > 80 ? 30000 : 18000;
+        partyRowCount > 200 ? 2000 : partyRowCount > 80 ? 1200 : 750;
 
       partyPushTimersRef.current[party.partyId] = window.setTimeout(() => {
         pushSinglePartyNow(party.partyId);
@@ -3008,8 +3219,15 @@ export default function App() {
         pushSinglePartyNow(pid);
       }
     };
+    const handleVisibilityLeave = () => {
+      if (document.visibilityState === 'hidden') {
+        flushAllPendingOnLeave();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityLeave);
     window.addEventListener('pagehide', flushAllPendingOnLeave);
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityLeave);
       window.removeEventListener('pagehide', flushAllPendingOnLeave);
     };
   }, [
@@ -3488,12 +3706,16 @@ export default function App() {
       }
 
       const winnerFilled = countEnvFilledRows(winner?.state?.entries);
-      // NEVER let a truncated/empty localStorage shell overwrite non-empty in-memory Admin rows!
+      // NEVER let an older IndexedDB/localStorage shell overwrite live user pastes/edits
+      // or overwrite newer in-memory Admin rows (note: historyTruncated is handled safely in the else branch!).
       const shouldApplyWinner =
+        !hasLocalMutatedSinceBootRef.current &&
         Boolean(winner) &&
         !(liveFilled > 0 && winnerFilled === 0 && Boolean(winner?.entriesTruncated || winner?.historyTruncated)) &&
         (winner!.updatedAt > lastSavedAtRef.current ||
-          (winner === idbEnv && (Boolean(lsEnv?.historyTruncated) || Boolean(lsEnv?.entriesTruncated) || (liveFilled === 0 && idbFilled > 0))));
+          (winner === idbEnv &&
+            winner!.updatedAt >= (lsEnv?.updatedAt || 0) &&
+            (Boolean(lsEnv?.entriesTruncated) || (liveFilled === 0 && idbFilled > 0))));
 
       if (winner && shouldApplyWinner) {
         const normalized = normalizeLoadedState(winner.state);
@@ -3623,19 +3845,20 @@ export default function App() {
     };
 
     const handlePageShow = (e: PageTransitionEvent) => {
-      if (e.persisted) {
+      if (e.persisted && !hasLocalMutatedSinceBootRef.current && lastSavedAtRef.current === 0) {
         void syncFromNewestStore();
       }
     };
 
     const handleStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_KEY || e.key === PERMANENT_SELLERS_KEY) {
+      if ((e.key === STORAGE_KEY || e.key === PERMANENT_SELLERS_KEY) && !hasLocalMutatedSinceBootRef.current) {
         void syncFromNewestStore();
       }
     };
 
     window.addEventListener('pagehide', flushCurrent);
     window.addEventListener('beforeunload', flushCurrent);
+    window.addEventListener('blur', flushCurrent);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('pageshow', handlePageShow);
     window.addEventListener('storage', handleStorage);
@@ -3645,6 +3868,7 @@ export default function App() {
       flushCurrent();
       window.removeEventListener('pagehide', flushCurrent);
       window.removeEventListener('beforeunload', flushCurrent);
+      window.removeEventListener('blur', flushCurrent);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pageshow', handlePageShow);
       window.removeEventListener('storage', handleStorage);
@@ -3771,17 +3995,19 @@ export default function App() {
   }, []);
 
   const commitSessionRows = useCallback(
-    (sessionId: SessionId, nextRows: TicketEntryRow[]) => {
+    (sessionId: SessionId, nextRows: TicketEntryRow[], flushImmediately = true) => {
       const normalized = normalizeRowsKeepOneTrailing(nextRows);
-      setState((prev) => ({
+      const prev = latestStateRef.current;
+      const next: AppState = {
         ...prev,
         entries: {
           ...prev.entries,
           [sessionId]: normalized,
         },
-      }));
+      };
+      applyImmediateState(next, flushImmediately);
     },
-    [setState]
+    [applyImmediateState]
   );
 
   // Archive & Rollover Handlers
@@ -4652,6 +4878,55 @@ export default function App() {
       history: preserveSavedSnapshots([snapshot, ...state.history]).slice(0, 180),
     };
 
+    const activeActorUid = authUser?.uid || auth.currentUser?.uid || '';
+    const initialParties =
+      cloudSession.kind === 'admin' && activeActorUid ? [...cloudPartiesRef.current] : [];
+    const initialSheets =
+      cloudSession.kind === 'admin' && activeActorUid ? [...cloudSheetsRef.current] : [];
+    const emptySig = serializeFullSheetCanonical([], [], []);
+
+    if (cloudSession.kind === 'admin' && activeActorUid) {
+      // Lock Reactive Live Merge & pending Admin->Seller push timers BEFORE setState(nextDate)
+      // so yesterday's Master/Sub-Master entries in cloudSheets can NEVER bounce back onto nextDate!
+      dayCloseSyncingRef.current = true;
+      Object.values(partyPushTimersRef.current).forEach((t) => window.clearTimeout(t));
+      partyPushTimersRef.current = {};
+      partyLastQueuedSigRef.current = {};
+
+      const pendingClearPartyIds = new Set<string>();
+      const preCloseSigs: Record<string, string> = {};
+      for (const sh of initialSheets) {
+        const shSig = serializeFullSheetCanonical(
+          sanitizeSheetEntriesForCloud(sh.entries1PM || [], sh.partyName),
+          sanitizeSheetEntriesForCloud(sh.entries6PM || [], sh.partyName),
+          sanitizeSheetEntriesForCloud(sh.entries8PM || [], sh.partyName)
+        );
+        preCloseSigs[sh.partyId] = shSig;
+        if (shSig !== emptySig || (sh.date && sh.date <= closedDate)) {
+          pendingClearPartyIds.add(sh.partyId);
+        }
+      }
+      for (const party of initialParties) {
+        if (party.role === 'admin') continue;
+        lastCloudSheetSigRef.current[party.partyId] = emptySig;
+        lastAdminPushSigRef.current[party.partyId] = emptySig;
+        if (party.parentMasterId) {
+          const rootMaster =
+            resolveTopLevelMasterParty(party.partyId, initialParties) ||
+            initialParties.find((p) => p.partyId === party.parentMasterId);
+          const effectiveSellerName = (rootMaster?.name || party.name).trim();
+          subSheetMergedSigRef.current[party.partyId] = `${effectiveSellerName.toUpperCase()}::${emptySig}`;
+        }
+      }
+      dayCloseGuardRef.current = {
+        closedDate,
+        nextDate,
+        startedAtMs: Date.now(),
+        pendingClearPartyIds,
+        preCloseSigs,
+      };
+    }
+
     setState((prev) => ({
       ...prev,
       date: nextDate,
@@ -4669,31 +4944,14 @@ export default function App() {
       history: preserveSavedSnapshots([snapshot, ...prev.history]).slice(0, 180),
     }));
 
-    const activeActorUid = authUser?.uid || auth.currentUser?.uid || '';
     if (cloudSession.kind === 'admin' && activeActorUid) {
       const adminUid = activeActorUid;
       const ownerUid = cloudAgencyRef.current?.ownerUid || cloudSession.ownerUid;
       const agencyId = cloudSession.agencyId;
       const adminUids = cloudAgencyRef.current?.adminUids || [ownerUid];
 
-      const initialParties = [...cloudPartiesRef.current];
-      const initialSheets = [...cloudSheetsRef.current];
-      const emptySig = serializeFullSheetCanonical([], [], []);
-
-      // Pre-mark ALL known party sheets to emptySig synchronously so no in-flight snapshot
-      // can re-merge yesterday's rows into nextDate while Day Close writes are running.
-      for (const party of initialParties) {
-        if (party.role === 'admin') continue;
-        lastCloudSheetSigRef.current[party.partyId] = emptySig;
-        lastAdminPushSigRef.current[party.partyId] = emptySig;
-        if (party.parentMasterId) {
-          const rootMaster =
-            resolveTopLevelMasterParty(party.partyId, initialParties) ||
-            initialParties.find((p) => p.partyId === party.parentMasterId);
-          const effectiveSellerName = (rootMaster?.name || party.name).trim();
-          subSheetMergedSigRef.current[party.partyId] = `${effectiveSellerName.toUpperCase()}::${emptySig}`;
-        }
-      }
+      // Mark empty ledger sig synchronously so debounced chunk sync doesn't trigger a duplicate clear write
+      lastOwnLedgerSyncSigRef.current = `${nextDate}::${emptySig}`;
 
       // Immediately flush cleared live ledger chunks + newly closed Admin archive to Cloud Vault
       // (no debounce delay so a quick reload/switch can NEVER resurrect yesterday's ledger!)
@@ -4728,7 +4986,6 @@ export default function App() {
         3200
       );
 
-      dayCloseSyncingRef.current = true;
       void (async () => {
         try {
           let allParties = initialParties;
@@ -5335,8 +5592,11 @@ export default function App() {
         })();
 
         const partiesToClearSheets = allParties.filter(
-          (p) => p.role !== 'admin' && (p.active !== false || existingSheetIds.has(p.partyId))
+          (p) =>
+            p.role !== 'admin' &&
+            (existingSheetIds.has(p.partyId) || (p.active !== false && Boolean(p.assignedUid)))
         );
+        const clearedPartyIds = new Set<string>();
         const clearSheetsTask = (async () => {
           for (let i = 0; i < partiesToClearSheets.length; i += CONCURRENCY) {
             const slice = partiesToClearSheets.slice(i, i + CONCURRENCY);
@@ -5351,6 +5611,7 @@ export default function App() {
                   const effectiveSellerName = (rootMaster?.name || party.name).trim();
                   subSheetMergedSigRef.current[party.partyId] = `${effectiveSellerName.toUpperCase()}::${emptySig}`;
                 }
+                const hasExistingSheet = existingSheetIds.has(party.partyId);
                 try {
                   await pushAdminSheetRowsForParty(
                     adminUid,
@@ -5359,8 +5620,9 @@ export default function App() {
                     [],
                     [],
                     [],
-                    existingSheetIds.has(party.partyId)
+                    hasExistingSheet
                   );
+                  clearedPartyIds.add(party.partyId);
                 } catch (firstErr) {
                   try {
                     await pushAdminSheetRowsForParty(
@@ -5370,8 +5632,9 @@ export default function App() {
                       [],
                       [],
                       [],
-                      existingSheetIds.has(party.partyId)
+                      hasExistingSheet
                     );
+                    clearedPartyIds.add(party.partyId);
                   } catch (retryErr) {
                     console.error(
                       '[KK Agency] Could not clear party sheet on Day Close:',
@@ -5382,6 +5645,24 @@ export default function App() {
                 }
               })
             );
+          }
+          // Immediately reflect cleared empty sheets in local cloudSheets state & ref so
+          // Live Chain Panel & pushSinglePartyNow never see yesterday's rows while onSnapshot catches up.
+          if (clearedPartyIds.size > 0) {
+            const optimisticCleared = cloudSheetsRef.current.map((s) =>
+              clearedPartyIds.has(s.partyId)
+                ? {
+                    ...s,
+                    date: nextDate,
+                    entries1PM: [],
+                    entries6PM: [],
+                    entries8PM: [],
+                    updatedByUid: adminUid,
+                  }
+                : s
+            );
+            cloudSheetsRef.current = optimisticCleared;
+            setCloudSheets(optimisticCleared);
           }
         })();
 
@@ -5424,6 +5705,7 @@ export default function App() {
         }
         } finally {
           dayCloseSyncingRef.current = false;
+          setCloseDayDoneTick((n) => n + 1);
         }
       })();
       return;
@@ -5645,11 +5927,43 @@ export default function App() {
     }));
   };
 
+  const recordExplicitSellerRowDeletions = useCallback(
+    (sessionId: SessionId, beforeRows: TicketEntryRow[], afterRows: TicketEntryRow[]) => {
+      const afterIds = new Set(afterRows.filter((r) => !isRowBlank(r)).map((r) => r.id));
+      for (const r of beforeRows) {
+        if (!r || !r.id || !r.id.startsWith('seller::') || isRowBlank(r)) continue;
+        if (afterIds.has(r.id)) continue;
+        const rest = r.id.slice('seller::'.length);
+        const sepIdx = rest.indexOf('::');
+        if (sepIdx > 0) {
+          const partyId = rest.slice(0, sepIdx);
+          const rawId = rest.slice(sepIdx + 2);
+          if (rawId) {
+            adminExplicitlyDeletedSellerRowsRef.current.add(`${partyId}::${sessionId}::${rawId}`);
+          }
+        }
+      }
+      for (const r of afterRows) {
+        if (!r || !r.id || !r.id.startsWith('seller::') || isRowBlank(r)) continue;
+        const rest = r.id.slice('seller::'.length);
+        const sepIdx = rest.indexOf('::');
+        if (sepIdx > 0) {
+          const partyId = rest.slice(0, sepIdx);
+          const rawId = rest.slice(sepIdx + 2);
+          if (rawId) {
+            adminExplicitlyDeletedSellerRowsRef.current.delete(`${partyId}::${sessionId}::${rawId}`);
+          }
+        }
+      }
+    },
+    []
+  );
+
   const handleUndoSession = (sessionId: SessionId) => {
     const hist = sessionHistory[sessionId];
     if (hist.undo.length === 0) return;
     const previousRows = hist.undo[hist.undo.length - 1];
-    const currentRows = state.entries[sessionId];
+    const currentRows = latestStateRef.current.entries[sessionId];
     const maxDepth = currentRows.length > 5000 ? 7 : 24;
 
     setSessionHistory((prev) => ({
@@ -5659,14 +5973,15 @@ export default function App() {
         redo: [...prev[sessionId].redo.slice(-maxDepth), currentRows],
       },
     }));
-    commitSessionRows(sessionId, previousRows);
+    recordExplicitSellerRowDeletions(sessionId, currentRows, previousRows);
+    commitSessionRows(sessionId, previousRows, true);
   };
 
   const handleRedoSession = (sessionId: SessionId) => {
     const hist = sessionHistory[sessionId];
     if (hist.redo.length === 0) return;
     const nextRows = hist.redo[hist.redo.length - 1];
-    const currentRows = state.entries[sessionId];
+    const currentRows = latestStateRef.current.entries[sessionId];
     const maxDepth = currentRows.length > 5000 ? 7 : 24;
 
     setSessionHistory((prev) => ({
@@ -5676,7 +5991,8 @@ export default function App() {
         redo: prev[sessionId].redo.slice(0, -1),
       },
     }));
-    commitSessionRows(sessionId, nextRows);
+    recordExplicitSellerRowDeletions(sessionId, currentRows, nextRows);
+    commitSessionRows(sessionId, nextRows, true);
   };
 
   const handleUpdateSessionRow = (
@@ -5730,29 +6046,38 @@ export default function App() {
       }
     }
 
-    setState((prev) => ({
-      ...prev,
-      entries: {
-        ...prev.entries,
-        [sessionId]: nextRows,
+    recordExplicitSellerRowDeletions(sessionId, currentRows, nextRows);
+    const prev = latestStateRef.current;
+    applyImmediateState(
+      {
+        ...prev,
+        entries: {
+          ...prev.entries,
+          [sessionId]: nextRows,
+        },
       },
-    }));
+      false
+    );
   };
 
   const handleDeleteSessionRow = (sessionId: SessionId, rowId: string) => {
-    const prevRows = state.entries[sessionId];
+    const prevRows = latestStateRef.current.entries[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     const filtered = prevRows.filter((r) => r.id !== rowId);
-    commitSessionRows(sessionId, preserveInheritedNamesAndCompact(prevRows, filtered));
+    const compacted = preserveInheritedNamesAndCompact(prevRows, filtered);
+    recordExplicitSellerRowDeletions(sessionId, prevRows, compacted);
+    commitSessionRows(sessionId, compacted, true);
   };
 
   const handleDeleteSessionRows = (sessionId: SessionId, rowIds: string[]) => {
     if (rowIds.length === 0) return;
     const idSet = new Set(rowIds);
-    const prevRows = state.entries[sessionId];
+    const prevRows = latestStateRef.current.entries[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     const filtered = prevRows.filter((r) => !idSet.has(r.id));
-    commitSessionRows(sessionId, preserveInheritedNamesAndCompact(prevRows, filtered));
+    const compacted = preserveInheritedNamesAndCompact(prevRows, filtered);
+    recordExplicitSellerRowDeletions(sessionId, prevRows, compacted);
+    commitSessionRows(sessionId, compacted, true);
   };
 
   const handleClearSessionCells = (
@@ -5767,7 +6092,7 @@ export default function App() {
     const explicitlyClearedNameIds = new Set(
       targets.filter((t) => t.fields.includes('name')).map((t) => t.rowId)
     );
-    const prevRows = state.entries[sessionId];
+    const prevRows = latestStateRef.current.entries[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     const updated = prevRows.map((row) => {
       const fields = targetMap.get(row.id);
@@ -5782,10 +6107,9 @@ export default function App() {
         rangeOverride: fields.has('rangeOverride') ? '' : row.rangeOverride,
       };
     });
-    commitSessionRows(
-      sessionId,
-      preserveInheritedNamesAndCompact(prevRows, updated, explicitlyClearedNameIds)
-    );
+    const compacted = preserveInheritedNamesAndCompact(prevRows, updated, explicitlyClearedNameIds);
+    recordExplicitSellerRowDeletions(sessionId, prevRows, compacted);
+    commitSessionRows(sessionId, compacted, true);
   };
 
   const handleBatchPatchSessionRows = (
@@ -5794,18 +6118,18 @@ export default function App() {
   ) => {
     if (patches.length === 0) return;
     const patchMap = new Map(patches.map((p) => [p.rowId, p.patch]));
-    const prevRows = state.entries[sessionId];
+    const prevRows = latestStateRef.current.entries[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     const updated = prevRows.map((row) => {
       const p = patchMap.get(row.id);
       if (!p) return row;
       return { ...row, ...p };
     });
-    commitSessionRows(sessionId, updated);
+    commitSessionRows(sessionId, updated, true);
   };
 
   const handleAddSessionRows = (sessionId: SessionId, count: number) => {
-    pushUndoSnapshot(sessionId, state.entries[sessionId]);
+    pushUndoSnapshot(sessionId, latestStateRef.current.entries[sessionId]);
     setState((prev) => ({
       ...prev,
       entries: {
@@ -5819,7 +6143,7 @@ export default function App() {
     sessionId: SessionId,
     entry: Omit<TicketEntryRow, 'id'>
   ) => {
-    const prevRows = state.entries[sessionId];
+    const prevRows = latestStateRef.current.entries[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     const rows = [...prevRows];
     let lastPopulatedIdx = -1;
@@ -5838,7 +6162,7 @@ export default function App() {
       newRow,
       ...rows.slice(lastPopulatedIdx + 1),
     ];
-    commitSessionRows(sessionId, nextRows);
+    commitSessionRows(sessionId, nextRows, true);
   };
 
   const handleBulkAddEntries = (
@@ -5847,7 +6171,7 @@ export default function App() {
     targetRowId?: string
   ) => {
     if (entries.length === 0) return;
-    const prevRows = state.entries[sessionId];
+    const prevRows = latestStateRef.current.entries[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     const newRows: TicketEntryRow[] = entries.map((entry, i) => ({
       ...entry,
@@ -5865,7 +6189,7 @@ export default function App() {
         const merged = isRowBlank(currentRows[idx])
           ? [...currentRows.slice(0, idx), ...newRows, ...currentRows.slice(idx + 1)]
           : [...currentRows.slice(0, idx + 1), ...newRows, ...currentRows.slice(idx + 1)];
-        commitSessionRows(sessionId, merged);
+        commitSessionRows(sessionId, merged, true);
         return;
       }
     }
@@ -5878,13 +6202,15 @@ export default function App() {
       }
     }
     const populated = currentRows.slice(0, lastPopulatedIdx + 1);
-    commitSessionRows(sessionId, [...populated, ...newRows]);
+    commitSessionRows(sessionId, [...populated, ...newRows], true);
   };
 
   const handleClearSession = (sessionId: SessionId) => {
-    pushUndoSnapshot(sessionId, state.entries[sessionId]);
+    const prevRows = latestStateRef.current.entries[sessionId];
+    pushUndoSnapshot(sessionId, prevRows);
     setRecentlyPastedIds((prev) => ({ ...prev, [sessionId]: [] }));
-    commitSessionRows(sessionId, []);
+    recordExplicitSellerRowDeletions(sessionId, prevRows, []);
+    commitSessionRows(sessionId, [], true);
   };
 
   // Winning Numbers Handlers
