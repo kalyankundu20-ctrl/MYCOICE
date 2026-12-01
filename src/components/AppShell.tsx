@@ -284,10 +284,10 @@ export const AppShell = memo(function AppShell({
 
                 <label
                   title="Change billing date"
-                  className="group relative self-start sm:self-auto inline-flex items-center gap-1 sm:gap-1.5 sm:px-2 py-0 sm:py-1 text-[10.5px] min-[390px]:text-[11px] sm:text-[13.5px] font-bold font-sans tabular-nums tracking-[0.01em] text-white/88 hover:text-white sm:hover:bg-white/10 rounded-md cursor-pointer whitespace-nowrap shrink-0 leading-tight"
+                  className="group relative self-start sm:self-auto inline-flex items-center gap-1 sm:gap-1.5 sm:px-2 py-0 sm:py-1 text-[12.5px] min-[390px]:text-[13.5px] sm:text-[15px] font-extrabold font-sans tabular-nums tracking-[0.01em] text-white/95 hover:text-white sm:hover:bg-white/10 rounded-md cursor-pointer whitespace-nowrap shrink-0 leading-tight"
                 >
                   <Calendar
-                    className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-amber-300"
+                    className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-amber-300"
                     aria-hidden="true"
                   />
                   <span>{formatDateDDMMYYYY(billingDate)}</span>
@@ -307,14 +307,14 @@ export const AppShell = memo(function AppShell({
               </div>
             </div>
 
-            {/* Center Baby Maa Kali Banner (Mobile/Tablet): fills the marked middle gap cleanly */}
-            <div className="lg:hidden flex-1 min-w-[44px] sm:max-w-[220px] flex items-center justify-center">
+            {/* Center Baby Maa Kali Box (Mobile/Tablet): compact & height-matched */}
+            <div className="lg:hidden flex-1 min-w-0 flex items-center justify-center px-1">
               <button
                 type="button"
                 onClick={triggerMaaTaraBlessing}
                 aria-label="জয় মা তারা"
                 title="জয় মা তারা"
-                className="relative w-full h-10 min-[390px]:h-11 rounded-xl overflow-hidden cursor-pointer border border-amber-300/45 bg-gradient-to-br from-amber-950/70 via-rose-950/60 to-slate-950/80 shadow-[0_0_14px_-2px_rgba(251,191,36,0.42)] focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                className="relative w-[68px] min-[390px]:w-[78px] sm:w-[110px] h-9 min-[390px]:h-9.5 sm:h-10 rounded-xl overflow-hidden cursor-pointer border border-amber-300/45 bg-gradient-to-br from-amber-950/70 via-rose-950/60 to-slate-950/80 shadow-[0_0_12px_-2px_rgba(251,191,36,0.4)] focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
               >
                 <img
                   src="/assets/baby-maa-kali.jpeg"
