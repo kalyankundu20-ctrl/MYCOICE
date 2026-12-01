@@ -4268,6 +4268,9 @@ export default function App() {
         day: b.day,
         eve: b.eve,
         sold: b.sold,
+        amt1pm: b.amt1pm,
+        amt6pm: b.amt6pm,
+        amt8pm: b.amt8pm,
         bill: b.bill,
         prizeTotal: b.prizeTotal,
         fresh: b.fresh,
@@ -4380,6 +4383,9 @@ export default function App() {
           day: b.day,
           eve: b.eve,
           sold: b.sold,
+          amt1pm: b.amt1pm,
+          amt6pm: b.amt6pm,
+          amt8pm: b.amt8pm,
           bill: b.bill,
           prizeTotal: b.prizeTotal,
           fresh: b.fresh,
@@ -6841,6 +6847,20 @@ export default function App() {
           onChangeBillingDate={handleChangeDate}
           snapshots={visibleArchiveSnapshots}
           recycleBin={state.recycleBin || []}
+          sellerMobileMap={(() => {
+            const map: Record<string, string> = {};
+            const privByPartyId = new Map(cloudPrivates.map((pr) => [pr.partyId, pr.mobile]));
+            for (const p of cloudParties) {
+              const up = p.name.trim().toUpperCase();
+              const mob = privByPartyId.get(p.partyId) || '';
+              if (up && mob.trim()) map[up] = mob.trim();
+            }
+            for (const s of state.sellers) {
+              const up = s.name.trim().toUpperCase();
+              if (up && s.mobile && s.mobile.trim()) map[up] = s.mobile.trim();
+            }
+            return map;
+          })()}
           onRestoreSnapshot={handleRestoreSnapshot}
           onSyncSnapshotToParties={handleSyncSingleArchiveToParties}
           onUpdateSnapshotDate={(snapshotId, newDate) => {

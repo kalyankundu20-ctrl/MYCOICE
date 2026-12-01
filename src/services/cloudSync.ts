@@ -3720,6 +3720,9 @@ function sanitizePartyArchivePayload(snapshot: DaySnapshot, cleanId: string, cle
     day: Number(s.day) || 0,
     eve: Number(s.eve) || 0,
     sold: Number(s.sold) || 0,
+    ...(typeof s.amt1pm === 'number' ? { amt1pm: Number(s.amt1pm) || 0 } : {}),
+    ...(typeof s.amt6pm === 'number' ? { amt6pm: Number(s.amt6pm) || 0 } : {}),
+    ...(typeof s.amt8pm === 'number' ? { amt8pm: Number(s.amt8pm) || 0 } : {}),
     bill: Number(s.bill) || 0,
     prizeTotal: Number(s.prizeTotal) || 0,
     fresh: Number(s.fresh) || 0,
@@ -3759,6 +3762,15 @@ function sanitizePartyArchivePayload(snapshot: DaySnapshot, cleanId: string, cle
         day: Number(snapshot.adminAccountSummary.day) || 0,
         eve: Number(snapshot.adminAccountSummary.eve) || 0,
         sold: Number(snapshot.adminAccountSummary.sold) || 0,
+        ...(typeof snapshot.adminAccountSummary.amt1pm === 'number'
+          ? { amt1pm: Number(snapshot.adminAccountSummary.amt1pm) || 0 }
+          : {}),
+        ...(typeof snapshot.adminAccountSummary.amt6pm === 'number'
+          ? { amt6pm: Number(snapshot.adminAccountSummary.amt6pm) || 0 }
+          : {}),
+        ...(typeof snapshot.adminAccountSummary.amt8pm === 'number'
+          ? { amt8pm: Number(snapshot.adminAccountSummary.amt8pm) || 0 }
+          : {}),
         bill: Number(snapshot.adminAccountSummary.bill) || 0,
         prizeTotal: Number(snapshot.adminAccountSummary.prizeTotal) || 0,
         fresh: Number(snapshot.adminAccountSummary.fresh) || 0,

@@ -180,6 +180,9 @@ export interface ArchivedSellerSummary {
   day: number;
   eve: number;
   sold: number;
+  amt1pm?: number;
+  amt6pm?: number;
+  amt8pm?: number;
   bill: number;
   prizeTotal: number;
   fresh: number;

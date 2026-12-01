@@ -6,16 +6,23 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  Download,
   FileSpreadsheet,
+  Phone,
   RefreshCw,
   RotateCcw,
+  Send,
   Share2,
   Trash2,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useMemo, useState } from 'react';
-import { formatDateDDMMYYYY, formatINR, isMyChoiceName, round2 } from '../engine/calculations';
+import {
+  formatDateDDMMYYYY,
+  formatINR,
+  isMyChoiceName,
+  normalizePhone,
+  round2,
+} from '../engine/calculations';
 import { DaySnapshot } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
 import { NameFilterPopover } from './NameFilterPopover';
@@ -42,6 +49,7 @@ interface ArchiveViewProps {
   hideLimitPrize?: boolean;
   readOnly?: boolean;
   partyOwnerName?: string;
+  sellerMobileMap?: Record<string, string>;
 }
 
 export function ArchiveView({
@@ -62,6 +70,7 @@ export function ArchiveView({
   hideLimitPrize = false,
   readOnly = false,
   partyOwnerName,
+  sellerMobileMap,
 }: ArchiveViewProps) {
   const [viewMode, setViewMode] = useState<'records' | 'report'>('records');
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -80,6 +89,28 @@ export function ArchiveView({
   const [confirmEmptyBin, setConfirmEmptyBin] = useState<boolean>(false);
   const [syncingSnapId, setSyncingSnapId] = useState<string | null>(null);
 
+  const resolvedMobileByUpperName = useMemo(() => {
+    const map: Record<string, string> = {};
+    // Fallback from archived snapshots first (oldest -> newest so newer wins)
+    for (let i = snapshots.length - 1; i >= 0; i -= 1) {
+      const snapSellers = snapshots[i]?.sellers || [];
+      for (const s of snapSellers) {
+        const up = String(s.name || '').trim().toUpperCase();
+        const mob = String(s.mobile || '').trim();
+        if (up && mob) map[up] = mob;
+      }
+    }
+    // Live mobile numbers from Rate & Mob / Seller IDs take highest priority
+    if (sellerMobileMap) {
+      for (const [key, val] of Object.entries(sellerMobileMap)) {
+        const up = key.trim().toUpperCase();
+        const mob = String(val || '').trim();
+        if (up && mob) map[up] = mob;
+      }
+    }
+    return map;
+  }, [snapshots, sellerMobileMap]);
+
   const allReportSellerOptions = useMemo(() => {
     const totalsByUpper = new Map<string, { label: string; latestTotal: number }>();
     for (const snap of snapshots) {
@@ -96,13 +127,15 @@ export function ArchiveView({
       .map(([key, info]) => ({
         key,
         label: info.label,
-        meta: `₹${formatINR(info.latestTotal)}`,
+        meta: resolvedMobileByUpperName[key]
+          ? `₹${formatINR(info.latestTotal)} · ${resolvedMobileByUpperName[key]}`
+          : `₹${formatINR(info.latestTotal)}`,
       }))
       .sort((a, b) => a.label.localeCompare(b.label));
-  }, [snapshots]);
+  }, [snapshots, resolvedMobileByUpperName]);
 
-  const dateWiseReportRows = useMemo(() => {
-    const sorted = [...snapshots]
+  const filteredSortedReportSnapshots = useMemo(() => {
+    return [...snapshots]
       .filter((snap) => {
         if (reportFromDate && snap.date < reportFromDate) return false;
         if (reportToDate && snap.date > reportToDate) return false;
@@ -112,19 +145,48 @@ export function ArchiveView({
         const cmp = a.date.localeCompare(b.date) || a.savedAt.localeCompare(b.savedAt);
         return reportSortOrder === 'desc' ? -cmp : cmp;
       });
+  }, [snapshots, reportFromDate, reportToDate, reportSortOrder]);
 
-    return sorted.map((snap) => {
+  const buildReportRowsForFilter = (
+    snaps: DaySnapshot[],
+    nameFilterSet: Set<string> | null
+  ) => {
+    return snaps.map((snap) => {
       const summaries = (snap.sellerSummaries || []).filter((s) => !isMyChoiceName(s.name));
       const matched = summaries.filter(
-        (s) =>
-          reportSelectedNames === null ||
-          reportSelectedNames.has(s.name.trim().toUpperCase())
+        (s) => nameFilterSet === null || nameFilterSet.has(s.name.trim().toUpperCase())
       );
+
+      // Build per-seller time-wise prize lookup from snap.prizeList for backwards compatibility with older snapshots
+      const prizeBySellerUpper = new Map<string, { p1: number; p6: number; p8: number }>();
+      let allP1 = 0;
+      let allP6 = 0;
+      let allP8 = 0;
+      for (const p of snap.prizeList || []) {
+        if (isMyChoiceName(p.name)) continue;
+        const up = String(p.name || '').trim().toUpperCase();
+        const amt = Number(p.total) || 0;
+        if (p.time === '1PM') allP1 += amt;
+        else if (p.time === '6PM') allP6 += amt;
+        else if (p.time === '8PM') allP8 += amt;
+        if (!up) continue;
+        let bucket = prizeBySellerUpper.get(up);
+        if (!bucket) {
+          bucket = { p1: 0, p6: 0, p8: 0 };
+          prizeBySellerUpper.set(up, bucket);
+        }
+        if (p.time === '1PM') bucket.p1 += amt;
+        else if (p.time === '6PM') bucket.p6 += amt;
+        else if (p.time === '8PM') bucket.p8 += amt;
+      }
 
       let mor = 0;
       let day = 0;
       let eve = 0;
       let sold = 0;
+      let prize1pm = 0;
+      let prize6pm = 0;
+      let prize8pm = 0;
       let bill = 0;
       let prize = 0;
       let fresh = 0;
@@ -144,8 +206,24 @@ export function ArchiveView({
           joma += s.joma || 0;
           due += s.due || 0;
           total += s.total || 0;
+          if (
+            typeof s.amt1pm === 'number' ||
+            typeof s.amt6pm === 'number' ||
+            typeof s.amt8pm === 'number'
+          ) {
+            prize1pm += s.amt1pm || 0;
+            prize6pm += s.amt6pm || 0;
+            prize8pm += s.amt8pm || 0;
+          } else {
+            const b = prizeBySellerUpper.get(s.name.trim().toUpperCase());
+            if (b) {
+              prize1pm += b.p1;
+              prize6pm += b.p6;
+              prize8pm += b.p8;
+            }
+          }
         }
-      } else if (reportSelectedNames === null) {
+      } else if (nameFilterSet === null) {
         if (snap.adminAccountSummary) {
           const a = snap.adminAccountSummary;
           mor = a.mor || 0;
@@ -158,12 +236,35 @@ export function ArchiveView({
           joma = a.joma || 0;
           due = a.due || 0;
           total = a.total || 0;
+          if (
+            typeof a.amt1pm === 'number' ||
+            typeof a.amt6pm === 'number' ||
+            typeof a.amt8pm === 'number'
+          ) {
+            prize1pm = a.amt1pm || 0;
+            prize6pm = a.amt6pm || 0;
+            prize8pm = a.amt8pm || 0;
+          } else {
+            const b = prizeBySellerUpper.get(a.name.trim().toUpperCase());
+            if (b) {
+              prize1pm = b.p1;
+              prize6pm = b.p6;
+              prize8pm = b.p8;
+            } else {
+              prize1pm = allP1;
+              prize6pm = allP6;
+              prize8pm = allP8;
+            }
+          }
         } else if (summaries.length === 0) {
           sold = snap.totalSold || 0;
           bill = snap.totalBill || 0;
           prize = snap.totalPrize || 0;
           fresh = round2(bill - prize);
           total = snap.totalNetPayable || 0;
+          prize1pm = allP1;
+          prize6pm = allP6;
+          prize8pm = allP8;
         }
       }
 
@@ -185,6 +286,9 @@ export function ArchiveView({
         day: round2(day),
         eve: round2(eve),
         sold: round2(sold),
+        prize1pm: round2(prize1pm),
+        prize6pm: round2(prize6pm),
+        prize8pm: round2(prize8pm),
         bill: round2(bill),
         prize: round2(prize),
         fresh: round2(fresh),
@@ -194,22 +298,27 @@ export function ArchiveView({
         limitTotal: round2(snap.limitGrandTotal || 0),
       };
     });
-  }, [snapshots, reportFromDate, reportToDate, reportSortOrder, reportSelectedNames]);
+  };
 
-  const latestReportRow = useMemo(() => {
-    if (dateWiseReportRows.length === 0) return null;
-    return reportSortOrder === 'desc'
-      ? dateWiseReportRows[0]
-      : dateWiseReportRows[dateWiseReportRows.length - 1];
-  }, [dateWiseReportRows, reportSortOrder]);
-
-  const dateWiseReportTotals = useMemo(() => {
-    const sums = dateWiseReportRows.reduce(
+  const computeTotalsForReportRows = (
+    rows: ReturnType<typeof buildReportRowsForFilter>,
+    sortOrder: 'desc' | 'asc'
+  ) => {
+    const latestRow =
+      rows.length === 0
+        ? null
+        : sortOrder === 'desc'
+          ? rows[0]
+          : rows[rows.length - 1];
+    const sums = rows.reduce(
       (acc, r) => ({
         mor: round2(acc.mor + r.mor),
         day: round2(acc.day + r.day),
         eve: round2(acc.eve + r.eve),
         sold: round2(acc.sold + r.sold),
+        prize1pm: round2(acc.prize1pm + r.prize1pm),
+        prize6pm: round2(acc.prize6pm + r.prize6pm),
+        prize8pm: round2(acc.prize8pm + r.prize8pm),
         bill: round2(acc.bill + r.bill),
         prize: round2(acc.prize + r.prize),
         fresh: round2(acc.fresh + r.fresh),
@@ -222,6 +331,9 @@ export function ArchiveView({
         day: 0,
         eve: 0,
         sold: 0,
+        prize1pm: 0,
+        prize6pm: 0,
+        prize8pm: 0,
         bill: 0,
         prize: 0,
         fresh: 0,
@@ -232,35 +344,140 @@ export function ArchiveView({
     );
     return {
       ...sums,
-      latestNet: round2(latestReportRow?.total || 0),
+      latestDue: round2(latestRow?.due || 0),
+      latestJoma: round2(latestRow?.joma || 0),
+      latestNet: round2(latestRow?.total || 0),
     };
-  }, [dateWiseReportRows, latestReportRow]);
+  };
 
-  const reportShareText = useMemo(() => {
-    if (dateWiseReportRows.length === 0) return '';
-    const filterLabel =
-      reportSelectedNames === null
-        ? partyOwnerName
-          ? `${partyOwnerName} (All)`
-          : 'All Sellers'
-        : Array.from(reportSelectedNames).join(', ');
+  const formatReportMessageText = (
+    rows: ReturnType<typeof buildReportRowsForFilter>,
+    totals: ReturnType<typeof computeTotalsForReportRows>,
+    accountLabel: string
+  ) => {
+    if (rows.length === 0) return '';
     const lines: string[] = [
       `*DATE-WISE ARCHIVE REPORT*`,
-      `Account: ${filterLabel}`,
-      `Total Dates: ${dateWiseReportRows.length}`,
+      `Seller: ${accountLabel}`,
+      `Total Dates: ${rows.length} ${rows.length === 1 ? 'Day' : 'Days'}`,
       `----------------------------`,
     ];
-    for (const r of dateWiseReportRows) {
+    for (const r of rows) {
       lines.push(
-        `*${r.dateFormatted}* (${r.weekday || '-'}) | Sold: ${formatINR(r.sold)} | Bill: ₹${formatINR(r.bill)} | Prize: ₹${formatINR(r.prize)} | Fresh: ₹${formatINR(r.fresh)} | Net: ₹${formatINR(r.total)}`
+        `*${r.dateFormatted}* (${r.weekday || '-'})\n` +
+          `Sold: 1PM ${formatINR(r.mor)} | 6PM ${formatINR(r.day)} | 8PM ${formatINR(r.eve)} = *${formatINR(r.sold)}*\n` +
+          `Bill: ₹${formatINR(r.bill)}\n` +
+          `Prize: 1PM ₹${formatINR(r.prize1pm)} | 6PM ₹${formatINR(r.prize6pm)} | 8PM ₹${formatINR(r.prize8pm)} = *₹${formatINR(r.prize)}*\n` +
+          `Fresh: ₹${formatINR(r.fresh)} | Due: ₹${formatINR(r.due)} | Joma: ₹${formatINR(r.joma)}\n` +
+          `*Net Total: ₹${formatINR(r.total)}*`
       );
     }
     lines.push(`----------------------------`);
     lines.push(
-      `*TOTAL* | Sold: ${formatINR(dateWiseReportTotals.sold)} | Bill: ₹${formatINR(dateWiseReportTotals.bill)} | Prize: ₹${formatINR(dateWiseReportTotals.prize)} | Fresh: ₹${formatINR(dateWiseReportTotals.fresh)}`
+      `*GRAND TOTAL (${rows.length} Days)*\n` +
+        `Sold: 1PM ${formatINR(totals.mor)} | 6PM ${formatINR(totals.day)} | 8PM ${formatINR(totals.eve)} = *${formatINR(totals.sold)}*\n` +
+        `Bill: ₹${formatINR(totals.bill)}\n` +
+        `Prize: 1PM ₹${formatINR(totals.prize1pm)} | 6PM ₹${formatINR(totals.prize6pm)} | 8PM ₹${formatINR(totals.prize8pm)} = *₹${formatINR(totals.prize)}*\n` +
+        `Fresh: ₹${formatINR(totals.fresh)} | Total Due: ₹${formatINR(totals.due)} | Total Joma: ₹${formatINR(totals.joma)}\n` +
+        `*Latest Net Total: ₹${formatINR(totals.latestNet)}*`
     );
     return lines.join('\n');
-  }, [dateWiseReportRows, dateWiseReportTotals, reportSelectedNames, partyOwnerName]);
+  };
+
+  const dateWiseReportRows = useMemo(
+    () => buildReportRowsForFilter(filteredSortedReportSnapshots, reportSelectedNames),
+    [filteredSortedReportSnapshots, reportSelectedNames]
+  );
+
+  const dateWiseReportTotals = useMemo(
+    () => computeTotalsForReportRows(dateWiseReportRows, reportSortOrder),
+    [dateWiseReportRows, reportSortOrder]
+  );
+
+  // If exactly 1 seller is targeted, route top WhatsApp button directly to that seller's saved mobile number
+  const singleTargetSellerInfo = useMemo(() => {
+    let targetUpper: string | null = null;
+    if (reportSelectedNames && reportSelectedNames.size === 1) {
+      targetUpper = Array.from(reportSelectedNames)[0] || null;
+    } else if (reportSelectedNames === null && allReportSellerOptions.length === 1) {
+      targetUpper = allReportSellerOptions[0]?.key || null;
+    }
+    if (!targetUpper) return null;
+    const matchedOption = allReportSellerOptions.find((o) => o.key === targetUpper);
+    const rawMobile = resolvedMobileByUpperName[targetUpper] || '';
+    const phone = normalizePhone(rawMobile);
+    return {
+      key: targetUpper,
+      label: matchedOption?.label || targetUpper,
+      rawMobile,
+      phone,
+    };
+  }, [reportSelectedNames, allReportSellerOptions, resolvedMobileByUpperName]);
+
+  const reportShareText = useMemo(() => {
+    const filterLabel =
+      reportSelectedNames === null
+        ? singleTargetSellerInfo
+          ? singleTargetSellerInfo.label
+          : partyOwnerName
+            ? `${partyOwnerName} (All)`
+            : 'All Sellers'
+        : Array.from(reportSelectedNames).join(', ');
+    return formatReportMessageText(dateWiseReportRows, dateWiseReportTotals, filterLabel);
+  }, [
+    dateWiseReportRows,
+    dateWiseReportTotals,
+    reportSelectedNames,
+    singleTargetSellerInfo,
+    partyOwnerName,
+  ]);
+
+  const reportMainWaUrl = useMemo(() => {
+    if (!reportShareText) return '';
+    const phone = singleTargetSellerInfo?.phone || '';
+    return phone
+      ? `https://wa.me/${phone}?text=${encodeURIComponent(reportShareText)}`
+      : `https://wa.me/?text=${encodeURIComponent(reportShareText)}`;
+  }, [reportShareText, singleTargetSellerInfo]);
+
+  // Seller-Wise Direct WhatsApp list: lets Admin/Master send each seller's date-wise report straight to their saved phone number
+  const sellerDirectWhatsAppList = useMemo(() => {
+    if (filteredSortedReportSnapshots.length === 0 || allReportSellerOptions.length === 0) return [];
+    const targetOptions = allReportSellerOptions.filter(
+      (opt) => reportSelectedNames === null || reportSelectedNames.has(opt.key)
+    );
+    return targetOptions
+      .map((opt) => {
+        const singleSet = new Set<string>([opt.key]);
+        const rows = buildReportRowsForFilter(filteredSortedReportSnapshots, singleSet).filter(
+          (r) => r.sellerCount > 0
+        );
+        if (rows.length === 0) return null;
+        const totals = computeTotalsForReportRows(rows, reportSortOrder);
+        const msg = formatReportMessageText(rows, totals, opt.label);
+        const rawMobile = resolvedMobileByUpperName[opt.key] || '';
+        const phone = normalizePhone(rawMobile);
+        const waUrl = phone
+          ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
+          : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+        return {
+          key: opt.key,
+          label: opt.label,
+          rawMobile,
+          phone,
+          daysCount: rows.length,
+          totals,
+          waUrl,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+  }, [
+    filteredSortedReportSnapshots,
+    allReportSellerOptions,
+    reportSelectedNames,
+    reportSortOrder,
+    resolvedMobileByUpperName,
+  ]);
 
   const handleCopyReport = async () => {
     if (!reportShareText) return;
@@ -272,68 +489,6 @@ export function ArchiveView({
     } catch {
       // Clipboard blocked in restricted webview
     }
-  };
-
-  const handleDownloadReportCsv = () => {
-    if (dateWiseReportRows.length === 0) return;
-    AppSounds.success();
-    const headers = [
-      'Date',
-      'Day',
-      'MOR',
-      'DAY',
-      'EVE',
-      'SOLD',
-      'BILL',
-      'PRIZE',
-      'FRESH',
-      'JOMA',
-      'DUE',
-      'TOTAL',
-      ...(hideLimitPrize ? [] : ['LIMIT_PRIZE']),
-    ];
-    const rowsCsv = dateWiseReportRows.map((r) => [
-      r.dateFormatted,
-      r.weekday,
-      r.mor,
-      r.day,
-      r.eve,
-      r.sold,
-      r.bill,
-      r.prize,
-      r.fresh,
-      r.joma,
-      r.due,
-      r.total,
-      ...(hideLimitPrize ? [] : [r.limitTotal]),
-    ]);
-    rowsCsv.push([
-      'TOTAL',
-      `${dateWiseReportRows.length} Days`,
-      dateWiseReportTotals.mor,
-      dateWiseReportTotals.day,
-      dateWiseReportTotals.eve,
-      dateWiseReportTotals.sold,
-      dateWiseReportTotals.bill,
-      dateWiseReportTotals.prize,
-      dateWiseReportTotals.fresh,
-      dateWiseReportTotals.joma,
-      dateWiseReportTotals.due,
-      dateWiseReportTotals.latestNet,
-      ...(hideLimitPrize ? [] : [dateWiseReportTotals.limitTotal]),
-    ]);
-    const csvContent = [headers, ...rowsCsv]
-      .map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
-      .join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `date-wise-report-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
@@ -490,26 +645,28 @@ export function ArchiveView({
                   )}
                   <span>{reportCopied ? 'Copied' : 'Copy'}</span>
                 </button>
-                {reportShareText && (
+                {reportMainWaUrl && (
                   <a
-                    href={`https://wa.me/?text=${encodeURIComponent(reportShareText)}`}
+                    href={reportMainWaUrl}
                     target="_blank"
                     rel="noopener noreferrer"
+                    title={
+                      singleTargetSellerInfo?.phone
+                        ? `Direct WhatsApp to ${singleTargetSellerInfo.label} (+${singleTargetSellerInfo.phone})`
+                        : singleTargetSellerInfo
+                          ? `${singleTargetSellerInfo.label} ka mobile number add nahi hai — WhatsApp contact picker khulega`
+                          : 'Share Date-Wise Report on WhatsApp'
+                    }
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-bold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/30 border border-emerald-200 dark:border-emerald-400/45 rounded-xl transition-colors whitespace-nowrap shrink-0"
                   >
                     <Share2 className="w-3.5 h-3.5" />
-                    <span>WhatsApp</span>
+                    <span>
+                      {singleTargetSellerInfo?.phone
+                        ? `WhatsApp · ${singleTargetSellerInfo.label}`
+                        : 'WhatsApp'}
+                    </span>
                   </a>
                 )}
-                <button
-                  type="button"
-                  disabled={dateWiseReportRows.length === 0}
-                  onClick={handleDownloadReportCsv}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-bold text-white kk-brand-gradient hover:opacity-95 rounded-xl cursor-pointer transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>CSV</span>
-                </button>
               </div>
             </div>
 
@@ -517,18 +674,8 @@ export function ArchiveView({
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
               <div className="kk-surface-card rounded-2xl px-3.5 py-2.5">
                 <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                  Total Dates Listed
-                </div>
-                <div className="text-lg font-extrabold font-mono-tabular text-slate-950 dark:text-white mt-0.5">
-                  {dateWiseReportRows.length}{' '}
-                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    {dateWiseReportRows.length === 1 ? 'Day' : 'Days'}
-                  </span>
-                </div>
-              </div>
-              <div className="kk-surface-card rounded-2xl px-3.5 py-2.5">
-                <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                  Total Sold · Gross Bill
+                  Time-Wise Sold ({dateWiseReportRows.length}{' '}
+                  {dateWiseReportRows.length === 1 ? 'Day' : 'Days'})
                 </div>
                 <div className="text-base sm:text-lg font-extrabold font-mono-tabular text-slate-950 dark:text-white mt-0.5 truncate">
                   {formatINR(dateWiseReportTotals.sold)}{' '}
@@ -536,13 +683,19 @@ export function ArchiveView({
                     · ₹{formatINR(dateWiseReportTotals.bill)}
                   </span>
                 </div>
+                <div className="text-[10.5px] font-semibold font-mono-tabular text-slate-600 dark:text-slate-300 mt-0.5 truncate">
+                  1PM {formatINR(dateWiseReportTotals.mor)} · 6PM {formatINR(dateWiseReportTotals.day)} · 8PM {formatINR(dateWiseReportTotals.eve)}
+                </div>
               </div>
               <div className="kk-surface-card rounded-2xl px-3.5 py-2.5">
                 <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                  Total Prize Payout
+                  Time-Wise Prize Payout
                 </div>
-                <div className="text-lg font-extrabold font-mono-tabular text-emerald-700 dark:text-emerald-300 mt-0.5">
+                <div className="text-base sm:text-lg font-extrabold font-mono-tabular text-emerald-700 dark:text-emerald-300 mt-0.5">
                   ₹{formatINR(dateWiseReportTotals.prize)}
+                </div>
+                <div className="text-[10.5px] font-semibold font-mono-tabular text-slate-600 dark:text-slate-300 mt-0.5 truncate">
+                  1PM ₹{formatINR(dateWiseReportTotals.prize1pm)} · 6PM ₹{formatINR(dateWiseReportTotals.prize6pm)} · 8PM ₹{formatINR(dateWiseReportTotals.prize8pm)}
                 </div>
               </div>
               <div className="kk-surface-card rounded-2xl px-3.5 py-2.5">
@@ -550,7 +703,7 @@ export function ArchiveView({
                   Period Fresh (Bill − Prize)
                 </div>
                 <div
-                  className={`text-lg font-extrabold font-mono-tabular mt-0.5 ${
+                  className={`text-base sm:text-lg font-extrabold font-mono-tabular mt-0.5 ${
                     dateWiseReportTotals.fresh > 0
                       ? 'text-emerald-700 dark:text-emerald-300'
                       : dateWiseReportTotals.fresh < 0
@@ -559,6 +712,23 @@ export function ArchiveView({
                   }`}
                 >
                   ₹{formatINR(dateWiseReportTotals.fresh)}
+                </div>
+                <div className="text-[10.5px] font-semibold font-mono-tabular text-slate-600 dark:text-slate-300 mt-0.5 truncate">
+                  Latest Net: ₹{formatINR(dateWiseReportTotals.latestNet)}
+                </div>
+              </div>
+              <div className="kk-surface-card rounded-2xl px-3.5 py-2.5">
+                <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                  Total Due · Total Joma
+                </div>
+                <div className="text-base sm:text-lg font-extrabold font-mono-tabular text-amber-700 dark:text-amber-300 mt-0.5 truncate">
+                  ₹{formatINR(dateWiseReportTotals.due)}{' '}
+                  <span className="text-xs font-bold text-sky-700 dark:text-sky-300">
+                    · ₹{formatINR(dateWiseReportTotals.joma)}
+                  </span>
+                </div>
+                <div className="text-[10.5px] font-semibold font-mono-tabular text-slate-600 dark:text-slate-300 mt-0.5 truncate">
+                  Latest: Due ₹{formatINR(dateWiseReportTotals.latestDue)} · Joma ₹{formatINR(dateWiseReportTotals.latestJoma)}
                 </div>
               </div>
             </div>
@@ -620,17 +790,18 @@ export function ArchiveView({
                         </div>
                       </button>
 
+                      {/* Time-Wise Sold Row */}
                       <div className="grid grid-cols-4 text-center border-b border-slate-200 dark:border-slate-700/60 bg-slate-50 dark:bg-slate-900/70 font-mono-tabular text-[11px]">
                         <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
-                          <div className="font-sans text-[9px] font-bold text-amber-800 dark:text-amber-300">MOR</div>
+                          <div className="font-sans text-[9px] font-bold text-amber-800 dark:text-amber-300">1PM SOLD</div>
                           <div className="font-bold text-slate-950 dark:text-white">{formatINR(row.mor)}</div>
                         </div>
                         <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
-                          <div className="font-sans text-[9px] font-bold text-sky-800 dark:text-sky-300">DAY</div>
+                          <div className="font-sans text-[9px] font-bold text-sky-800 dark:text-sky-300">6PM SOLD</div>
                           <div className="font-bold text-slate-950 dark:text-white">{formatINR(row.day)}</div>
                         </div>
                         <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
-                          <div className="font-sans text-[9px] font-bold text-violet-800 dark:text-violet-300">EVE</div>
+                          <div className="font-sans text-[9px] font-bold text-violet-800 dark:text-violet-300">8PM SOLD</div>
                           <div className="font-bold text-slate-950 dark:text-white">{formatINR(row.eve)}</div>
                         </div>
                         <div className="p-1.5 bg-indigo-50/70 dark:bg-sky-500/15">
@@ -639,16 +810,33 @@ export function ArchiveView({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-3 text-center border-b border-slate-200 dark:border-slate-700/60 font-mono-tabular text-[11px]">
+                      {/* Time-Wise Prize Amount Row */}
+                      <div className="grid grid-cols-4 text-center border-b border-slate-200 dark:border-slate-700/60 bg-emerald-50/35 dark:bg-emerald-500/8 font-mono-tabular text-[11px]">
+                        <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
+                          <div className="font-sans text-[9px] font-bold text-emerald-800 dark:text-emerald-300">1PM PRIZE</div>
+                          <div className="font-bold text-emerald-700 dark:text-emerald-300">₹{formatINR(row.prize1pm)}</div>
+                        </div>
+                        <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
+                          <div className="font-sans text-[9px] font-bold text-emerald-800 dark:text-emerald-300">6PM PRIZE</div>
+                          <div className="font-bold text-emerald-700 dark:text-emerald-300">₹{formatINR(row.prize6pm)}</div>
+                        </div>
+                        <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
+                          <div className="font-sans text-[9px] font-bold text-emerald-800 dark:text-emerald-300">8PM PRIZE</div>
+                          <div className="font-bold text-emerald-700 dark:text-emerald-300">₹{formatINR(row.prize8pm)}</div>
+                        </div>
+                        <div className="p-1.5 bg-emerald-100/60 dark:bg-emerald-500/18">
+                          <div className="font-sans text-[9px] font-bold text-emerald-900 dark:text-emerald-200">PRIZE</div>
+                          <div className="font-extrabold text-emerald-700 dark:text-emerald-200">₹{formatINR(row.prize)}</div>
+                        </div>
+                      </div>
+
+                      {/* Bill, Fresh, Due & Joma Row */}
+                      <div className="grid grid-cols-4 text-center font-mono-tabular text-[11px]">
                         <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
                           <div className="font-sans text-[9px] font-bold text-slate-600 dark:text-slate-300">BILL</div>
                           <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(row.bill)}</div>
                         </div>
-                        <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60 bg-emerald-50/50 dark:bg-emerald-500/12">
-                          <div className="font-sans text-[9px] font-bold text-emerald-800 dark:text-emerald-300">PRIZE</div>
-                          <div className="font-bold text-emerald-700 dark:text-emerald-300">₹{formatINR(row.prize)}</div>
-                        </div>
-                        <div className="p-1.5">
+                        <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
                           <div className="font-sans text-[9px] font-bold text-slate-600 dark:text-slate-300">FRESH</div>
                           <div
                             className={`font-bold ${
@@ -662,24 +850,22 @@ export function ArchiveView({
                             ₹{formatINR(row.fresh)}
                           </div>
                         </div>
-                      </div>
-
-                      <div className={`grid ${!hideLimitPrize ? 'grid-cols-3' : 'grid-cols-2'} text-center font-mono-tabular text-[11px]`}>
                         <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
-                          <div className="font-sans text-[9px] font-bold text-sky-800 dark:text-sky-300">JOMA</div>
-                          <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(row.joma)}</div>
-                        </div>
-                        <div className={`p-1.5 ${!hideLimitPrize ? 'border-r border-slate-200 dark:border-slate-700/60' : ''}`}>
                           <div className="font-sans text-[9px] font-bold text-amber-800 dark:text-amber-300">DUE</div>
                           <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(row.due)}</div>
                         </div>
-                        {!hideLimitPrize && (
-                          <div className="p-1.5 bg-slate-50/80 dark:bg-slate-900/50">
-                            <div className="font-sans text-[9px] font-bold text-slate-600 dark:text-slate-300">LIMIT PRIZE</div>
-                            <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(row.limitTotal)}</div>
-                          </div>
-                        )}
+                        <div className="p-1.5">
+                          <div className="font-sans text-[9px] font-bold text-sky-800 dark:text-sky-300">JOMA</div>
+                          <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(row.joma)}</div>
+                        </div>
                       </div>
+
+                      {!hideLimitPrize && row.limitTotal > 0 && (
+                        <div className="px-3 py-1.5 border-t border-slate-200 dark:border-slate-700/60 bg-slate-50/80 dark:bg-slate-900/50 flex items-center justify-between text-[11px] font-mono-tabular">
+                          <span className="font-sans text-[10px] font-bold text-slate-600 dark:text-slate-300">LIMIT PRIZE</span>
+                          <span className="font-bold text-slate-950 dark:text-white">₹{formatINR(row.limitTotal)}</span>
+                        </div>
+                      )}
                     </div>
                   ))}
 
@@ -689,27 +875,27 @@ export function ArchiveView({
                       <span>GRAND TOTAL ({dateWiseReportRows.length} Dates)</span>
                       <span
                         className={`font-mono-tabular text-sm ${
-                          dateWiseReportTotals.fresh > 0
+                          dateWiseReportTotals.latestNet > 0
                             ? 'text-emerald-300'
-                            : dateWiseReportTotals.fresh < 0
+                            : dateWiseReportTotals.latestNet < 0
                               ? 'text-rose-300'
                               : 'text-white'
                         }`}
                       >
-                        Fresh: ₹{formatINR(dateWiseReportTotals.fresh)}
+                        Latest: ₹{formatINR(dateWiseReportTotals.latestNet)}
                       </span>
                     </div>
                     <div className="grid grid-cols-4 text-center border-b border-white/10 font-mono-tabular text-[11px]">
                       <div className="p-1.5 border-r border-white/10">
-                        <div className="font-sans text-[9px] text-indigo-200">MOR</div>
+                        <div className="font-sans text-[9px] text-indigo-200">1PM SOLD</div>
                         <div className="font-bold">{formatINR(dateWiseReportTotals.mor)}</div>
                       </div>
                       <div className="p-1.5 border-r border-white/10">
-                        <div className="font-sans text-[9px] text-indigo-200">DAY</div>
+                        <div className="font-sans text-[9px] text-indigo-200">6PM SOLD</div>
                         <div className="font-bold">{formatINR(dateWiseReportTotals.day)}</div>
                       </div>
                       <div className="p-1.5 border-r border-white/10">
-                        <div className="font-sans text-[9px] text-indigo-200">EVE</div>
+                        <div className="font-sans text-[9px] text-indigo-200">8PM SOLD</div>
                         <div className="font-bold">{formatINR(dateWiseReportTotals.eve)}</div>
                       </div>
                       <div className="p-1.5">
@@ -717,18 +903,40 @@ export function ArchiveView({
                         <div className="font-bold">{formatINR(dateWiseReportTotals.sold)}</div>
                       </div>
                     </div>
-                    <div className="grid grid-cols-3 text-center font-mono-tabular text-[11px]">
+                    <div className="grid grid-cols-4 text-center border-b border-white/10 font-mono-tabular text-[11px]">
+                      <div className="p-1.5 border-r border-white/10">
+                        <div className="font-sans text-[9px] text-emerald-200">1PM PRIZE</div>
+                        <div className="font-bold text-emerald-300">₹{formatINR(dateWiseReportTotals.prize1pm)}</div>
+                      </div>
+                      <div className="p-1.5 border-r border-white/10">
+                        <div className="font-sans text-[9px] text-emerald-200">6PM PRIZE</div>
+                        <div className="font-bold text-emerald-300">₹{formatINR(dateWiseReportTotals.prize6pm)}</div>
+                      </div>
+                      <div className="p-1.5 border-r border-white/10">
+                        <div className="font-sans text-[9px] text-emerald-200">8PM PRIZE</div>
+                        <div className="font-bold text-emerald-300">₹{formatINR(dateWiseReportTotals.prize8pm)}</div>
+                      </div>
+                      <div className="p-1.5">
+                        <div className="font-sans text-[9px] text-emerald-200">PRIZE</div>
+                        <div className="font-bold text-emerald-300">₹{formatINR(dateWiseReportTotals.prize)}</div>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-4 text-center font-mono-tabular text-[11px]">
                       <div className="p-1.5 border-r border-white/10">
                         <div className="font-sans text-[9px] text-indigo-200">BILL</div>
                         <div className="font-bold">₹{formatINR(dateWiseReportTotals.bill)}</div>
                       </div>
                       <div className="p-1.5 border-r border-white/10">
-                        <div className="font-sans text-[9px] text-emerald-300">PRIZE</div>
-                        <div className="font-bold text-emerald-300">₹{formatINR(dateWiseReportTotals.prize)}</div>
-                      </div>
-                      <div className="p-1.5">
                         <div className="font-sans text-[9px] text-indigo-200">FRESH</div>
                         <div className="font-bold">₹{formatINR(dateWiseReportTotals.fresh)}</div>
+                      </div>
+                      <div className="p-1.5 border-r border-white/10">
+                        <div className="font-sans text-[9px] text-amber-200">DUE</div>
+                        <div className="font-bold text-amber-200">₹{formatINR(dateWiseReportTotals.due)}</div>
+                      </div>
+                      <div className="p-1.5">
+                        <div className="font-sans text-[9px] text-sky-200">JOMA</div>
+                        <div className="font-bold text-sky-200">₹{formatINR(dateWiseReportTotals.joma)}</div>
                       </div>
                     </div>
                   </div>
@@ -740,15 +948,18 @@ export function ArchiveView({
                     <thead>
                       <tr className="kk-table-head text-white text-[10.5px] font-bold uppercase tracking-[0.03em]">
                         <th className="px-3 py-2.5 text-left border-r border-white/10 whitespace-nowrap">Date</th>
-                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">MOR</th>
-                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">DAY</th>
-                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">EVE</th>
-                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">SOLD</th>
+                        <th className="px-2 py-2.5 text-right border-r border-white/10 whitespace-nowrap">1PM</th>
+                        <th className="px-2 py-2.5 text-right border-r border-white/10 whitespace-nowrap">6PM</th>
+                        <th className="px-2 py-2.5 text-right border-r border-white/10 whitespace-nowrap">8PM</th>
+                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Sold</th>
                         <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Bill</th>
-                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Prize</th>
+                        <th className="px-2 py-2.5 text-right border-r border-white/10 whitespace-nowrap text-emerald-200">1PM P</th>
+                        <th className="px-2 py-2.5 text-right border-r border-white/10 whitespace-nowrap text-emerald-200">6PM P</th>
+                        <th className="px-2 py-2.5 text-right border-r border-white/10 whitespace-nowrap text-emerald-200">8PM P</th>
+                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap text-emerald-200">Prize</th>
                         <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Fresh</th>
-                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Joma</th>
-                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Due</th>
+                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap text-amber-200">Due</th>
+                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap text-sky-200">Joma</th>
                         <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Net Total</th>
                         {!hideLimitPrize && (
                           <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Limit</th>
@@ -775,11 +986,14 @@ export function ArchiveView({
                                   : 'Manual'}
                             </div>
                           </td>
-                          <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.mor)}</td>
-                          <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.day)}</td>
-                          <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.eve)}</td>
+                          <td className="px-2 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.mor)}</td>
+                          <td className="px-2 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.day)}</td>
+                          <td className="px-2 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.eve)}</td>
                           <td className="px-2.5 py-2.5 text-right font-bold dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.sold)}</td>
                           <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.bill)}</td>
+                          <td className="px-2 py-2.5 text-right text-emerald-700 dark:text-emerald-300/90 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.prize1pm)}</td>
+                          <td className="px-2 py-2.5 text-right text-emerald-700 dark:text-emerald-300/90 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.prize6pm)}</td>
+                          <td className="px-2 py-2.5 text-right text-emerald-700 dark:text-emerald-300/90 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.prize8pm)}</td>
                           <td className="px-2.5 py-2.5 text-right font-semibold text-emerald-700 dark:text-emerald-300 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.prize)}</td>
                           <td
                             className={`px-2.5 py-2.5 text-right font-bold border-r border-slate-200/70 dark:border-slate-700/50 ${
@@ -792,8 +1006,8 @@ export function ArchiveView({
                           >
                             ₹{formatINR(row.fresh)}
                           </td>
-                          <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.joma)}</td>
-                          <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.due)}</td>
+                          <td className="px-2.5 py-2.5 text-right text-amber-800 dark:text-amber-300 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.due)}</td>
+                          <td className="px-2.5 py-2.5 text-right text-sky-800 dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.joma)}</td>
                           <td
                             className={`px-2.5 py-2.5 text-right font-extrabold border-r border-slate-200/70 dark:border-slate-700/50 ${
                               row.total > 0
@@ -831,11 +1045,14 @@ export function ArchiveView({
                         <td className="px-3 py-2.5 font-sans uppercase tracking-wider border-r border-white/10 whitespace-nowrap">
                           TOTAL ({dateWiseReportRows.length})
                         </td>
-                        <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.mor)}</td>
-                        <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.day)}</td>
-                        <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.eve)}</td>
+                        <td className="px-2 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.mor)}</td>
+                        <td className="px-2 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.day)}</td>
+                        <td className="px-2 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.eve)}</td>
                         <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.sold)}</td>
                         <td className="px-2.5 py-2.5 text-right border-r border-white/10">₹{formatINR(dateWiseReportTotals.bill)}</td>
+                        <td className="px-2 py-2.5 text-right text-emerald-300 border-r border-white/10">₹{formatINR(dateWiseReportTotals.prize1pm)}</td>
+                        <td className="px-2 py-2.5 text-right text-emerald-300 border-r border-white/10">₹{formatINR(dateWiseReportTotals.prize6pm)}</td>
+                        <td className="px-2 py-2.5 text-right text-emerald-300 border-r border-white/10">₹{formatINR(dateWiseReportTotals.prize8pm)}</td>
                         <td className="px-2.5 py-2.5 text-right text-emerald-300 border-r border-white/10">₹{formatINR(dateWiseReportTotals.prize)}</td>
                         <td
                           className={`px-2.5 py-2.5 text-right border-r border-white/10 ${
@@ -848,8 +1065,8 @@ export function ArchiveView({
                         >
                           ₹{formatINR(dateWiseReportTotals.fresh)}
                         </td>
-                        <td className="px-2.5 py-2.5 text-right border-r border-white/10">₹{formatINR(dateWiseReportTotals.joma)}</td>
-                        <td className="px-2.5 py-2.5 text-right border-r border-white/10">₹{formatINR(dateWiseReportTotals.due)}</td>
+                        <td className="px-2.5 py-2.5 text-right text-amber-200 border-r border-white/10">₹{formatINR(dateWiseReportTotals.due)}</td>
+                        <td className="px-2.5 py-2.5 text-right text-sky-200 border-r border-white/10">₹{formatINR(dateWiseReportTotals.joma)}</td>
                         <td
                           className={`px-2.5 py-2.5 text-right border-r border-white/10 ${
                             dateWiseReportTotals.latestNet > 0
@@ -871,6 +1088,109 @@ export function ArchiveView({
                     </tfoot>
                   </table>
                 </div>
+
+                {/* Seller-Wise Direct WhatsApp Send List (routes directly to each seller's added phone number) */}
+                {sellerDirectWhatsAppList.length > 0 && (
+                  <div className="kk-surface-card rounded-2xl overflow-hidden">
+                    <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-700/60 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs sm:text-sm font-bold text-slate-950 dark:text-white">
+                          Seller-Wise Direct WhatsApp ({sellerDirectWhatsAppList.length})
+                        </h3>
+                        <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 mt-0.5">
+                          Har seller ka date-wise report sidha uske saved WhatsApp number par bhejein.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="divide-y divide-slate-200/80 dark:divide-slate-700/50">
+                      {sellerDirectWhatsAppList.map((item) => (
+                        <div
+                          key={item.key}
+                          className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 hover:bg-slate-50/70 dark:hover:bg-slate-800/35 transition-colors"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  AppSounds.tap();
+                                  setReportSelectedNames(
+                                    reportSelectedNames &&
+                                      reportSelectedNames.size === 1 &&
+                                      reportSelectedNames.has(item.key)
+                                      ? null
+                                      : new Set([item.key])
+                                  );
+                                }}
+                                className="text-xs sm:text-sm font-extrabold text-slate-950 dark:text-white hover:text-[var(--kk-brand)] dark:hover:text-sky-300 transition-colors cursor-pointer"
+                              >
+                                {item.label}
+                              </button>
+                              <span className="text-[11px] font-mono-tabular font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                                <Phone className="w-3 h-3 shrink-0" />
+                                {item.phone ? `+${item.phone}` : 'Number add nahi hai'}
+                              </span>
+                              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                · {item.daysCount} {item.daysCount === 1 ? 'Day' : 'Days'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono-tabular font-semibold text-slate-600 dark:text-slate-300 mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                              <span>
+                                Sold: <strong className="text-slate-950 dark:text-white">{formatINR(item.totals.sold)}</strong>{' '}
+                                ({formatINR(item.totals.mor)}/{formatINR(item.totals.day)}/{formatINR(item.totals.eve)})
+                              </span>
+                              <span>
+                                Prize: <strong className="text-emerald-700 dark:text-emerald-300">₹{formatINR(item.totals.prize)}</strong>{' '}
+                                (₹{formatINR(item.totals.prize1pm)}/₹{formatINR(item.totals.prize6pm)}/₹{formatINR(item.totals.prize8pm)})
+                              </span>
+                              <span>
+                                Due: <strong className="text-amber-700 dark:text-amber-300">₹{formatINR(item.totals.due)}</strong>
+                              </span>
+                              <span>
+                                Joma: <strong className="text-sky-700 dark:text-sky-300">₹{formatINR(item.totals.joma)}</strong>
+                              </span>
+                              <span>
+                                Net:{' '}
+                                <strong
+                                  className={
+                                    item.totals.latestNet > 0
+                                      ? 'text-emerald-700 dark:text-emerald-300'
+                                      : item.totals.latestNet < 0
+                                        ? 'text-rose-600 dark:text-rose-400'
+                                        : 'text-slate-950 dark:text-white'
+                                  }
+                                >
+                                  ₹{formatINR(item.totals.latestNet)}
+                                </strong>
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <a
+                              href={item.waUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={
+                                item.phone
+                                  ? `Send ${item.label} date-wise report to +${item.phone}`
+                                  : `${item.label} ka mobile number Rate & Mob me add karein (abhi contact picker khulega)`
+                              }
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-bold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
+                                item.phone
+                                  ? 'text-white bg-emerald-700 hover:bg-emerald-800 shadow-2xs'
+                                  : 'text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/30 border border-emerald-200 dark:border-emerald-400/45'
+                              }`}
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              <span>{item.phone ? 'WhatsApp' : 'Pick Chat'}</span>
+                            </a>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </div>

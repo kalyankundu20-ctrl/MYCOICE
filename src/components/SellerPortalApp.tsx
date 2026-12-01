@@ -2295,6 +2295,9 @@ export function SellerPortalApp({
         day: b.day,
         eve: b.eve,
         sold: b.sold,
+        amt1pm: b.amt1pm,
+        amt6pm: b.amt6pm,
+        amt8pm: b.amt8pm,
         bill: b.bill,
         prizeTotal: b.prizeTotal,
         fresh: b.fresh,
@@ -3145,6 +3148,17 @@ export function SellerPortalApp({
                       : partyArchives
                   }
                   recycleBin={partyRecycleBin}
+                  sellerMobileMap={(() => {
+                    const map: Record<string, string> = {};
+                    const privByPartyId = new Map(subPrivates.map((pr) => [pr.partyId, pr.mobile]));
+                    const chainList = allChainParties.length > 0 ? allChainParties : subParties;
+                    for (const sp of [...subParties, ...chainList]) {
+                      const up = sp.name.trim().toUpperCase();
+                      const mob = privByPartyId.get(sp.partyId) || '';
+                      if (up && mob.trim()) map[up] = mob.trim();
+                    }
+                    return map;
+                  })()}
                   onArchiveNow={() => void handleSavePartyArchive()}
                   onRestoreSnapshot={handleRestorePartySnapshot}
                   onUpdateSnapshotDate={(id, nextDate) => void handleUpdatePartyArchiveDate(id, nextDate)}
