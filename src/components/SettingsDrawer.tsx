@@ -1,5 +1,4 @@
 import {
-  Activity,
   AlertTriangle,
   Check,
   CheckCircle2,
@@ -18,7 +17,6 @@ import {
   checkLiveFirestoreQuotaStatus,
   detectFirestoreQuotaType,
   FIREBASE_FIRESTORE_UPGRADE_URL,
-  FIREBASE_FIRESTORE_USAGE_URL,
   FIRESTORE_FREE_DAILY_READ_LIMIT,
   FIRESTORE_FREE_DAILY_WRITE_LIMIT,
   type FirestoreDailyUsage,
@@ -471,15 +469,18 @@ export function SettingsDrawer({
 
                   {/* Action Buttons */}
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                    <a
-                      href={FIREBASE_FIRESTORE_USAGE_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-bold rounded-lg bg-slate-900 dark:bg-teal-600 text-white hover:bg-slate-800 dark:hover:bg-teal-500 transition-colors"
+                    <button
+                      type="button"
+                      disabled={checkingLive}
+                      onClick={() => {
+                        AppSounds.tap();
+                        void runLiveQuotaCheck();
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-bold rounded-lg bg-slate-900 dark:bg-teal-600 text-white hover:bg-slate-800 dark:hover:bg-teal-500 transition-colors cursor-pointer disabled:opacity-60"
                     >
-                      <Activity className="w-3.5 h-3.5" />
-                      <span>Real Firebase Usage Graph</span>
-                    </a>
+                      <RefreshCw className={`w-3.5 h-3.5 ${checkingLive ? 'animate-spin' : ''}`} />
+                      <span>{checkingLive ? 'Checking Server...' : 'Refresh Live Limit'}</span>
+                    </button>
                     <a
                       href={FIREBASE_FIRESTORE_UPGRADE_URL}
                       target="_blank"
@@ -489,23 +490,10 @@ export function SettingsDrawer({
                       <ExternalLink className="w-3 h-3" />
                       <span>Upgrade</span>
                     </a>
-                    <button
-                      type="button"
-                      disabled={checkingLive}
-                      title="Live Firebase Server Dubara Check Karein"
-                      onClick={() => {
-                        AppSounds.tap();
-                        void runLiveQuotaCheck();
-                      }}
-                      className="inline-flex items-center justify-center p-1.5 rounded-lg bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer disabled:opacity-60"
-                      aria-label="Re-check live Firebase server status"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${checkingLive ? 'animate-spin' : ''}`} />
-                    </button>
                   </div>
 
                   <p className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
-                    Upar aaj (1:30 PM IST reset ke baad) is phone aur live Seller sync ka meter hai. Sabhi phones ka 100% official server total dekhne ke liye &ldquo;Real Firebase Usage Graph&rdquo; kholein.
+                    Upar aaj (1:30 PM IST reset ke baad) is phone aur live Seller sync ka direct kharch aur baaki limit dikh raha hai. Agar server par koi bhi limit poori hogi to yahan turant &ldquo;Limit Full&rdquo; dikhega.
                   </p>
                 </div>
               </section>
