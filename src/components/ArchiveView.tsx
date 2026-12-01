@@ -1,7 +1,21 @@
-import { AlertTriangle, Calendar, ChevronDown, ChevronRight, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowUpDown,
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  RefreshCw,
+  RotateCcw,
+  Share2,
+  Trash2,
+} from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useState } from 'react';
-import { formatDateDDMMYYYY, formatINR, isMyChoiceName } from '../engine/calculations';
+import { useMemo, useState } from 'react';
+import { formatDateDDMMYYYY, formatINR, isMyChoiceName, round2 } from '../engine/calculations';
 import { DaySnapshot } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
 import { NameFilterPopover } from './NameFilterPopover';
@@ -49,8 +63,14 @@ export function ArchiveView({
   readOnly = false,
   partyOwnerName,
 }: ArchiveViewProps) {
+  const [viewMode, setViewMode] = useState<'records' | 'report'>('records');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [selectedNames, setSelectedNames] = useState<Set<string> | null>(null);
+  const [reportSelectedNames, setReportSelectedNames] = useState<Set<string> | null>(null);
+  const [reportFromDate, setReportFromDate] = useState<string>('');
+  const [reportToDate, setReportToDate] = useState<string>('');
+  const [reportSortOrder, setReportSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [reportCopied, setReportCopied] = useState<boolean>(false);
   const [pendingDeleteSnap, setPendingDeleteSnap] = useState<DaySnapshot | null>(null);
   const [pendingRestoreSnap, setPendingRestoreSnap] = useState<DaySnapshot | null>(null);
   const [editingDateSnap, setEditingDateSnap] = useState<DaySnapshot | null>(null);
@@ -60,34 +80,802 @@ export function ArchiveView({
   const [confirmEmptyBin, setConfirmEmptyBin] = useState<boolean>(false);
   const [syncingSnapId, setSyncingSnapId] = useState<string | null>(null);
 
+  const allReportSellerOptions = useMemo(() => {
+    const totalsByUpper = new Map<string, { label: string; latestTotal: number }>();
+    for (const snap of snapshots) {
+      const list = (snap.sellerSummaries || []).filter((s) => !isMyChoiceName(s.name));
+      for (const s of list) {
+        const up = s.name.trim().toUpperCase();
+        if (!up) continue;
+        if (!totalsByUpper.has(up)) {
+          totalsByUpper.set(up, { label: s.name.trim(), latestTotal: s.total });
+        }
+      }
+    }
+    return Array.from(totalsByUpper.entries())
+      .map(([key, info]) => ({
+        key,
+        label: info.label,
+        meta: `₹${formatINR(info.latestTotal)}`,
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [snapshots]);
+
+  const dateWiseReportRows = useMemo(() => {
+    const sorted = [...snapshots]
+      .filter((snap) => {
+        if (reportFromDate && snap.date < reportFromDate) return false;
+        if (reportToDate && snap.date > reportToDate) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const cmp = a.date.localeCompare(b.date) || a.savedAt.localeCompare(b.savedAt);
+        return reportSortOrder === 'desc' ? -cmp : cmp;
+      });
+
+    return sorted.map((snap) => {
+      const summaries = (snap.sellerSummaries || []).filter((s) => !isMyChoiceName(s.name));
+      const matched = summaries.filter(
+        (s) =>
+          reportSelectedNames === null ||
+          reportSelectedNames.has(s.name.trim().toUpperCase())
+      );
+
+      let mor = 0;
+      let day = 0;
+      let eve = 0;
+      let sold = 0;
+      let bill = 0;
+      let prize = 0;
+      let fresh = 0;
+      let joma = 0;
+      let due = 0;
+      let total = 0;
+
+      if (matched.length > 0) {
+        for (const s of matched) {
+          mor += s.mor || 0;
+          day += s.day || 0;
+          eve += s.eve || 0;
+          sold += s.sold || 0;
+          bill += s.bill || 0;
+          prize += s.prizeTotal || 0;
+          fresh += s.fresh || 0;
+          joma += s.joma || 0;
+          due += s.due || 0;
+          total += s.total || 0;
+        }
+      } else if (reportSelectedNames === null) {
+        if (snap.adminAccountSummary) {
+          const a = snap.adminAccountSummary;
+          mor = a.mor || 0;
+          day = a.day || 0;
+          eve = a.eve || 0;
+          sold = a.sold || 0;
+          bill = a.bill || 0;
+          prize = a.prizeTotal || 0;
+          fresh = a.fresh || 0;
+          joma = a.joma || 0;
+          due = a.due || 0;
+          total = a.total || 0;
+        } else if (summaries.length === 0) {
+          sold = snap.totalSold || 0;
+          bill = snap.totalBill || 0;
+          prize = snap.totalPrize || 0;
+          fresh = round2(bill - prize);
+          total = snap.totalNetPayable || 0;
+        }
+      }
+
+      let weekday = '';
+      const parts = snap.date.split('-').map(Number);
+      if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+        const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+        if (!Number.isNaN(dt.getTime())) {
+          weekday = dt.toLocaleDateString('en-IN', { weekday: 'short' });
+        }
+      }
+
+      return {
+        snap,
+        dateFormatted: formatDateDDMMYYYY(snap.date),
+        weekday,
+        sellerCount: matched.length,
+        mor: round2(mor),
+        day: round2(day),
+        eve: round2(eve),
+        sold: round2(sold),
+        bill: round2(bill),
+        prize: round2(prize),
+        fresh: round2(fresh),
+        joma: round2(joma),
+        due: round2(due),
+        total: round2(total),
+        limitTotal: round2(snap.limitGrandTotal || 0),
+      };
+    });
+  }, [snapshots, reportFromDate, reportToDate, reportSortOrder, reportSelectedNames]);
+
+  const latestReportRow = useMemo(() => {
+    if (dateWiseReportRows.length === 0) return null;
+    return reportSortOrder === 'desc'
+      ? dateWiseReportRows[0]
+      : dateWiseReportRows[dateWiseReportRows.length - 1];
+  }, [dateWiseReportRows, reportSortOrder]);
+
+  const dateWiseReportTotals = useMemo(() => {
+    const sums = dateWiseReportRows.reduce(
+      (acc, r) => ({
+        mor: round2(acc.mor + r.mor),
+        day: round2(acc.day + r.day),
+        eve: round2(acc.eve + r.eve),
+        sold: round2(acc.sold + r.sold),
+        bill: round2(acc.bill + r.bill),
+        prize: round2(acc.prize + r.prize),
+        fresh: round2(acc.fresh + r.fresh),
+        joma: round2(acc.joma + r.joma),
+        due: round2(acc.due + r.due),
+        limitTotal: round2(acc.limitTotal + r.limitTotal),
+      }),
+      {
+        mor: 0,
+        day: 0,
+        eve: 0,
+        sold: 0,
+        bill: 0,
+        prize: 0,
+        fresh: 0,
+        joma: 0,
+        due: 0,
+        limitTotal: 0,
+      }
+    );
+    return {
+      ...sums,
+      latestNet: round2(latestReportRow?.total || 0),
+    };
+  }, [dateWiseReportRows, latestReportRow]);
+
+  const reportShareText = useMemo(() => {
+    if (dateWiseReportRows.length === 0) return '';
+    const filterLabel =
+      reportSelectedNames === null
+        ? partyOwnerName
+          ? `${partyOwnerName} (All)`
+          : 'All Sellers'
+        : Array.from(reportSelectedNames).join(', ');
+    const lines: string[] = [
+      `*DATE-WISE ARCHIVE REPORT*`,
+      `Account: ${filterLabel}`,
+      `Total Dates: ${dateWiseReportRows.length}`,
+      `----------------------------`,
+    ];
+    for (const r of dateWiseReportRows) {
+      lines.push(
+        `*${r.dateFormatted}* (${r.weekday || '-'}) | Sold: ${formatINR(r.sold)} | Bill: ₹${formatINR(r.bill)} | Prize: ₹${formatINR(r.prize)} | Fresh: ₹${formatINR(r.fresh)} | Net: ₹${formatINR(r.total)}`
+      );
+    }
+    lines.push(`----------------------------`);
+    lines.push(
+      `*TOTAL* | Sold: ${formatINR(dateWiseReportTotals.sold)} | Bill: ₹${formatINR(dateWiseReportTotals.bill)} | Prize: ₹${formatINR(dateWiseReportTotals.prize)} | Fresh: ₹${formatINR(dateWiseReportTotals.fresh)}`
+    );
+    return lines.join('\n');
+  }, [dateWiseReportRows, dateWiseReportTotals, reportSelectedNames, partyOwnerName]);
+
+  const handleCopyReport = async () => {
+    if (!reportShareText) return;
+    try {
+      await navigator.clipboard.writeText(reportShareText);
+      AppSounds.success();
+      setReportCopied(true);
+      window.setTimeout(() => setReportCopied(false), 2000);
+    } catch {
+      // Clipboard blocked in restricted webview
+    }
+  };
+
+  const handleDownloadReportCsv = () => {
+    if (dateWiseReportRows.length === 0) return;
+    AppSounds.success();
+    const headers = [
+      'Date',
+      'Day',
+      'MOR',
+      'DAY',
+      'EVE',
+      'SOLD',
+      'BILL',
+      'PRIZE',
+      'FRESH',
+      'JOMA',
+      'DUE',
+      'TOTAL',
+      ...(hideLimitPrize ? [] : ['LIMIT_PRIZE']),
+    ];
+    const rowsCsv = dateWiseReportRows.map((r) => [
+      r.dateFormatted,
+      r.weekday,
+      r.mor,
+      r.day,
+      r.eve,
+      r.sold,
+      r.bill,
+      r.prize,
+      r.fresh,
+      r.joma,
+      r.due,
+      r.total,
+      ...(hideLimitPrize ? [] : [r.limitTotal]),
+    ]);
+    rowsCsv.push([
+      'TOTAL',
+      `${dateWiseReportRows.length} Days`,
+      dateWiseReportTotals.mor,
+      dateWiseReportTotals.day,
+      dateWiseReportTotals.eve,
+      dateWiseReportTotals.sold,
+      dateWiseReportTotals.bill,
+      dateWiseReportTotals.prize,
+      dateWiseReportTotals.fresh,
+      dateWiseReportTotals.joma,
+      dateWiseReportTotals.due,
+      dateWiseReportTotals.latestNet,
+      ...(hideLimitPrize ? [] : [dateWiseReportTotals.limitTotal]),
+    ]);
+    const csvContent = [headers, ...rowsCsv]
+      .map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `date-wise-report-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   return (
     <div className="space-y-4">
-      <div className="kk-surface-card rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-bold text-slate-950 dark:text-white">
-            {title || `Daily Archive Records (${snapshots.length})`}
-          </h2>
-          <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-0.5">
-            {subtitle ||
-              "Only Close Day saves today's snapshot, carries +Total → Due & -Total → Joma to the new date, and auto-deletes records after 7 days."}
-          </p>
-        </div>
-
-        {!readOnly && secondaryActionLabel && onSecondaryAction && (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onSecondaryAction}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white kk-brand-gradient hover:opacity-95 rounded-xl transition-opacity cursor-pointer shadow-xs"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>{secondaryActionLabel}</span>
-            </button>
+      <div className="kk-surface-card rounded-2xl px-4 py-3 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-950 dark:text-white">
+              {title || `Daily Archive Records (${snapshots.length})`}
+            </h2>
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-0.5">
+              {subtitle ||
+                "Only Close Day saves today's snapshot, carries +Total → Due & -Total → Joma to the new date, and auto-deletes records after 7 days."}
+            </p>
           </div>
-        )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Segmented Mode Switcher: Daily Archives vs Date-Wise Report List */}
+            <div
+              role="tablist"
+              aria-label="Archive view mode"
+              className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700/70"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'records'}
+                onClick={() => {
+                  AppSounds.tap();
+                  setViewMode('records');
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-bold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  viewMode === 'records'
+                    ? 'bg-white dark:bg-[#0F203E] text-slate-950 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                <Calendar className="w-3.5 h-3.5 shrink-0" />
+                <span>Daily Archives</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'report'}
+                onClick={() => {
+                  AppSounds.tap();
+                  setViewMode('report');
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-bold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  viewMode === 'report'
+                    ? 'kk-brand-gradient text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                <span>Date-Wise Report</span>
+              </button>
+            </div>
+
+            {!readOnly && secondaryActionLabel && onSecondaryAction && (
+              <button
+                type="button"
+                onClick={onSecondaryAction}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-bold text-white kk-brand-gradient hover:opacity-95 rounded-xl transition-opacity cursor-pointer shadow-xs whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{secondaryActionLabel}</span>
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
-      {snapshots.length === 0 ? (
+      {viewMode === 'report' ? (
+        snapshots.length === 0 ? (
+          <div className="kk-surface-card rounded-2xl p-10 text-center space-y-2">
+            <p className="text-sm font-bold text-slate-900 dark:text-white">
+              Abhi koi archived date available nahi hai.
+            </p>
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-400">
+              Close Day karne ke baad sabhi dates ki Date-Wise Report List yahan dikhegi.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3.5">
+            {/* Report Filter & Action Bar */}
+            <div className="kk-surface-card rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {allReportSellerOptions.length > 0 && (
+                  <NameFilterPopover
+                    title="Seller"
+                    options={allReportSellerOptions}
+                    selectedKeys={reportSelectedNames}
+                    onChange={setReportSelectedNames}
+                    variant="toolbar-light"
+                    align="left"
+                  />
+                )}
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  <input
+                    type="date"
+                    aria-label="From date"
+                    value={reportFromDate}
+                    onChange={(e) => setReportFromDate(e.target.value)}
+                    className="px-2.5 py-1.5 min-h-[36px] text-xs font-bold font-mono-tabular text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:border-[var(--kk-brand)]"
+                  />
+                  <span className="text-slate-400">–</span>
+                  <input
+                    type="date"
+                    aria-label="To date"
+                    value={reportToDate}
+                    onChange={(e) => setReportToDate(e.target.value)}
+                    className="px-2.5 py-1.5 min-h-[36px] text-xs font-bold font-mono-tabular text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:border-[var(--kk-brand)]"
+                  />
+                  {(reportFromDate || reportToDate || reportSelectedNames !== null) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        AppSounds.tap();
+                        setReportFromDate('');
+                        setReportToDate('');
+                        setReportSelectedNames(null);
+                      }}
+                      className="px-2.5 py-1.5 min-h-[36px] text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    setReportSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-bold text-slate-700 dark:text-slate-100 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600/70 rounded-xl cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5" />
+                  <span>{reportSortOrder === 'desc' ? 'Newest First' : 'Oldest First'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={dateWiseReportRows.length === 0}
+                  onClick={() => void handleCopyReport()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-bold text-slate-700 dark:text-slate-100 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600/70 rounded-xl cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {reportCopied ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-300" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{reportCopied ? 'Copied' : 'Copy'}</span>
+                </button>
+                {reportShareText && (
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(reportShareText)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-bold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/30 border border-emerald-200 dark:border-emerald-400/45 rounded-xl transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>WhatsApp</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  disabled={dateWiseReportRows.length === 0}
+                  onClick={handleDownloadReportCsv}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-bold text-white kk-brand-gradient hover:opacity-95 rounded-xl cursor-pointer transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>CSV</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Period Summary KPI Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <div className="kk-surface-card rounded-2xl px-3.5 py-2.5">
+                <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                  Total Dates Listed
+                </div>
+                <div className="text-lg font-extrabold font-mono-tabular text-slate-950 dark:text-white mt-0.5">
+                  {dateWiseReportRows.length}{' '}
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    {dateWiseReportRows.length === 1 ? 'Day' : 'Days'}
+                  </span>
+                </div>
+              </div>
+              <div className="kk-surface-card rounded-2xl px-3.5 py-2.5">
+                <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                  Total Sold · Gross Bill
+                </div>
+                <div className="text-base sm:text-lg font-extrabold font-mono-tabular text-slate-950 dark:text-white mt-0.5 truncate">
+                  {formatINR(dateWiseReportTotals.sold)}{' '}
+                  <span className="text-xs font-bold text-sky-700 dark:text-sky-300">
+                    · ₹{formatINR(dateWiseReportTotals.bill)}
+                  </span>
+                </div>
+              </div>
+              <div className="kk-surface-card rounded-2xl px-3.5 py-2.5">
+                <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                  Total Prize Payout
+                </div>
+                <div className="text-lg font-extrabold font-mono-tabular text-emerald-700 dark:text-emerald-300 mt-0.5">
+                  ₹{formatINR(dateWiseReportTotals.prize)}
+                </div>
+              </div>
+              <div className="kk-surface-card rounded-2xl px-3.5 py-2.5">
+                <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                  Period Fresh (Bill − Prize)
+                </div>
+                <div
+                  className={`text-lg font-extrabold font-mono-tabular mt-0.5 ${
+                    dateWiseReportTotals.fresh > 0
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : dateWiseReportTotals.fresh < 0
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-slate-950 dark:text-white'
+                  }`}
+                >
+                  ₹{formatINR(dateWiseReportTotals.fresh)}
+                </div>
+              </div>
+            </div>
+
+            {dateWiseReportRows.length === 0 ? (
+              <div className="kk-surface-card rounded-2xl p-8 text-center text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Chune gaye date range ya seller filter ke liye koi record nahi mila.
+              </div>
+            ) : (
+              <>
+                {/* Mobile Card List */}
+                <div className="md:hidden space-y-2.5">
+                  {dateWiseReportRows.map((row) => (
+                    <div
+                      key={row.snap.id}
+                      className="kk-surface-card rounded-2xl overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          AppSounds.tap();
+                          setSelectedNames(reportSelectedNames);
+                          setExpandedId(row.snap.id);
+                          setViewMode('records');
+                        }}
+                        className="w-full kk-table-head text-white px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold font-mono-tabular flex items-center gap-1.5">
+                            <span>{row.dateFormatted}</span>
+                            {row.weekday && (
+                              <span className="text-[11px] font-semibold text-sky-200">
+                                · {row.weekday}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] font-medium text-indigo-100/90 mt-0.5">
+                            {row.snap.trigger === 'day-close'
+                              ? 'Day Close'
+                              : row.snap.trigger === 'daily-auto'
+                                ? 'Daily Auto'
+                                : 'Manual'}
+                            {' · Tap for details'}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-[10px] font-semibold text-indigo-200">NET TOTAL</div>
+                          <div
+                            className={`text-sm font-extrabold font-mono-tabular ${
+                              row.total > 0
+                                ? 'text-emerald-300'
+                                : row.total < 0
+                                  ? 'text-rose-300'
+                                  : 'text-white'
+                            }`}
+                          >
+                            ₹{formatINR(row.total)}
+                          </div>
+                        </div>
+                      </button>
+
+                      <div className="grid grid-cols-4 text-center border-b border-slate-200 dark:border-slate-700/60 bg-slate-50 dark:bg-slate-900/70 font-mono-tabular text-[11px]">
+                        <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
+                          <div className="font-sans text-[9px] font-bold text-amber-800 dark:text-amber-300">MOR</div>
+                          <div className="font-bold text-slate-950 dark:text-white">{formatINR(row.mor)}</div>
+                        </div>
+                        <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
+                          <div className="font-sans text-[9px] font-bold text-sky-800 dark:text-sky-300">DAY</div>
+                          <div className="font-bold text-slate-950 dark:text-white">{formatINR(row.day)}</div>
+                        </div>
+                        <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
+                          <div className="font-sans text-[9px] font-bold text-violet-800 dark:text-violet-300">EVE</div>
+                          <div className="font-bold text-slate-950 dark:text-white">{formatINR(row.eve)}</div>
+                        </div>
+                        <div className="p-1.5 bg-indigo-50/70 dark:bg-sky-500/15">
+                          <div className="font-sans text-[9px] font-bold text-[var(--kk-brand)] dark:text-sky-300">SOLD</div>
+                          <div className="font-bold text-[var(--kk-brand)] dark:text-sky-200">{formatINR(row.sold)}</div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 text-center border-b border-slate-200 dark:border-slate-700/60 font-mono-tabular text-[11px]">
+                        <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
+                          <div className="font-sans text-[9px] font-bold text-slate-600 dark:text-slate-300">BILL</div>
+                          <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(row.bill)}</div>
+                        </div>
+                        <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60 bg-emerald-50/50 dark:bg-emerald-500/12">
+                          <div className="font-sans text-[9px] font-bold text-emerald-800 dark:text-emerald-300">PRIZE</div>
+                          <div className="font-bold text-emerald-700 dark:text-emerald-300">₹{formatINR(row.prize)}</div>
+                        </div>
+                        <div className="p-1.5">
+                          <div className="font-sans text-[9px] font-bold text-slate-600 dark:text-slate-300">FRESH</div>
+                          <div
+                            className={`font-bold ${
+                              row.fresh > 0
+                                ? 'text-emerald-700 dark:text-emerald-300'
+                                : row.fresh < 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-slate-950 dark:text-white'
+                            }`}
+                          >
+                            ₹{formatINR(row.fresh)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className={`grid ${!hideLimitPrize ? 'grid-cols-3' : 'grid-cols-2'} text-center font-mono-tabular text-[11px]`}>
+                        <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
+                          <div className="font-sans text-[9px] font-bold text-sky-800 dark:text-sky-300">JOMA</div>
+                          <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(row.joma)}</div>
+                        </div>
+                        <div className={`p-1.5 ${!hideLimitPrize ? 'border-r border-slate-200 dark:border-slate-700/60' : ''}`}>
+                          <div className="font-sans text-[9px] font-bold text-amber-800 dark:text-amber-300">DUE</div>
+                          <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(row.due)}</div>
+                        </div>
+                        {!hideLimitPrize && (
+                          <div className="p-1.5 bg-slate-50/80 dark:bg-slate-900/50">
+                            <div className="font-sans text-[9px] font-bold text-slate-600 dark:text-slate-300">LIMIT PRIZE</div>
+                            <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(row.limitTotal)}</div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+
+                  {/* Mobile Period Total Card */}
+                  <div className="bg-[var(--kk-brand)] text-white rounded-2xl overflow-hidden shadow-xs">
+                    <div className="px-3.5 py-2.5 flex items-center justify-between text-xs font-bold border-b border-white/10">
+                      <span>GRAND TOTAL ({dateWiseReportRows.length} Dates)</span>
+                      <span
+                        className={`font-mono-tabular text-sm ${
+                          dateWiseReportTotals.fresh > 0
+                            ? 'text-emerald-300'
+                            : dateWiseReportTotals.fresh < 0
+                              ? 'text-rose-300'
+                              : 'text-white'
+                        }`}
+                      >
+                        Fresh: ₹{formatINR(dateWiseReportTotals.fresh)}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 text-center border-b border-white/10 font-mono-tabular text-[11px]">
+                      <div className="p-1.5 border-r border-white/10">
+                        <div className="font-sans text-[9px] text-indigo-200">MOR</div>
+                        <div className="font-bold">{formatINR(dateWiseReportTotals.mor)}</div>
+                      </div>
+                      <div className="p-1.5 border-r border-white/10">
+                        <div className="font-sans text-[9px] text-indigo-200">DAY</div>
+                        <div className="font-bold">{formatINR(dateWiseReportTotals.day)}</div>
+                      </div>
+                      <div className="p-1.5 border-r border-white/10">
+                        <div className="font-sans text-[9px] text-indigo-200">EVE</div>
+                        <div className="font-bold">{formatINR(dateWiseReportTotals.eve)}</div>
+                      </div>
+                      <div className="p-1.5">
+                        <div className="font-sans text-[9px] text-indigo-200">SOLD</div>
+                        <div className="font-bold">{formatINR(dateWiseReportTotals.sold)}</div>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 text-center font-mono-tabular text-[11px]">
+                      <div className="p-1.5 border-r border-white/10">
+                        <div className="font-sans text-[9px] text-indigo-200">BILL</div>
+                        <div className="font-bold">₹{formatINR(dateWiseReportTotals.bill)}</div>
+                      </div>
+                      <div className="p-1.5 border-r border-white/10">
+                        <div className="font-sans text-[9px] text-emerald-300">PRIZE</div>
+                        <div className="font-bold text-emerald-300">₹{formatINR(dateWiseReportTotals.prize)}</div>
+                      </div>
+                      <div className="p-1.5">
+                        <div className="font-sans text-[9px] text-indigo-200">FRESH</div>
+                        <div className="font-bold">₹{formatINR(dateWiseReportTotals.fresh)}</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Desktop Full Date-Wise Report Table */}
+                <div className="hidden md:block overflow-x-auto kk-surface-card rounded-2xl">
+                  <table className="w-full border-collapse text-xs">
+                    <thead>
+                      <tr className="kk-table-head text-white text-[10.5px] font-bold uppercase tracking-[0.03em]">
+                        <th className="px-3 py-2.5 text-left border-r border-white/10 whitespace-nowrap">Date</th>
+                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">MOR</th>
+                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">DAY</th>
+                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">EVE</th>
+                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">SOLD</th>
+                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Bill</th>
+                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Prize</th>
+                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Fresh</th>
+                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Joma</th>
+                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Due</th>
+                        <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Net Total</th>
+                        {!hideLimitPrize && (
+                          <th className="px-2.5 py-2.5 text-right border-r border-white/10 whitespace-nowrap">Limit</th>
+                        )}
+                        <th className="px-2.5 py-2.5 text-center whitespace-nowrap">Details</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200/80 dark:divide-slate-700/50 font-mono-tabular text-slate-950 dark:text-slate-100">
+                      {dateWiseReportRows.map((row) => (
+                        <tr
+                          key={row.snap.id}
+                          className="even:bg-slate-50/55 dark:even:bg-slate-800/40 odd:bg-white dark:odd:bg-[#0B1528]/90 hover:bg-indigo-50/40 dark:hover:bg-teal-500/12 transition-colors"
+                        >
+                          <td className="px-3 py-2.5 text-left border-r border-slate-200/70 dark:border-slate-700/50 whitespace-nowrap">
+                            <div className="font-bold text-slate-950 dark:text-white">
+                              {row.dateFormatted}
+                            </div>
+                            <div className="font-sans text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                              {row.weekday ? `${row.weekday} · ` : ''}
+                              {row.snap.trigger === 'day-close'
+                                ? 'Day Close'
+                                : row.snap.trigger === 'daily-auto'
+                                  ? 'Daily Auto'
+                                  : 'Manual'}
+                            </div>
+                          </td>
+                          <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.mor)}</td>
+                          <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.day)}</td>
+                          <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.eve)}</td>
+                          <td className="px-2.5 py-2.5 text-right font-bold dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.sold)}</td>
+                          <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.bill)}</td>
+                          <td className="px-2.5 py-2.5 text-right font-semibold text-emerald-700 dark:text-emerald-300 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.prize)}</td>
+                          <td
+                            className={`px-2.5 py-2.5 text-right font-bold border-r border-slate-200/70 dark:border-slate-700/50 ${
+                              row.fresh > 0
+                                ? 'text-emerald-700 dark:text-emerald-300'
+                                : row.fresh < 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-slate-900 dark:text-white'
+                            }`}
+                          >
+                            ₹{formatINR(row.fresh)}
+                          </td>
+                          <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.joma)}</td>
+                          <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.due)}</td>
+                          <td
+                            className={`px-2.5 py-2.5 text-right font-extrabold border-r border-slate-200/70 dark:border-slate-700/50 ${
+                              row.total > 0
+                                ? 'text-emerald-700 dark:text-emerald-300'
+                                : row.total < 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-slate-900 dark:text-white'
+                            }`}
+                          >
+                            ₹{formatINR(row.total)}
+                          </td>
+                          {!hideLimitPrize && (
+                            <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.limitTotal)}</td>
+                          )}
+                          <td className="px-2.5 py-2.5 text-center font-sans">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                AppSounds.tap();
+                                setSelectedNames(reportSelectedNames);
+                                setExpandedId(row.snap.id);
+                                setViewMode('records');
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[var(--kk-brand)] dark:text-sky-200 bg-[var(--kk-tint)] dark:bg-sky-500/20 hover:opacity-90 border border-[var(--kk-tint-border)] dark:border-sky-400/40 rounded-lg cursor-pointer transition-opacity whitespace-nowrap"
+                            >
+                              <span>Open</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr className="kk-table-head text-white font-bold font-mono-tabular">
+                        <td className="px-3 py-2.5 font-sans uppercase tracking-wider border-r border-white/10 whitespace-nowrap">
+                          TOTAL ({dateWiseReportRows.length})
+                        </td>
+                        <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.mor)}</td>
+                        <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.day)}</td>
+                        <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.eve)}</td>
+                        <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.sold)}</td>
+                        <td className="px-2.5 py-2.5 text-right border-r border-white/10">₹{formatINR(dateWiseReportTotals.bill)}</td>
+                        <td className="px-2.5 py-2.5 text-right text-emerald-300 border-r border-white/10">₹{formatINR(dateWiseReportTotals.prize)}</td>
+                        <td
+                          className={`px-2.5 py-2.5 text-right border-r border-white/10 ${
+                            dateWiseReportTotals.fresh > 0
+                              ? 'text-emerald-300'
+                              : dateWiseReportTotals.fresh < 0
+                                ? 'text-rose-300'
+                                : 'text-white'
+                          }`}
+                        >
+                          ₹{formatINR(dateWiseReportTotals.fresh)}
+                        </td>
+                        <td className="px-2.5 py-2.5 text-right border-r border-white/10">₹{formatINR(dateWiseReportTotals.joma)}</td>
+                        <td className="px-2.5 py-2.5 text-right border-r border-white/10">₹{formatINR(dateWiseReportTotals.due)}</td>
+                        <td
+                          className={`px-2.5 py-2.5 text-right border-r border-white/10 ${
+                            dateWiseReportTotals.latestNet > 0
+                              ? 'text-emerald-300'
+                              : dateWiseReportTotals.latestNet < 0
+                                ? 'text-rose-300'
+                                : 'text-white'
+                          }`}
+                          title="Latest date's Net Payable"
+                        >
+                          <span className="font-sans text-[9px] text-indigo-200 mr-1">Latest</span>
+                          ₹{formatINR(dateWiseReportTotals.latestNet)}
+                        </td>
+                        {!hideLimitPrize && (
+                          <td className="px-2.5 py-2.5 text-right border-r border-white/10">₹{formatINR(dateWiseReportTotals.limitTotal)}</td>
+                        )}
+                        <td className="px-2.5 py-2.5" />
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </>
+            )}
+          </div>
+        )
+      ) : snapshots.length === 0 ? (
         <div className="kk-surface-card rounded-2xl p-10 text-center space-y-2">
           <p className="text-sm font-bold text-slate-900 dark:text-white">
             No archived daily records yet.
