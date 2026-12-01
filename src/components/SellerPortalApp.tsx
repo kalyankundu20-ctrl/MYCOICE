@@ -49,6 +49,7 @@ import {
   deletePartyArchiveCloud,
   fetchAgencyDocOnce,
   fetchPartyArchivesOnce,
+  fetchSellerPartyAndSheetOnce,
   getFirestoreTimestampMs,
   isArchiveSnapshotExpired,
   sanitizeSheetEntriesForCloud,
@@ -248,6 +249,7 @@ export function SellerPortalApp({
   const [sheetHydrated, setSheetHydrated] = useState(false);
   const [loading, setLoading] = useState(() => !initialBootCache?.party);
   const [revokedReason, setRevokedReason] = useState('');
+  const [portalRetryNonce, setPortalRetryNonce] = useState(0);
   const [syncState, setSyncState] = useState<'synced' | 'saving' | 'error'>('synced');
   const [syncErrorMsg, setSyncErrorMsg] = useState<string>('');
   const [sendingMyBillCard, setSendingMyBillCard] = useState(false);
@@ -587,6 +589,9 @@ export function SellerPortalApp({
 
     let cancelledAgencyFetch = false;
     let receivedLiveAgency = false;
+    let receivedLiveParty = false;
+    let receivedLiveSheet = false;
+
     const handleAgencyDoc = (docData: CloudAgencyDoc | null) => {
       if (!docData) {
         setAgency(null);
@@ -595,6 +600,166 @@ export function SellerPortalApp({
       // NEVER automatically wipe Master/Sub-Master loaded entries just because agency.date changed.
       // Entries are only cleared if Admin explicitly clears the sheet or Master/Sub-Master clears manually.
       setAgency(docData);
+    };
+
+    const handlePartyDoc = (partyDoc: CloudPartyDoc | null) => {
+      setParty(partyDoc);
+      if (partyDoc) {
+        setRevokedReason('');
+        if (partyDoc.name) {
+          const curr = latestEntriesRef.current;
+          const hasBlankNamedRow = (['1PM', '6PM', '8PM'] as SessionId[]).some((sid) =>
+            (curr[sid] || []).some((r) => !isRowBlank(r) && !r.name.trim())
+          );
+          if (hasBlankNamedRow) {
+            const stamped: Record<SessionId, TicketEntryRow[]> = {
+              '1PM': normalizeSellerRows(curr['1PM'], partyDoc.name),
+              '6PM': normalizeSellerRows(curr['6PM'], partyDoc.name),
+              '8PM': normalizeSellerRows(curr['8PM'], partyDoc.name),
+            };
+            latestEntriesRef.current = stamped;
+            setEntries(stamped);
+          }
+        }
+      }
+      setLoading(false);
+    };
+
+    const handleSheetDoc = (sheetDoc: CloudPartySheetDoc | null) => {
+      setSheetExists(Boolean(sheetDoc));
+      setSheetHydrated(true);
+      if (!sheetDoc) return;
+
+      const sName = partyRef.current?.name || sheetDoc.partyName || '';
+      const next1 = normalizeSellerRows(sheetDoc.entries1PM || [], sName);
+      const next6 = normalizeSellerRows(sheetDoc.entries6PM || [], sName);
+      const next8 = normalizeSellerRows(sheetDoc.entries8PM || [], sName);
+      const sig = serializeSheetEntries(
+        sanitizeSheetEntriesForCloud(next1, sName),
+        sanitizeSheetEntriesForCloud(next6, sName),
+        sanitizeSheetEntriesForCloud(next8, sName)
+      );
+      const emptySig = serializeSheetEntries([], [], []);
+      const isRemoteEmpty = sig === emptySig;
+      const localEntriesDate = entriesDateRef.current || agencyRef.current?.date || '';
+      const sheetUpdatedMs = getFirestoreTimestampMs(sheetDoc.updatedAt);
+      const masterEditedAfterClear =
+        dirtyLocalRef.current &&
+        lastLocalEditAtRef.current > 0 &&
+        (!sheetUpdatedMs || lastLocalEditAtRef.current > sheetUpdatedMs);
+      // Only clear local/dirty rows if Admin EXPLICITLY closed a strictly older date
+      // AND Master did NOT edit newer entries after that sheet clear!
+      const isClearedNewDayByAdmin =
+        sheetDoc.updatedByUid !== uid &&
+        isRemoteEmpty &&
+        !masterEditedAfterClear &&
+        Boolean(localEntriesDate && sheetDoc.date && sheetDoc.date > localEntriesDate);
+
+      if (isClearedNewDayByAdmin) {
+        // Admin closed the day and cleared the new-date sheet: discard yesterday's cached/dirty rows cleanly
+        if (pendingSaveTimerRef.current !== null) {
+          window.clearTimeout(pendingSaveTimerRef.current);
+          pendingSaveTimerRef.current = null;
+        }
+        if (autoRetryTimerRef.current !== null) {
+          window.clearTimeout(autoRetryTimerRef.current);
+          autoRetryTimerRef.current = null;
+        }
+        pendingDirtySessionsRef.current.clear();
+        dirtyLocalRef.current = false;
+        lastLocalEditAtRef.current = 0;
+        queuedFlushAfterFlightRef.current = false;
+        lastSerializedRef.current = sig;
+        entriesDateRef.current = sheetDoc.date;
+        const blankNext: Record<SessionId, TicketEntryRow[]> = {
+          '1PM': next1,
+          '6PM': next6,
+          '8PM': next8,
+        };
+        latestEntriesRef.current = blankNext;
+        setEntries(blankNext);
+        setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
+        setSessionHistory({
+          '1PM': { undo: [], redo: [] },
+          '6PM': { undo: [], redo: [] },
+          '8PM': { undo: [], redo: [] },
+        });
+        setSyncState('synced');
+        setSyncErrorMsg('');
+        if (partyRef.current) {
+          writeSellerBootCache(
+            agencyId,
+            partyId,
+            agencyRef.current,
+            partyRef.current,
+            blankNext,
+            false,
+            sheetDoc.date
+          );
+        }
+        return;
+      }
+
+      // Skip overwriting while seller has unsaved local entries from the same active day pending save
+      if (dirtyLocalRef.current && sheetDoc.updatedByUid === uid) return;
+
+      // If Seller/Master has unsaved local entries on the SAME day (e.g. minimized before save completed),
+      // NEVER overwrite their local rows with an older remote snapshot — merge Admin's admin:: rows safely!
+      if (dirtyLocalRef.current) {
+        const mergeAdminIntoLocal = (
+          localRows: TicketEntryRow[],
+          remoteRows: TicketEntryRow[]
+        ) => {
+          const localOwn = localRows.filter((r) => !isRowBlank(r) && !r.id.startsWith('admin::'));
+          const remoteAdmin = remoteRows.filter((r) => !isRowBlank(r) && r.id.startsWith('admin::'));
+          return normalizeSellerRows([...remoteAdmin, ...localOwn], sName);
+        };
+        const prevSnap = latestEntriesRef.current;
+        const mergedNext: Record<SessionId, TicketEntryRow[]> = {
+          '1PM': mergeAdminIntoLocal(prevSnap['1PM'], next1),
+          '6PM': mergeAdminIntoLocal(prevSnap['6PM'], next6),
+          '8PM': mergeAdminIntoLocal(prevSnap['8PM'], next8),
+        };
+        latestEntriesRef.current = mergedNext;
+        setEntries(mergedNext);
+        if (partyRef.current) {
+          writeSellerBootCache(
+            agencyId,
+            partyId,
+            agencyRef.current,
+            partyRef.current,
+            mergedNext,
+            true,
+            entriesDateRef.current || agencyRef.current?.date || ''
+          );
+        }
+        return;
+      }
+
+      const hasAnyLocalNonBlank =
+        latestEntriesRef.current['1PM'].some((r) => !isRowBlank(r)) ||
+        latestEntriesRef.current['6PM'].some((r) => !isRowBlank(r)) ||
+        latestEntriesRef.current['8PM'].some((r) => !isRowBlank(r));
+
+      if (sig !== lastSerializedRef.current || (isRemoteEmpty && hasAnyLocalNonBlank)) {
+        lastSerializedRef.current = sig;
+        entriesDateRef.current = sheetDoc.date || agencyRef.current?.date || entriesDateRef.current;
+        const nextApplied: Record<SessionId, TicketEntryRow[]> = {
+          '1PM': next1,
+          '6PM': next6,
+          '8PM': next8,
+        };
+        latestEntriesRef.current = nextApplied;
+        setEntries(nextApplied);
+        if (isRemoteEmpty) {
+          setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
+          setSessionHistory({
+            '1PM': { undo: [], redo: [] },
+            '6PM': { undo: [], redo: [] },
+            '8PM': { undo: [], redo: [] },
+          });
+        }
+      }
     };
 
     // Fallback stateless dbLite read ONLY if live subscribeSellerPortal hasn't delivered /agencies/{agencyId} within 5s
@@ -607,153 +772,62 @@ export function SellerPortalApp({
       });
     }, 5000);
 
+    // Fallback stateless dbLite read ONLY if live onParty or onSheet hasn't delivered within 3.5s
+    // (rescues WhatsApp In-App Browser & flaky mobile networks where WebChannel stalls).
+    const partySheetFallbackTimer = window.setTimeout(() => {
+      if (cancelledAgencyFetch || (receivedLiveParty && receivedLiveSheet)) return;
+      void fetchSellerPartyAndSheetOnce(agencyId, partyId).then((res) => {
+        if (cancelledAgencyFetch) return;
+        if (res.permissionDenied && !receivedLiveParty) {
+          setRevokedReason(
+            'Yeh ID kisi aur browser/WhatsApp me kholi gayi hai ya Admin ne New Password set kiya hai. Dubara Login karein.'
+          );
+          setLoading(false);
+          return;
+        }
+        if (res.networkFailed) {
+          if (!receivedLiveParty && !partyRef.current) {
+            setRevokedReason(
+              'Internet slow hone ke karan data load nahi ho paya. Network check karke Retry Connection dabayein.'
+            );
+            setLoading(false);
+          }
+          return;
+        }
+        if (!receivedLiveParty) {
+          if (!res.partyFound || !res.party) {
+            setRevokedReason('Yeh Seller account agency mein nahi mila.');
+            setLoading(false);
+            return;
+          }
+          if (!res.party.active) {
+            setRevokedReason('Admin ne aapka Seller ID pause kar diya hai.');
+            setLoading(false);
+            return;
+          }
+          handlePartyDoc(res.party);
+        }
+        if (!receivedLiveSheet) {
+          handleSheetDoc(res.sheet);
+        }
+      });
+    }, 3500);
+
     const unsub = subscribeSellerPortal(agencyId, partyId, {
       onAgency: (docData) => {
         receivedLiveAgency = true;
         handleAgencyDoc(docData);
       },
       onParty: (partyDoc) => {
-        setParty(partyDoc);
-        setLoading(false);
+        receivedLiveParty = true;
+        handlePartyDoc(partyDoc);
       },
       onSheet: (sheetDoc: CloudPartySheetDoc | null) => {
-        setSheetExists(Boolean(sheetDoc));
-        setSheetHydrated(true);
-        setLoading(false);
-        if (!sheetDoc) return;
-
-        const sName = partyRef.current?.name || sheetDoc.partyName || '';
-        const next1 = normalizeSellerRows(sheetDoc.entries1PM || [], sName);
-        const next6 = normalizeSellerRows(sheetDoc.entries6PM || [], sName);
-        const next8 = normalizeSellerRows(sheetDoc.entries8PM || [], sName);
-        const sig = serializeSheetEntries(
-          sanitizeSheetEntriesForCloud(next1, sName),
-          sanitizeSheetEntriesForCloud(next6, sName),
-          sanitizeSheetEntriesForCloud(next8, sName)
-        );
-        const emptySig = serializeSheetEntries([], [], []);
-        const isRemoteEmpty = sig === emptySig;
-        const localEntriesDate = entriesDateRef.current || agencyRef.current?.date || '';
-        const sheetUpdatedMs = getFirestoreTimestampMs(sheetDoc.updatedAt);
-        const masterEditedAfterClear =
-          dirtyLocalRef.current &&
-          lastLocalEditAtRef.current > 0 &&
-          (!sheetUpdatedMs || lastLocalEditAtRef.current > sheetUpdatedMs);
-        // Only clear local/dirty rows if Admin EXPLICITLY closed a strictly older date
-        // AND Master did NOT edit newer entries after that sheet clear!
-        const isClearedNewDayByAdmin =
-          sheetDoc.updatedByUid !== uid &&
-          isRemoteEmpty &&
-          !masterEditedAfterClear &&
-          Boolean(localEntriesDate && sheetDoc.date && sheetDoc.date > localEntriesDate);
-
-        if (isClearedNewDayByAdmin) {
-          // Admin closed the day and cleared the new-date sheet: discard yesterday's cached/dirty rows cleanly
-          if (pendingSaveTimerRef.current !== null) {
-            window.clearTimeout(pendingSaveTimerRef.current);
-            pendingSaveTimerRef.current = null;
-          }
-          if (autoRetryTimerRef.current !== null) {
-            window.clearTimeout(autoRetryTimerRef.current);
-            autoRetryTimerRef.current = null;
-          }
-          pendingDirtySessionsRef.current.clear();
-          dirtyLocalRef.current = false;
-          lastLocalEditAtRef.current = 0;
-          queuedFlushAfterFlightRef.current = false;
-          lastSerializedRef.current = sig;
-          entriesDateRef.current = sheetDoc.date;
-          const blankNext: Record<SessionId, TicketEntryRow[]> = {
-            '1PM': next1,
-            '6PM': next6,
-            '8PM': next8,
-          };
-          latestEntriesRef.current = blankNext;
-          setEntries(blankNext);
-          setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
-          setSessionHistory({
-            '1PM': { undo: [], redo: [] },
-            '6PM': { undo: [], redo: [] },
-            '8PM': { undo: [], redo: [] },
-          });
-          setSyncState('synced');
-          setSyncErrorMsg('');
-          if (partyRef.current) {
-            writeSellerBootCache(
-              agencyId,
-              partyId,
-              agencyRef.current,
-              partyRef.current,
-              blankNext,
-              false,
-              sheetDoc.date
-            );
-          }
-          return;
-        }
-
-        // Skip overwriting while seller has unsaved local entries from the same active day pending save
-        if (dirtyLocalRef.current && sheetDoc.updatedByUid === uid) return;
-
-        // If Seller/Master has unsaved local entries on the SAME day (e.g. minimized before save completed),
-        // NEVER overwrite their local rows with an older remote snapshot — merge Admin's admin:: rows safely!
-        if (dirtyLocalRef.current) {
-          const mergeAdminIntoLocal = (
-            localRows: TicketEntryRow[],
-            remoteRows: TicketEntryRow[]
-          ) => {
-            const localOwn = localRows.filter((r) => !isRowBlank(r) && !r.id.startsWith('admin::'));
-            const remoteAdmin = remoteRows.filter((r) => !isRowBlank(r) && r.id.startsWith('admin::'));
-            return normalizeSellerRows([...remoteAdmin, ...localOwn], sName);
-          };
-          const prevSnap = latestEntriesRef.current;
-          const mergedNext: Record<SessionId, TicketEntryRow[]> = {
-            '1PM': mergeAdminIntoLocal(prevSnap['1PM'], next1),
-            '6PM': mergeAdminIntoLocal(prevSnap['6PM'], next6),
-            '8PM': mergeAdminIntoLocal(prevSnap['8PM'], next8),
-          };
-          latestEntriesRef.current = mergedNext;
-          setEntries(mergedNext);
-          if (partyRef.current) {
-            writeSellerBootCache(
-              agencyId,
-              partyId,
-              agencyRef.current,
-              partyRef.current,
-              mergedNext,
-              true,
-              entriesDateRef.current || agencyRef.current?.date || ''
-            );
-          }
-          return;
-        }
-
-        const hasAnyLocalNonBlank =
-          latestEntriesRef.current['1PM'].some((r) => !isRowBlank(r)) ||
-          latestEntriesRef.current['6PM'].some((r) => !isRowBlank(r)) ||
-          latestEntriesRef.current['8PM'].some((r) => !isRowBlank(r));
-
-        if (sig !== lastSerializedRef.current || (isRemoteEmpty && hasAnyLocalNonBlank)) {
-          lastSerializedRef.current = sig;
-          entriesDateRef.current = sheetDoc.date || agencyRef.current?.date || entriesDateRef.current;
-          const nextApplied: Record<SessionId, TicketEntryRow[]> = {
-            '1PM': next1,
-            '6PM': next6,
-            '8PM': next8,
-          };
-          latestEntriesRef.current = nextApplied;
-          setEntries(nextApplied);
-          if (isRemoteEmpty) {
-            setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
-            setSessionHistory({
-              '1PM': { undo: [], redo: [] },
-              '6PM': { undo: [], redo: [] },
-              '8PM': { undo: [], redo: [] },
-            });
-          }
-        }
+        receivedLiveSheet = true;
+        handleSheetDoc(sheetDoc);
       },
       onAccessRevoked: (reason) => {
+        receivedLiveParty = true;
         setRevokedReason(reason);
         setLoading(false);
       },
@@ -761,6 +835,7 @@ export function SellerPortalApp({
     return () => {
       cancelledAgencyFetch = true;
       window.clearTimeout(agencyFallbackTimer);
+      window.clearTimeout(partySheetFallbackTimer);
       if (pendingSaveTimerRef.current !== null) {
         window.clearTimeout(pendingSaveTimerRef.current);
       }
@@ -769,7 +844,7 @@ export function SellerPortalApp({
       }
       unsub();
     };
-  }, [agencyId, partyId, uid]);
+  }, [agencyId, partyId, uid, portalRetryNonce]);
 
   // Subscribe to entire downline Chain (L2 + L3 + L4 + L5+) when this Seller has Master role
   const isMasterSeller = party?.role === 'master';
@@ -2020,22 +2095,40 @@ export function SellerPortalApp({
           <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
             <AlertTriangle className="w-6 h-6" />
           </div>
-          <div className="space-y-1">
-            <h2 className="text-base font-black text-slate-950">Seller Access Paused</h2>
-            <p className="text-xs font-medium text-slate-600">
-              {revokedReason || 'Admin se apna active Seller ID confirm karein.'}
+          <div className="space-y-1.5">
+            <h2 className="text-base font-black text-slate-950">Re-Login / Connection Needed</h2>
+            <p className="text-xs font-medium text-slate-600 leading-relaxed">
+              {revokedReason ||
+                'Yeh ID kisi aur browser/WhatsApp me kholi gayi hai ya Admin ne New Password set kiya hai. Dubara Login karke apna data kholein.'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              AppSounds.tap();
-              void onSignOut();
-            }}
-            className="w-full py-2.5 px-4 rounded-xl kk-brand-gradient text-white text-xs font-extrabold cursor-pointer"
-          >
-            Sign Out
-          </button>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => {
+                AppSounds.tap();
+                void onSignOut();
+              }}
+              className="w-full py-2.5 px-4 rounded-xl kk-brand-gradient text-white text-xs font-extrabold cursor-pointer"
+            >
+              Dubara Login Karein
+            </button>
+            {!adminPreviewMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  AppSounds.tap();
+                  setRevokedReason('');
+                  setLoading(true);
+                  setPortalRetryNonce((n) => n + 1);
+                }}
+                className="w-full py-2 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry Connection</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );

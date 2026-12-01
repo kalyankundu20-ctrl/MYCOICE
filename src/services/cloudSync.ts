@@ -4232,6 +4232,80 @@ export async function fetchAgencyDocOnce(agencyId = AGENCY_ID): Promise<CloudAge
 }
 
 /**
+ * Stateless HTTPS REST fetch of /agencies/{agencyId}/parties/{partyId}.
+ * Used as a fast fallback when WebChannel reconnects slowly or to verify ?id= link ownership.
+ */
+export async function fetchSellerPartyDocOnce(
+  agencyId: string,
+  partyId: string
+): Promise<CloudPartyDoc | null> {
+  const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const cleanPartyId = sanitizeId(partyId, '');
+  if (!cleanPartyId) return null;
+  try {
+    const snap = await withNetworkTimeout(
+      getDocLite(docLite(dbLite, 'agencies', cleanAgencyId, 'parties', cleanPartyId)),
+      10000
+    );
+    return snap.exists() ? (snap.data() as CloudPartyDoc) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Stateless HTTPS REST fallback fetch of both party & live sheet docs for Seller/Master portal
+ * when WebSocket/WebChannel onSnapshot is delayed inside WhatsApp In-App Browser or flaky mobile data.
+ */
+export async function fetchSellerPartyAndSheetOnce(
+  agencyId: string,
+  partyId: string
+): Promise<{
+  party: CloudPartyDoc | null;
+  sheet: CloudPartySheetDoc | null;
+  partyFound: boolean;
+  permissionDenied: boolean;
+  networkFailed: boolean;
+}> {
+  const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const cleanPartyId = sanitizeId(partyId, '');
+  if (!cleanPartyId) {
+    return {
+      party: null,
+      sheet: null,
+      partyFound: false,
+      permissionDenied: false,
+      networkFailed: true,
+    };
+  }
+  const partyRef = docLite(dbLite, 'agencies', cleanAgencyId, 'parties', cleanPartyId);
+  const sheetRef = docLite(dbLite, 'agencies', cleanAgencyId, 'sheets', cleanPartyId);
+  try {
+    const [pSnap, sSnap] = await withNetworkTimeout(
+      Promise.all([getDocLite(partyRef), getDocLite(sheetRef)]),
+      10000
+    );
+    return {
+      party: pSnap.exists() ? (pSnap.data() as CloudPartyDoc) : null,
+      sheet: sSnap.exists() ? hydrateCloudSheetDoc(sSnap.data() as CloudPartySheetDoc) : null,
+      partyFound: pSnap.exists(),
+      permissionDenied: false,
+      networkFailed: false,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const permissionDenied = msg.includes('permission') || msg.includes('PERMISSION_DENIED');
+    return {
+      party: null,
+      sheet: null,
+      partyFound: false,
+      permissionDenied,
+      networkFailed: !permissionDenied,
+    };
+  }
+}
+
+/**
  * Admin-only lightweight balance update on a party's current-day live document
  * (updates ONLY due, joma, updatedAt so live entries/date/winning remain 100% untouched).
  */

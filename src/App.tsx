@@ -33,6 +33,7 @@ import {
 import {
   AGENCY_ID,
   bootstrapAdminAgency,
+  claimSellerAccessKey,
   CloudAgencyDoc,
   CloudAnnouncementKind,
   CloudPartyDoc,
@@ -48,6 +49,7 @@ import {
   fetchAdminPartiesAndSheetsOnce,
   fetchAdminPartiesOnlyOnce,
   fetchPublicAnnouncementCached,
+  fetchSellerPartyDocOnce,
   generateEasyLoginId,
   generateEasyPassword,
   getFirestoreTimestampMs,
@@ -191,6 +193,53 @@ function clearCachedCloudSession(): void {
   try {
     if (typeof window === 'undefined') return;
     window.localStorage.removeItem(CLOUD_SESSION_CACHE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const LAST_SELLER_LOGIN_ID_KEY = 'kk_last_seller_login_id_v1';
+
+function readLastSellerLoginId(): string {
+  try {
+    if (typeof window === 'undefined') return '';
+    return normalizeLoginId(window.localStorage.getItem(LAST_SELLER_LOGIN_ID_KEY) || '');
+  } catch {
+    return '';
+  }
+}
+
+function writeLastSellerLoginId(loginId: string): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const clean = normalizeLoginId(loginId);
+    if (clean) {
+      window.localStorage.setItem(LAST_SELLER_LOGIN_ID_KEY, clean);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readPartyLoginIdCache(agencyId: string, partyId: string): string {
+  try {
+    if (typeof window === 'undefined' || !partyId) return '';
+    return normalizeLoginId(
+      window.localStorage.getItem(`kk_party_login_id_v1:${agencyId}:${partyId}`) || ''
+    );
+  } catch {
+    return '';
+  }
+}
+
+function writePartyLoginIdCache(agencyId: string, partyId: string, loginId: string): void {
+  try {
+    if (typeof window === 'undefined' || !partyId) return;
+    const clean = normalizeLoginId(loginId);
+    if (clean) {
+      window.localStorage.setItem(`kk_party_login_id_v1:${agencyId}:${partyId}`, clean);
+      writeLastSellerLoginId(clean);
+    }
   } catch {
     // ignore storage errors
   }
@@ -702,15 +751,51 @@ export default function App() {
     | { kind: 'admin'; agencyId: string; ownerUid: string }
     | { kind: 'seller'; agencyId: string; partyId: string }
   >(() => {
-    if (hasUrlLoginTrigger) return { kind: 'none' };
     const cached = readCachedCloudSession();
+    if (initialUrlLoginParams.forceLogin || initialUrlLoginParams.legacySellerId) {
+      return { kind: 'none' };
+    }
+    if (initialUrlLoginParams.loginId) {
+      if (cached?.kind === 'seller') {
+        const knownId = cached.loginId || readPartyLoginIdCache(cached.agencyId, cached.partyId);
+        if (knownId && knownId === initialUrlLoginParams.loginId) {
+          return { kind: 'seller', agencyId: cached.agencyId, partyId: cached.partyId };
+        }
+      }
+      return { kind: 'none' };
+    }
     if (!cached) return { kind: 'none' };
     if (cached.kind === 'admin') {
       return { kind: 'admin', agencyId: cached.agencyId, ownerUid: cached.ownerUid };
     }
     return { kind: 'seller', agencyId: cached.agencyId, partyId: cached.partyId };
   });
-  const [sellerLoginMode, setSellerLoginMode] = useState<boolean>(hasUrlLoginTrigger);
+  const [sellerLoginMode, setSellerLoginMode] = useState<boolean>(() => {
+    if (initialUrlLoginParams.forceLogin) return true;
+    if (initialUrlLoginParams.legacySellerId) return false;
+    if (initialUrlLoginParams.loginId) {
+      const cached = readCachedCloudSession();
+      if (cached?.kind === 'seller') {
+        const knownId = cached.loginId || readPartyLoginIdCache(cached.agencyId, cached.partyId);
+        if (knownId && knownId === initialUrlLoginParams.loginId) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return false;
+  });
+  const [autoClaimBusy, setAutoClaimBusy] = useState<boolean>(() =>
+    Boolean(initialUrlLoginParams.legacySellerId)
+  );
+  const [activeSellerResume, setActiveSellerResume] = useState<{
+    label: string;
+    agencyId: string;
+    partyId: string;
+  } | null>(null);
+  const legacyAutoClaimAttemptedRef = useRef<string>('');
+  const pendingAdminPreviewLoginIdRef = useRef<string>(initialUrlLoginParams.loginId || '');
+  const claimInFlightRef = useRef<boolean>(false);
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudError, setCloudError] = useState('');
   const [cloudAgency, setCloudAgency] = useState<CloudAgencyDoc | null>(null);
@@ -902,7 +987,62 @@ export default function App() {
     }
   };
 
+  const claimLegacySellerInvite = useCallback(async (accessKey: string) => {
+    const cleanKey = accessKey.trim();
+    if (!cleanKey) return;
+    legacyAutoClaimAttemptedRef.current = cleanKey;
+    claimInFlightRef.current = true;
+    setAutoClaimBusy(true);
+    setCloudBusy(true);
+    setCloudError('');
+    try {
+      const { anonUser, claimed } = await withNetworkTimeout(
+        (async () => {
+          const anon = await ensureAnonymousSellerAuth();
+          const res = await claimSellerAccessKey(anon.uid, cleanKey, anon.email);
+          return { anonUser: anon, claimed: res };
+        })(),
+        22000,
+        'NETWORK_TIMEOUT: Link khulne me samay lag raha hai. Internet check karke dubara koshish karein.'
+      );
+      clearLoginQueryParams();
+      writeDevicePortalMode('seller');
+      setDevicePortalMode('seller');
+      const inferredId = readPartyLoginIdCache(claimed.agencyId, claimed.partyId);
+      setCloudSession({
+        kind: 'seller',
+        agencyId: claimed.agencyId,
+        partyId: claimed.partyId,
+      });
+      writeCachedCloudSession({
+        uid: anonUser.uid,
+        kind: 'seller',
+        agencyId: claimed.agencyId,
+        partyId: claimed.partyId,
+        ...(inferredId ? { loginId: inferredId } : {}),
+      });
+      setActiveSellerResume(null);
+      setSellerLoginMode(false);
+      AppSounds.success();
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      if (raw.includes('NOT_FOUND') || raw.includes('INVALID_ID')) {
+        setCloudError(
+          'Yeh purana link expire ho gaya hai ya Admin ne New Password banaya hai. Apna Login ID aur Password daal kar login karein.'
+        );
+      } else {
+        setCloudError(formatFirebaseAuthError(err));
+      }
+      setSellerLoginMode(true);
+    } finally {
+      claimInFlightRef.current = false;
+      setAutoClaimBusy(false);
+      setCloudBusy(false);
+    }
+  }, []);
+
   const hydrateCloudSessionForUser = useCallback(async (user: User) => {
+    if (claimInFlightRef.current) return;
     const sp =
       typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const urlLoginId = sp?.get('id')?.trim() ? normalizeLoginId(sp.get('id') || '') : '';
@@ -915,10 +1055,28 @@ export default function App() {
         const resolved = await loadUserCloudSession(user.uid, user.email);
         if (resolved.kind === 'seller') {
           const prevCached = readCachedCloudSession();
-          const savedLoginId =
-            prevCached?.kind === 'seller' && prevCached.uid === user.uid
+          let savedLoginId =
+            (prevCached?.kind === 'seller' && prevCached.uid === user.uid
               ? prevCached.loginId
-              : undefined;
+              : undefined) || readPartyLoginIdCache(resolved.agencyId, resolved.partyId);
+
+          let fetchedParty: CloudPartyDoc | null = null;
+          if (urlLoginId) {
+            fetchedParty = await fetchSellerPartyDocOnce(resolved.agencyId, resolved.partyId);
+          }
+
+          if (
+            urlLoginId &&
+            !savedLoginId &&
+            fetchedParty &&
+            fetchedParty.active &&
+            fetchedParty.assignedUid === user.uid &&
+            normalizeLoginId(fetchedParty.name) === urlLoginId
+          ) {
+            savedLoginId = urlLoginId;
+            writePartyLoginIdCache(resolved.agencyId, resolved.partyId, urlLoginId);
+          }
+
           writeDevicePortalMode('seller');
           setDevicePortalMode('seller');
           setCloudSession(resolved);
@@ -927,29 +1085,54 @@ export default function App() {
             kind: 'seller',
             agencyId: resolved.agencyId,
             partyId: resolved.partyId,
-            loginId: savedLoginId,
+            ...(savedLoginId ? { loginId: savedLoginId } : {}),
           });
+
           if (urlLoginId) {
             if (savedLoginId && savedLoginId === urlLoginId) {
+              setActiveSellerResume(null);
               setSellerLoginMode(false);
               clearLoginQueryParams();
             } else {
-              // Opened another account's ?id=... link — show easy ID+Password login form
+              // Opened another account's ?id=... link — prefill ID & offer 1-tap resume for active session
+              setActiveSellerResume(
+                fetchedParty && fetchedParty.active === false
+                  ? null
+                  : {
+                      label: fetchedParty?.name || 'My Seller',
+                      agencyId: resolved.agencyId,
+                      partyId: resolved.partyId,
+                    }
+              );
               setSellerLoginMode(true);
             }
           } else if (urlSellerId) {
             const invite = await lookupPartyInvite(urlSellerId);
-            if (invite && invite.partyId !== resolved.partyId) {
-              setSellerLoginMode(true);
-            } else {
+            if (invite && invite.partyId === resolved.partyId && invite.active) {
+              setActiveSellerResume(null);
               setSellerLoginMode(false);
+              setAutoClaimBusy(false);
+              clearLoginQueryParams();
+            } else if (invite && invite.active && legacyAutoClaimAttemptedRef.current !== urlSellerId) {
+              await claimLegacySellerInvite(urlSellerId);
+              return;
+            } else if (invite && !invite.active) {
+              setCloudError('Admin / Master ne is Seller ID ko pause kiya hua hai.');
+              setSellerLoginMode(true);
+              setAutoClaimBusy(false);
+            } else {
+              setActiveSellerResume(null);
+              setSellerLoginMode(false);
+              setAutoClaimBusy(false);
               clearLoginQueryParams();
             }
           } else if (urlForceLogin) {
             setSellerLoginMode(true);
           } else {
+            setActiveSellerResume(null);
             setSellerLoginMode(false);
           }
+          setAutoClaimBusy(false);
           setCloudError('');
           return;
         }
@@ -977,6 +1160,10 @@ export default function App() {
             ownerUid: agencyDoc.ownerUid,
           });
           setSellerLoginMode(false);
+          setAutoClaimBusy(false);
+          if (urlLoginId) {
+            pendingAdminPreviewLoginIdRef.current = urlLoginId;
+          }
           if (urlSellerId) {
             const invite = await lookupPartyInvite(urlSellerId);
             if (invite && invite.agencyId === agencyDoc.agencyId) {
@@ -991,6 +1178,12 @@ export default function App() {
         }
         clearCachedCloudSession();
         setCloudSession({ kind: 'none' });
+        setActiveSellerResume(null);
+        if (urlSellerId && legacyAutoClaimAttemptedRef.current !== urlSellerId) {
+          await claimLegacySellerInvite(urlSellerId);
+          return;
+        }
+        setAutoClaimBusy(false);
         setCloudError('');
         return;
       } catch (err) {
@@ -1017,21 +1210,28 @@ export default function App() {
           partyId: cached.partyId,
         });
       }
+      setAutoClaimBusy(false);
       setCloudError('');
     } else {
+      setAutoClaimBusy(false);
       setCloudError(formatFirebaseAuthError(lastErr));
       setCloudSession({ kind: 'none' });
     }
-  }, []);
+  }, [claimLegacySellerInvite]);
 
   // Listen to Firebase Auth state and resolve Admin vs Seller Mobile Portal permanently
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setAuthUser(user);
+      if (claimInFlightRef.current) {
+        setAuthReady(true);
+        return;
+      }
       setCloudError('');
       if (!user) {
         clearCachedCloudSession();
         setCloudSession({ kind: 'none' });
+        setActiveSellerResume(null);
         setCloudAgency(null);
         setCloudParties([]);
         setCloudPrivates([]);
@@ -1045,19 +1245,31 @@ export default function App() {
         adminArchiveDocIdsRef.current = new Set();
         lastPrivateConfigSigRef.current = '';
         setAuthReady(true);
+        const sp =
+          typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+        const urlSellerId = sp?.get('sellerId')?.trim() || '';
+        if (urlSellerId && legacyAutoClaimAttemptedRef.current !== urlSellerId) {
+          void claimLegacySellerInvite(urlSellerId);
+        } else {
+          setAutoClaimBusy(false);
+        }
         return;
       }
 
       // Restore cached session immediately so page reloads never flash logged-out
       const cached = readCachedCloudSession();
-      if (cached && cached.uid === user.uid) {
+      if (cached && cached.uid === user.uid && !initialUrlLoginParams.legacySellerId && !initialUrlLoginParams.forceLogin) {
         if (cached.kind === 'admin') {
           setCloudSession({
             kind: 'admin',
             agencyId: cached.agencyId,
             ownerUid: cached.ownerUid,
           });
-        } else {
+        } else if (
+          !initialUrlLoginParams.loginId ||
+          (cached.loginId || readPartyLoginIdCache(cached.agencyId, cached.partyId)) ===
+            initialUrlLoginParams.loginId
+        ) {
           setCloudSession({
             kind: 'seller',
             agencyId: cached.agencyId,
@@ -1073,7 +1285,7 @@ export default function App() {
       }
     });
     return () => unsub();
-  }, [hydrateCloudSessionForUser]);
+  }, [hydrateCloudSessionForUser, claimLegacySellerInvite, initialUrlLoginParams.legacySellerId, initialUrlLoginParams.forceLogin, initialUrlLoginParams.loginId]);
 
   // Ultra-Low-Read Advertisement Loader (2-hour localStorage TTL):
   // Serves cached ads at 0ms & 0 Firestore Read Units instead of re-downloading multi-photo
@@ -1267,6 +1479,23 @@ export default function App() {
       unsubSheets();
     };
   }, [adminSubKind, adminSubOwnerUid, authUserUid]);
+
+  // If Admin opened a Seller/Master ?id= link directly, open Preview Mode once parties/privates hydrate
+  useEffect(() => {
+    if (cloudSession.kind !== 'admin' || !cloudHydrated || cloudParties.length === 0) return;
+    const targetLoginId = pendingAdminPreviewLoginIdRef.current;
+    if (!targetLoginId) return;
+    pendingAdminPreviewLoginIdRef.current = '';
+    const matchedPriv = cloudPrivates.find(
+      (pr) => normalizeLoginId(pr.loginId || '') === targetLoginId
+    );
+    const matchedParty = matchedPriv
+      ? cloudParties.find((p) => p.partyId === matchedPriv.partyId)
+      : cloudParties.find((p) => normalizeLoginId(p.name) === targetLoginId);
+    if (matchedParty) {
+      setAdminPreviewParty({ agencyId: matchedParty.agencyId, partyId: matchedParty.partyId });
+    }
+  }, [cloudSession.kind, cloudHydrated, cloudParties, cloudPrivates]);
 
   // Reactive Live Merge: once BOTH cloudParties and cloudSheets are hydrated,
   // merge every Direct Seller & Multi-Level Chain Sub-Seller sheet live into Admin's ledger
@@ -2998,16 +3227,15 @@ export default function App() {
       if (!party) return;
 
       const remoteSheet = cloudSheetsRef.current.find((s) => s.partyId === party.partyId);
-      const isActiveMobileParty = Boolean(party.assignedUid) && party.active !== false;
       const remoteHasExistingRows = Boolean(
         remoteSheet &&
           ((remoteSheet.entries1PM?.length || 0) > 0 ||
             (remoteSheet.entries6PM?.length || 0) > 0 ||
             (remoteSheet.entries8PM?.length || 0) > 0)
       );
-      // Skip pushing to unclaimed/paused sellers who have no active mobile phone logged in
-      // (unless clearing an old non-empty remote sheet on Day Close). Saves 50-80% Writes & Echo Reads!
-      if (!isActiveMobileParty && !remoteHasExistingRows) return;
+      // Only skip explicitly paused sellers when remote has no rows to clear;
+      // ALWAYS sync Admin's entered/pasted rows for active sellers even before first phone claim!
+      if (party.active === false && !remoteHasExistingRows) return;
 
       const partyUpper = party.name.trim().toUpperCase();
       const sliced: Record<SessionId, TicketEntryRow[]> = { '1PM': [], '6PM': [], '8PM': [] };
@@ -3126,7 +3354,6 @@ export default function App() {
 
     for (const party of directParties) {
       const remoteSheet = cloudSheetsByPartyId.get(party.partyId);
-      const isActiveMobileParty = Boolean(party.assignedUid) && party.active !== false;
 
       const sliced = grouped[party.partyId];
       const rawClean1 = sanitizeSheetEntriesForCloud(sliced['1PM'], party.name);
@@ -3145,17 +3372,15 @@ export default function App() {
       const localHasRows = clean1.length > 0 || clean6.length > 0 || clean8.length > 0;
       const partyRowCount = clean1.length + clean6.length + clean8.length;
 
-      // Skip unclaimed/paused sellers who have no active mobile phone logged in
-      // (only allow clearing an old non-empty remote sheet when local rows became empty).
-      if (!isActiveMobileParty) {
-        const remoteHasAny = Boolean(
-          remoteSheet &&
-            ((remoteSheet.entries1PM?.length || 0) > 0 ||
-              (remoteSheet.entries6PM?.length || 0) > 0 ||
-              (remoteSheet.entries8PM?.length || 0) > 0)
-        );
-        if (localHasRows || !remoteHasAny) continue;
-      }
+      const remoteHasAny = Boolean(
+        remoteSheet &&
+          ((remoteSheet.entries1PM?.length || 0) > 0 ||
+            (remoteSheet.entries6PM?.length || 0) > 0 ||
+            (remoteSheet.entries8PM?.length || 0) > 0)
+      );
+      // Skip empty sellers cleanly (0 writes); only push to paused sellers when clearing old rows.
+      if (!localHasRows && !remoteHasAny) continue;
+      if (party.active === false && !remoteHasAny) continue;
 
       let needsPush = false;
       if (remoteSheet) {
@@ -3431,6 +3656,7 @@ export default function App() {
   };
 
   const handleLoginWithIdPassword = async (loginId: string, password: string) => {
+    claimInFlightRef.current = true;
     setCloudBusy(true);
     setCloudError('');
     try {
@@ -3444,6 +3670,8 @@ export default function App() {
         22000,
         'NETWORK_TIMEOUT: Login server se response nahi aaya. Internet check karke dubara Login dabayein.'
       );
+      const cleanNormalizedLoginId = normalizeLoginId(loginId);
+      writePartyLoginIdCache(claimed.agencyId, claimed.partyId, cleanNormalizedLoginId);
       clearLoginQueryParams();
       writeDevicePortalMode('seller');
       setDevicePortalMode('seller');
@@ -3457,8 +3685,9 @@ export default function App() {
         kind: 'seller',
         agencyId: claimed.agencyId,
         partyId: claimed.partyId,
-        loginId: normalizeLoginId(loginId),
+        loginId: cleanNormalizedLoginId,
       });
+      setActiveSellerResume(null);
       setSellerLoginMode(false);
       AppSounds.success();
     } catch (err) {
@@ -3468,6 +3697,7 @@ export default function App() {
       }
       setCloudError(formatFirebaseAuthError(err));
     } finally {
+      claimInFlightRef.current = false;
       setCloudBusy(false);
     }
   };
@@ -6296,6 +6526,22 @@ export default function App() {
   // Route 2: Master / Sub-Master / Client Login (Link, Installed App, or Signed-Out non-Admin)
   // NEVER falls through to Admin Dashboard unless user is authenticated as Admin.
   const isLockedToSellerPortal = hasUrlLoginTrigger || devicePortalMode === 'seller';
+  if (autoClaimBusy && !cloudError) {
+    return (
+      <div className="h-full w-full flex flex-col items-center justify-center bg-[var(--kk-canvas)] p-6 text-center gap-3">
+        <img
+          src="/kk-logo.png"
+          alt="KK Agency"
+          referrerPolicy="no-referrer"
+          className="w-16 h-16 rounded-2xl object-cover shadow-md"
+        />
+        <div className="flex items-center gap-2 text-sm font-bold text-slate-700">
+          <RefreshCw className="w-4 h-4 animate-spin text-[var(--kk-brand)]" />
+          <span>Opening Seller App...</span>
+        </div>
+      </div>
+    );
+  }
   if (sellerLoginMode || (cloudSession.kind === 'none' && authReady)) {
     const canCancel = cloudSession.kind === 'admin';
     const showAdminSignIn =
@@ -6307,6 +6553,27 @@ export default function App() {
         busy={cloudBusy}
         error={cloudError}
         onLoginWithIdPassword={handleLoginWithIdPassword}
+        initialLoginId={initialUrlLoginParams.loginId}
+        lastLoginId={readLastSellerLoginId()}
+        autoClaimBusy={autoClaimBusy}
+        activeSellerResume={
+          activeSellerResume
+            ? {
+                label: activeSellerResume.label,
+                onResume: () => {
+                  setCloudError('');
+                  clearLoginQueryParams();
+                  setCloudSession({
+                    kind: 'seller',
+                    agencyId: activeSellerResume.agencyId,
+                    partyId: activeSellerResume.partyId,
+                  });
+                  setActiveSellerResume(null);
+                  setSellerLoginMode(false);
+                },
+              }
+            : null
+        }
         showAdminSignIn={showAdminSignIn}
         allowLogoAdminUnlock={allowLogoAdminUnlock}
         onAdminGoogleSignIn={allowLogoAdminUnlock ? handleAdminGoogleSignIn : undefined}

@@ -14,7 +14,7 @@ import {
   Smartphone,
   User,
 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   FIREBASE_AUTH_PROVIDERS_URL,
   FIREBASE_AUTHORIZED_DOMAINS_URL,
@@ -34,6 +34,10 @@ interface SellerLoginViewProps {
   busy: boolean;
   error: string;
   onLoginWithIdPassword: (loginId: string, password: string) => Promise<void>;
+  initialLoginId?: string;
+  lastLoginId?: string;
+  autoClaimBusy?: boolean;
+  activeSellerResume?: { label: string; onResume: () => void } | null;
   onCancelToAdmin?: () => void;
   showAdminSignIn?: boolean;
   allowLogoAdminUnlock?: boolean;
@@ -45,18 +49,30 @@ export function SellerLoginView({
   busy,
   error,
   onLoginWithIdPassword,
+  initialLoginId = '',
+  lastLoginId = '',
+  autoClaimBusy = false,
+  activeSellerResume = null,
   onCancelToAdmin,
   showAdminSignIn = false,
   allowLogoAdminUnlock = false,
   onAdminGoogleSignIn,
   announcement = null,
 }: SellerLoginViewProps) {
-  const [loginIdInput, setLoginIdInput] = useState('');
+  const effectiveDefaultId = (initialLoginId || lastLoginId || '').toUpperCase().replace(/\s+/g, '');
+  const [loginIdInput, setLoginIdInput] = useState(effectiveDefaultId);
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [adminUnlockedByLogo, setAdminUnlockedByLogo] = useState(false);
   const [domainCopied, setDomainCopied] = useState(false);
   const logoTapRef = useRef<{ count: number; lastTs: number }>({ count: 0, lastTs: 0 });
+  const userEditedIdRef = useRef(false);
+
+  useEffect(() => {
+    if (!userEditedIdRef.current && effectiveDefaultId) {
+      setLoginIdInput(effectiveDefaultId);
+    }
+  }, [effectiveDefaultId]);
 
   const isQuotaExceeded = isFirestoreQuotaExceededError(error);
   const isAnonDisabled = !isQuotaExceeded && isAnonymousAuthDisabledError(error);
@@ -152,6 +168,27 @@ export function SellerLoginView({
         </div>
 
         <form onSubmit={handleSubmit} autoComplete="off" className="p-6 space-y-4">
+          {autoClaimBusy && (
+            <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 text-xs font-extrabold text-indigo-950 flex items-center gap-2.5">
+              <RefreshCw className="w-4 h-4 animate-spin text-[var(--kk-brand)] shrink-0" />
+              <span>Link verify karke Seller App khola ja raha hai...</span>
+            </div>
+          )}
+
+          {activeSellerResume && (
+            <button
+              type="button"
+              onClick={() => {
+                AppSounds.tap();
+                activeSellerResume.onResume();
+              }}
+              className="w-full py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>Already Logged In: Open {activeSellerResume.label} App</span>
+            </button>
+          )}
+
           <label className="block space-y-1.5">
             <span className="text-xs font-extrabold text-slate-700 flex items-center gap-1.5">
               <User className="w-3.5 h-3.5 text-[var(--kk-brand)]" />
@@ -164,7 +201,10 @@ export function SellerLoginView({
               autoCapitalize="characters"
               spellCheck={false}
               value={loginIdInput}
-              onChange={(e) => setLoginIdInput(e.target.value.toUpperCase().replace(/\s+/g, ''))}
+              onChange={(e) => {
+                userEditedIdRef.current = true;
+                setLoginIdInput(e.target.value.toUpperCase().replace(/\s+/g, ''));
+              }}
               placeholder="Enter User ID"
               className="w-full px-3.5 py-3 text-base font-black font-mono-tabular uppercase tracking-wider text-slate-950 bg-slate-50 border-2 border-slate-200 rounded-2xl focus:bg-white focus:border-[var(--kk-brand)] focus:outline-none placeholder:font-sans placeholder:font-medium placeholder:tracking-normal placeholder:normal-case placeholder:text-slate-400"
             />
