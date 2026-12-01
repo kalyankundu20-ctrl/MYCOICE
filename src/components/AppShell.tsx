@@ -244,9 +244,9 @@ export const AppShell = memo(function AppShell({
       <div className="relative z-10 flex-1 min-w-0 h-full flex flex-col overflow-hidden">
         {/* Executive Full-App Top Bar */}
         <header className="shrink-0 z-30 kk-brand-gradient kk-header-bar text-white border-b border-black/15 dark:border-slate-700/40 pt-[env(safe-area-inset-top)]">
-          <div className="min-h-[58px] sm:min-h-[64px] py-1.5 sm:py-2 px-2 min-[390px]:px-2.5 sm:px-6 grid grid-cols-[1fr_auto_1fr] lg:flex items-center justify-between gap-1.5 sm:gap-2">
+          <div className="min-h-[58px] sm:min-h-[64px] py-1.5 sm:py-2 px-2 min-[390px]:px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-2.5">
             {/* Left Brand Cluster: KK Logo + Agency Name/Date */}
-            <div className="flex items-center gap-1.5 min-[390px]:gap-2 sm:gap-3 min-w-0">
+            <div className="flex items-center gap-1.5 min-[390px]:gap-2 sm:gap-3 min-w-0 shrink-0">
               <button
                 type="button"
                 onClick={() => handleNavClick('Seller Bill')}
@@ -307,22 +307,25 @@ export const AppShell = memo(function AppShell({
               </div>
             </div>
 
-            {/* Center Emblem (Mobile/Tablet): Animated Maa Tara Logo dead-center */}
-            <div className="lg:hidden flex items-center justify-center shrink-0 px-0.5">
+            {/* Center Baby Maa Kali Banner (Mobile/Tablet): fills the marked middle gap cleanly */}
+            <div className="lg:hidden flex-1 min-w-[44px] sm:max-w-[220px] flex items-center justify-center">
               <button
                 type="button"
                 onClick={triggerMaaTaraBlessing}
                 aria-label="জয় মা তারা"
                 title="জয় মা তারা"
-                className="kk-kali-emblem w-9.5 h-9.5 min-[390px]:w-10 min-[390px]:h-10 sm:w-11 sm:h-11 shrink-0 cursor-pointer rounded-full focus:outline-none"
+                className="relative w-full h-10 min-[390px]:h-11 rounded-xl overflow-hidden cursor-pointer border border-amber-300/45 bg-gradient-to-br from-amber-950/70 via-rose-950/60 to-slate-950/80 shadow-[0_0_14px_-2px_rgba(251,191,36,0.42)] focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
               >
-                <span className="kk-kali-aura" aria-hidden="true" />
-                <span className="kk-kali-rays" aria-hidden="true" />
                 <img
-                  src="/maa-kali-face.png"
-                  alt="জয় মা তারা"
+                  src="/assets/baby-maa-kali.jpeg"
+                  alt="Baby Maa Kali"
+                  referrerPolicy="no-referrer"
                   decoding="async"
-                  className="kk-kali-img"
+                  className="w-full h-full object-cover object-[50%_22%]"
+                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-amber-950/35 via-transparent to-amber-200/10 ring-1 ring-inset ring-amber-200/20 rounded-xl"
                 />
               </button>
             </div>

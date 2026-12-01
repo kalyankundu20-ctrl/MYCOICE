@@ -5,8 +5,6 @@ import { AppSounds, isSoundEnabled } from '../utils/sound';
 const BLESSING_EVENT_NAME = 'kk-maa-tara-blessing';
 const MAA_TARA_YT_VIDEO_ID = 'h9cz-kCnF3M';
 const MAA_TARA_VIDEO_MP4_SRC = '/assets/maa-tara-aarti.mp4';
-const MAA_TARA_VIDEO_MOV_FALLBACK_SRC =
-  '/assets/aistudio/ScreenRecording_11-30-2026_16-26-14_1_19461705.mov';
 const MAA_TARA_VIDEO_POSTER_SRC = '/assets/maa-tara-aarti-poster.jpg';
 const FALLBACK_OVERLAY_DURATION_MS = 5200;
 const FADE_OUT_MS = 450;
@@ -685,7 +683,6 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
                     className="block w-full h-full object-cover object-center bg-black"
                   >
                     <source src={MAA_TARA_VIDEO_MP4_SRC} type="video/mp4" />
-                    <source src={MAA_TARA_VIDEO_MOV_FALLBACK_SRC} type="video/quicktime" />
                   </video>
                 </div>
               </div>

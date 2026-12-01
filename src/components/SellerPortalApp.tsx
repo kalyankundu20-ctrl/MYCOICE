@@ -306,6 +306,7 @@ export function SellerPortalApp({
   const retryAttemptRef = useRef<number>(0);
   const pendingDirtySessionsRef = useRef<Set<SessionId>>(new Set());
   const dirtyLocalRef = useRef(false);
+  const lastCloudFlushAtRef = useRef<number>(0);
   const latestEntriesRef = useRef<Record<SessionId, TicketEntryRow[]>>(entries);
   const partyRef = useRef<CloudPartyDoc | null>(null);
   const agencyRef = useRef<CloudAgencyDoc | null>(null);
@@ -737,6 +738,7 @@ export function SellerPortalApp({
       }
       pendingDirtySessionsRef.current.clear();
 
+      lastCloudFlushAtRef.current = Date.now();
       setSyncState('saving');
       setSyncErrorMsg('');
       try {
@@ -838,15 +840,15 @@ export function SellerPortalApp({
 
       setSyncState('saving');
 
-      // Fast real-time delivery to Admin (~1.2s-3s) while still coalescing rapid keystrokes
-      // & WhatsApp copy-pastes into 1 single Firestore write (zero Firebase quota spam!).
+      // Near-instant real-time delivery to Admin (~2.5s-6s) while coalescing rapid keystrokes
+      // & WhatsApp copy-pastes into 1 single Firestore write (protects 20k Write / 50k Read quota).
       const totalFilledRows = clean1.length + clean6.length + clean8.length;
       const debounceMs =
         totalFilledRows > 200
-          ? 3000
+          ? 6000
           : totalFilledRows > 50
-            ? 2000
-            : 1200;
+            ? 4000
+            : 2500;
 
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
@@ -892,8 +894,20 @@ export function SellerPortalApp({
       void flushCloudSave(latestEntriesRef.current);
     };
     const handleVisibility = () => {
-      if (document.visibilityState === 'hidden') {
+      if (
+        document.visibilityState === 'hidden' &&
+        Date.now() - lastCloudFlushAtRef.current >= 8000
+      ) {
         flushPendingBeforeLeave();
+      } else if (document.visibilityState === 'hidden' && partyRef.current) {
+        writeSellerBootCache(
+          agencyId,
+          partyId,
+          agencyRef.current,
+          partyRef.current,
+          latestEntriesRef.current,
+          dirtyLocalRef.current
+        );
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);

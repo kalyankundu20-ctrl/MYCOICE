@@ -2167,7 +2167,7 @@ export default function App() {
       if (
         document.visibilityState === 'hidden' &&
         pendingTimer !== null &&
-        Date.now() - lastOwnLedgerFlushAtRef.current >= 8000
+        Date.now() - lastOwnLedgerFlushAtRef.current >= 25000
       ) {
         runLedgerChunkSync();
       }

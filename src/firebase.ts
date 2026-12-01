@@ -14,7 +14,6 @@ import {
   type User,
 } from 'firebase/auth';
 import {
-  disableNetwork,
   doc,
   enableNetwork,
   getDocFromServer,
@@ -37,10 +36,10 @@ const FIRESTORE_DATABASE_ID =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
   'ai-studio-kkagencyledger-4009c142-a714-4d4b-9dd5-d98e312a9f6e';
 
-// Use memoryLocalCache() + HTTP long-polling with 20s timeout:
+// Use memoryLocalCache() + experimentalAutoDetectLongPolling:
 // 1. Eliminates IndexedDB multi-tab owner-lease deadlocks on iOS Safari / Android PWA
-// 2. Prevents WebChannel streaming stalls behind mobile 5G NATs, proxies, and preview iframes
-//    that otherwise cause "Could not reach Cloud Firestore backend. Backend didn't respond within 10 seconds."
+// 2. Uses fast WebChannel streaming by default and automatically falls back to long-polling
+//    only behind buffering proxies, avoiding premature forced long-poll drops ("code=unavailable").
 // (App-level IndexedDB in src/utils/storage.ts already handles 100% of offline local ledger caching.)
 let firestoreInstance: Firestore;
 try {
@@ -48,10 +47,7 @@ try {
     app,
     {
       localCache: memoryLocalCache(),
-      experimentalForceLongPolling: true,
-      experimentalLongPollingOptions: {
-        timeoutSeconds: 20,
-      },
+      experimentalAutoDetectLongPolling: true,
     },
     FIRESTORE_DATABASE_ID
   );
@@ -92,17 +88,11 @@ export async function withNetworkTimeout<T>(
 let networkRecoveryPromise: Promise<void> | null = null;
 
 /**
- * Cleanly resets Firestore's underlying transport socket (helpful after 5G tower handoff
- * or iOS Safari background sleep without reloading the page).
+ * Ensures Firestore's network layer is enabled without tearing down active Watch streams.
  */
 export async function recoverFirestoreNetwork(): Promise<void> {
   if (networkRecoveryPromise) return networkRecoveryPromise;
   networkRecoveryPromise = (async () => {
-    try {
-      await disableNetwork(db);
-    } catch {
-      // Ignore disable errors
-    }
     try {
       await enableNetwork(db);
     } catch {
@@ -995,12 +985,12 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection(attempt = 0) {
+async function testConnection() {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
   }
   try {
-    if (typeof window !== 'undefined' && attempt === 0) {
+    if (typeof window !== 'undefined') {
       if (window.sessionStorage.getItem('kk-fb-conn-ok:v1') === '1') {
         return;
       }
@@ -1017,21 +1007,14 @@ async function testConnection(attempt = 0) {
     }
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      if (attempt < 1) {
-        await recoverFirestoreNetwork();
-        window.setTimeout(() => {
-          void testConnection(attempt + 1);
-        }, 1500);
-        return;
-      }
       console.error('Please check your Firebase configuration.');
     }
   }
 }
 
-// Note: Do NOT call recoverFirestoreNetwork() (disableNetwork + enableNetwork) on every
-// window 'online' event — with memoryLocalCache(), tearing down the transport forces EVERY
-// active onSnapshot listener to re-download 100% of its collections from Firestore server.
+// Note: Do NOT call recoverFirestoreNetwork() (disableNetwork + enableNetwork) on boot or every
+// window 'online' event — with memoryLocalCache(), tearing down the transport aborts active
+// Watch streams (causing code=unavailable) and forces listeners to re-download collections.
 // Firestore's SDK already reconnects automatically without discarding active watch targets.
 
 void testConnection();
