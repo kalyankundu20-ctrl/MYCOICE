@@ -307,25 +307,25 @@ export const AppShell = memo(function AppShell({
               </div>
             </div>
 
-            {/* Center Baby Maa Kali Box (Mobile/Tablet): compact & height-matched */}
+            {/* Center Shri Krishna Box (Mobile/Tablet): compact & height-matched */}
             <div className="lg:hidden flex-1 min-w-0 flex items-center justify-center px-1">
               <button
                 type="button"
                 onClick={triggerMaaTaraBlessing}
-                aria-label="জয় মা তারা"
-                title="জয় মা তারা"
-                className="relative w-[68px] min-[390px]:w-[78px] sm:w-[110px] h-9 min-[390px]:h-9.5 sm:h-10 rounded-xl overflow-hidden cursor-pointer border border-amber-300/45 bg-gradient-to-br from-amber-950/70 via-rose-950/60 to-slate-950/80 shadow-[0_0_12px_-2px_rgba(251,191,36,0.4)] focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                aria-label="Shri Krishna"
+                title="Shri Krishna"
+                className="relative w-[68px] min-[390px]:w-[78px] sm:w-[110px] h-9 min-[390px]:h-9.5 sm:h-10 rounded-xl overflow-hidden cursor-pointer border border-cyan-300/50 bg-black shadow-[0_0_14px_-2px_rgba(56,189,248,0.5)] focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
               >
                 <img
-                  src="/assets/baby-maa-kali.jpeg"
-                  alt="Baby Maa Kali"
+                  src="/assets/aistudio/IMG_1164_8b3197ad.jpeg"
+                  alt="Shri Krishna"
                   referrerPolicy="no-referrer"
                   decoding="async"
-                  className="w-full h-full object-cover object-[50%_22%]"
+                  className="w-full h-full object-cover object-[52%_23%]"
                 />
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-amber-950/35 via-transparent to-amber-200/10 ring-1 ring-inset ring-amber-200/20 rounded-xl"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/30 via-transparent to-cyan-300/10 ring-1 ring-inset ring-cyan-200/25 rounded-xl"
                 />
               </button>
             </div>
