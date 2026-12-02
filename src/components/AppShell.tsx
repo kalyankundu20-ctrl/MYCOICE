@@ -274,11 +274,11 @@ export const AppShell = memo(function AppShell({
                 />
               </button>
 
-              <div className="flex flex-col sm:flex-row sm:items-center justify-center gap-1 sm:gap-3 min-w-0">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-center gap-1 sm:gap-3 w-fit min-w-0">
                 <button
                   type="button"
                   onClick={() => handleNavClick('Seller Bill')}
-                  className="lg:hidden text-left text-[14.5px] min-[390px]:text-[15.5px] sm:text-xl font-black tracking-[-0.02em] text-white leading-none whitespace-nowrap cursor-pointer"
+                  className="lg:hidden w-full text-left text-[16px] min-[390px]:text-[17.5px] sm:text-xl font-black tracking-[0.015em] text-white leading-none whitespace-nowrap cursor-pointer"
                 >
                   KK Agency
                 </button>
@@ -296,7 +296,7 @@ export const AppShell = memo(function AppShell({
 
                 <label
                   title="Change billing date"
-                  className="group relative self-start sm:self-auto inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-[3px] sm:py-1 text-[10.5px] min-[390px]:text-[11.5px] sm:text-[13px] font-bold font-sans tabular-nums tracking-[0.015em] text-white bg-slate-950/35 hover:bg-slate-950/50 border border-cyan-300/30 hover:border-cyan-300/60 rounded-lg shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition-colors cursor-pointer whitespace-nowrap shrink-0 leading-none"
+                  className="group relative w-full sm:w-auto inline-flex items-center justify-between sm:justify-start gap-1 sm:gap-1.5 px-1.5 sm:px-2.5 py-[2.5px] sm:py-1 text-[11px] min-[390px]:text-[11.5px] sm:text-[13px] font-bold font-sans tabular-nums tracking-[0.01em] text-white bg-slate-950/35 hover:bg-slate-950/50 border border-cyan-300/30 hover:border-cyan-300/60 rounded-lg shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition-colors cursor-pointer whitespace-nowrap shrink-0 leading-none"
                 >
                   <Calendar
                     className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-cyan-300"
