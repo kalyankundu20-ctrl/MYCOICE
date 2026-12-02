@@ -3854,40 +3854,6 @@ export const SessionSheetView = memo(function SessionSheetView({
               </form>
             )}
           </motion.div>
-        ) : pastedSummary ? (
-          <motion.div
-            key="fx-pasted-bar"
-            initial={{ opacity: 0, y: 20, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 16, scale: 0.96 }}
-            transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-            role="region"
-            aria-label="Newly pasted data sum"
-            className="fixed bottom-[calc(4.85rem+env(safe-area-inset-bottom))] left-2 right-2 lg:left-auto lg:right-6 lg:bottom-5 z-40 bg-[var(--kk-brand)] text-white border border-blue-400/40 rounded-2xl px-3 py-2 shadow-xl flex flex-wrap items-center justify-between gap-2"
-          >
-            <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono-tabular">
-              <span className="px-1.5 py-0.5 rounded-md bg-blue-500/35 border border-blue-400/50 font-extrabold italic text-sky-200">
-                fx
-              </span>
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 font-extrabold">
-                <Calculator className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                <span>SUM: {formatINR(pastedSummary.qtySum)}</span>
-              </span>
-            </div>
-            {onDismissPasteHighlight && (
-              <button
-                type="button"
-                onClick={() => {
-                  AppSounds.tap();
-                  onDismissPasteHighlight();
-                }}
-                aria-label="Clear pasted sum bar"
-                className="px-2.5 py-1 text-[11px] font-bold bg-white/15 hover:bg-white/25 text-white rounded-xl cursor-pointer ml-auto"
-              >
-                OK
-              </button>
-            )}
-          </motion.div>
         ) : null}
       </AnimatePresence>
 
