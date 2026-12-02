@@ -18,6 +18,7 @@ import { AuroraLiveBackdrop } from './AuroraLiveBackdrop';
 import { MaaTaraBlessingOverlay, triggerMaaTaraBlessing } from './MaaTaraBlessingOverlay';
 
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const FULL_WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 function formatProHeaderDate(isoDate: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((isoDate || '').trim());
@@ -26,6 +27,14 @@ function formatProHeaderDate(isoDate: string): string {
   const monthName = SHORT_MONTHS[monthIdx];
   if (!monthName) return formatDateDDMMYYYY(isoDate);
   return `${m[3]} ${monthName} ${m[1]}`;
+}
+
+function formatProHeaderWeekday(isoDate: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((isoDate || '').trim());
+  if (!m) return 'Billing Date';
+  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const day = FULL_WEEKDAYS[dt.getDay()];
+  return day || 'Billing Date';
 }
 
 interface AppShellProps {
@@ -274,15 +283,7 @@ export const AppShell = memo(function AppShell({
                 />
               </button>
 
-              <div className="flex flex-col sm:flex-row sm:items-center justify-center gap-1 sm:gap-3 w-fit min-w-0">
-                <button
-                  type="button"
-                  onClick={() => handleNavClick('Seller Bill')}
-                  className="lg:hidden w-full text-left text-[16px] min-[390px]:text-[17.5px] sm:text-xl font-black tracking-[0.015em] text-white leading-none whitespace-nowrap cursor-pointer"
-                >
-                  KK Agency
-                </button>
-
+              <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                 <h1 className="hidden lg:block text-xl font-extrabold tracking-[-0.015em] text-white truncate min-w-0">
                   {activeTab === 'Prize List' || activeTab === 'Limit Prize'
                     ? 'Prize List & Limit Prize'
@@ -291,20 +292,32 @@ export const AppShell = memo(function AppShell({
 
                 <span
                   aria-hidden="true"
-                  className="hidden sm:inline-block h-4 w-px bg-white/25 shrink-0"
+                  className="hidden lg:inline-block h-4 w-px bg-white/25 shrink-0"
                 />
 
                 <label
                   title="Change billing date"
-                  className="group relative w-full sm:w-auto inline-flex items-center justify-between sm:justify-start gap-1 sm:gap-1.5 px-1.5 sm:px-2.5 py-[2.5px] sm:py-1 text-[11px] min-[390px]:text-[11.5px] sm:text-[13px] font-bold font-sans tabular-nums tracking-[0.01em] text-white bg-slate-950/35 hover:bg-slate-950/50 border border-cyan-300/30 hover:border-cyan-300/60 rounded-lg shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition-colors cursor-pointer whitespace-nowrap shrink-0 leading-none"
+                  className="group relative inline-flex items-center gap-1.5 sm:gap-2 h-9 min-[390px]:h-9.5 sm:h-10 px-2 min-[390px]:px-2.5 sm:px-3 rounded-xl bg-slate-950/38 hover:bg-slate-950/55 border border-cyan-300/32 hover:border-cyan-300/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_2px_10px_-3px_rgba(0,0,0,0.4)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Calendar
-                    className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-cyan-300"
+                  <span
                     aria-hidden="true"
-                  />
-                  <span>{formatProHeaderDate(billingDate)}</span>
+                    className="w-6 h-6 sm:w-6.5 sm:h-6.5 rounded-lg bg-cyan-400/15 border border-cyan-300/25 flex items-center justify-center shrink-0"
+                  >
+                    <Calendar
+                      className="w-3.5 h-3.5 text-cyan-300"
+                      aria-hidden="true"
+                    />
+                  </span>
+                  <span className="flex flex-col justify-center leading-none">
+                    <span className="text-[8.5px] min-[390px]:text-[9px] font-bold uppercase tracking-[0.09em] text-cyan-200/80 leading-none">
+                      {formatProHeaderWeekday(billingDate)}
+                    </span>
+                    <span className="mt-[2px] text-[11.5px] min-[390px]:text-[12.5px] sm:text-[13.5px] font-extrabold font-sans tabular-nums tracking-[0.01em] text-white leading-none">
+                      {formatProHeaderDate(billingDate)}
+                    </span>
+                  </span>
                   <ChevronDown
-                    className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0 text-cyan-200/75 group-hover:text-white transition-colors"
+                    className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-cyan-200/70 group-hover:text-white transition-colors"
                     aria-hidden="true"
                   />
                   <input
