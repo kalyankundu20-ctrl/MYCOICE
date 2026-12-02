@@ -634,9 +634,9 @@ export function MasterChainTab({
                   <th className="bill-col-name sticky left-0 z-20 bg-[var(--kk-brand)] sm:min-w-[124px] pl-1.5 pr-1 sm:px-3 py-3 text-left border-r border-white/15 whitespace-nowrap shadow-[2px_0_6px_-2px_rgba(0,0,0,0.28)]">
                     NAME
                   </th>
-                  <th className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 border-t-2 border-t-[#FF9933] bg-[#FF9933]/18 text-[#FF9933] whitespace-nowrap">MOR</th>
-                  <th className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 border-t-2 border-t-white bg-white/12 text-white whitespace-nowrap">DAY</th>
-                  <th className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 border-t-2 border-t-[#22C55E] bg-[#138808]/25 text-[#22C55E] whitespace-nowrap">EVE</th>
+                  <th className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">MOR</th>
+                  <th className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">DAY</th>
+                  <th className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">EVE</th>
                   <th className="bill-col-sold px-1 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">SOLD</th>
                   <th className="bill-col-bill px-1 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">BILL</th>
                   <th className="bill-col-fresh px-1.5 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">FRESH</th>

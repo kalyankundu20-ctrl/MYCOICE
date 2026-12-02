@@ -1650,9 +1650,9 @@ export function ArchiveView({
                                     align="left"
                                   />
                                 </th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10 border-t-2 border-t-[#FF9933] bg-[#FF9933]/18 text-[#FF9933]">MOR</th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10 border-t-2 border-t-white bg-white/12 text-white">DAY</th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10 border-t-2 border-t-[#22C55E] bg-[#138808]/25 text-[#22C55E]">EVE</th>
+                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">MOR</th>
+                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">DAY</th>
+                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">EVE</th>
                                 <th className="px-2.5 py-2.5 text-right border-r border-white/10">SOLD</th>
                                 <th className="px-2.5 py-2.5 text-right border-r border-white/10">Bill</th>
                                 <th className="px-2.5 py-2.5 text-right border-r border-white/10">Prize</th>
