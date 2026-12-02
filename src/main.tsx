@@ -5,51 +5,52 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 import { initAppTheme } from './utils/theme.ts';
 
+declare global {
+  interface Window {
+    __KK_APP_MOUNTED__?: boolean;
+  }
+}
+
 initAppTheme();
 
-// Ensure installed iOS/Android PWAs immediately pick up newly deployed updates
-// instead of staying stuck on an old cached Service Worker bundle.
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  let hadController = Boolean(navigator.serviceWorker.controller);
-  let reloadedForUpdate = false;
-
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadController) {
-      hadController = true;
-      return;
-    }
-    if (reloadedForUpdate) return;
+// Recover gracefully if a dynamic chunk 404s right after a new deploy
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
     try {
-      const lastReload = Number(window.sessionStorage.getItem('kk-sw-reload-ts') || '0');
-      if (Date.now() - lastReload < 8000) return;
-      window.sessionStorage.setItem('kk-sw-reload-ts', String(Date.now()));
+      const last = Number(window.sessionStorage.getItem('kk-chunk-reload-ts') || '0');
+      if (Date.now() - last < 12000) return;
+      window.sessionStorage.setItem('kk-chunk-reload-ts', String(Date.now()));
     } catch {
-      // Ignore sessionStorage restrictions
+      // Ignore storage errors
     }
-    reloadedForUpdate = true;
     window.location.reload();
   });
 
-  const checkForSwUpdate = () => {
-    if (navigator.onLine === false) return;
-    navigator.serviceWorker
-      .getRegistrations()
-      .then((regs) => {
-        for (const reg of regs) {
-          void reg.update().catch(() => {});
-        }
-      })
-      .catch(() => {});
-  };
+  // Gently check for Service Worker updates in the background without triggering
+  // iOS Safari's standalone PWA controllerchange-reload white-screen deadlock.
+  if ('serviceWorker' in navigator) {
+    const checkForSwUpdate = () => {
+      if (navigator.onLine === false) return;
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => {
+          for (const reg of regs) {
+            void reg.update().catch(() => {});
+          }
+        })
+        .catch(() => {});
+    };
 
-  window.addEventListener('load', () => {
-    window.setTimeout(checkForSwUpdate, 1200);
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      checkForSwUpdate();
-    }
-  });
+    window.addEventListener('load', () => {
+      window.setTimeout(checkForSwUpdate, 2000);
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        checkForSwUpdate();
+      }
+    });
+  }
 }
 
 createRoot(document.getElementById('root')!).render(
@@ -59,3 +60,7 @@ createRoot(document.getElementById('root')!).render(
     </ErrorBoundary>
   </StrictMode>
 );
+
+if (typeof window !== 'undefined') {
+  window.__KK_APP_MOUNTED__ = true;
+}
