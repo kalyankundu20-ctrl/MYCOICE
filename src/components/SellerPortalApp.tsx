@@ -2567,10 +2567,15 @@ export function SellerPortalApp({
                 </span>
               ) : null}
             </div>
-            <div className="flex items-center gap-2 text-[12px] text-white/85 font-mono-tabular font-semibold tracking-[0.02em]">
-              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                <Calendar className="w-3.5 h-3.5 text-amber-300/95 shrink-0" aria-hidden="true" />
-                {formatDateDDMMYYYY(effectiveBillingDate)}
+            <div className="flex items-center gap-2 text-[11px] font-sans tabular-nums font-bold tracking-[0.015em]">
+              <span className="inline-flex items-center gap-1 px-1.5 py-[2.5px] rounded-lg bg-white/10 border border-white/18 text-sky-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] whitespace-nowrap leading-none">
+                <Calendar className="w-3 h-3 text-cyan-300 shrink-0" aria-hidden="true" />
+                {(() => {
+                  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((effectiveBillingDate || '').trim());
+                  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+                  if (m && months[Number(m[2]) - 1]) return `${m[3]} ${months[Number(m[2]) - 1]} ${m[1]}`;
+                  return formatDateDDMMYYYY(effectiveBillingDate);
+                })()}
               </span>
               {isArchiveViewMode ? (
                 <span className="text-amber-300 text-[11px] font-bold whitespace-nowrap">

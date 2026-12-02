@@ -5,6 +5,8 @@ import {
   ChevronRight,
   ChevronUp,
   Edit3,
+  Eye,
+  EyeOff,
   Megaphone,
   Sparkles,
   X,
@@ -22,6 +24,38 @@ interface AnnouncementBannerProps {
   variant?: 'portal' | 'login' | 'admin';
   onEdit?: () => void;
   forceVisible?: boolean;
+}
+
+const AD_HIDE_PREF_KEY = 'kk-ad-hidden-pref:v1';
+
+type AdHidePrefMap = Record<string, { sig: string; hidden: boolean }>;
+
+function readAdHidePref(variant: string, sig: string): boolean | null {
+  if (typeof window === 'undefined' || !sig) return null;
+  try {
+    const raw = window.localStorage.getItem(AD_HIDE_PREF_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AdHidePrefMap | null;
+    const entry = parsed?.[variant];
+    if (entry && entry.sig === sig && typeof entry.hidden === 'boolean') {
+      return entry.hidden;
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+  return null;
+}
+
+function writeAdHidePref(variant: string, sig: string, hidden: boolean): void {
+  if (typeof window === 'undefined' || !sig) return;
+  try {
+    const raw = window.localStorage.getItem(AD_HIDE_PREF_KEY);
+    const parsed: AdHidePrefMap = raw ? (JSON.parse(raw) as AdHidePrefMap) || {} : {};
+    parsed[variant] = { sig, hidden };
+    window.localStorage.setItem(AD_HIDE_PREF_KEY, JSON.stringify(parsed));
+  } catch {
+    // Ignore storage restrictions
+  }
 }
 
 const KIND_STYLES: Record<
@@ -110,7 +144,16 @@ export function AnnouncementBanner({
     ? `${announcement.kind}|${announcement.title}|${announcement.message}|${imgSig}|${announcement.updatedAtMs}`
     : '';
 
-  // Auto-expand & reset slide whenever Admin publishes or updates the advertisement
+  // Admin: defaults to HIDDEN after publishing/updating an ad (can tap Show anytime).
+  // Master / Sub-Master (portal/login): defaults to SHOWN on new/updated ads, hides only when user taps Hide.
+  const [bannerHidden, setBannerHidden] = useState<boolean>(() => {
+    if (forceVisible) return false;
+    if (variant === 'admin') return true;
+    const saved = readAdHidePref(variant, signature);
+    return saved !== null ? saved : false;
+  });
+
+  // Sync hide/show state whenever Admin publishes or updates the advertisement
   useEffect(() => {
     setCollapsed(false);
     setActiveSlide(0);
@@ -118,7 +161,18 @@ export function AnnouncementBanner({
     if (sliderRef.current) {
       sliderRef.current.scrollTo({ left: 0, behavior: 'auto' });
     }
-  }, [signature]);
+    if (forceVisible) {
+      setBannerHidden(false);
+      return;
+    }
+    if (variant === 'admin') {
+      // Always stay cleanly hidden on Admin side after publishing/updating
+      setBannerHidden(true);
+      return;
+    }
+    const saved = readAdHidePref(variant, signature);
+    setBannerHidden(saved !== null ? saved : false);
+  }, [signature, variant, forceVisible]);
 
   // Clamp activeSlide if photo list shrinks
   useEffect(() => {
@@ -127,9 +181,9 @@ export function AnnouncementBanner({
     }
   }, [photos.length, activeSlide]);
 
-  // Gentle auto-advance for multi-photo banners (pauses while user interacts or zooms)
+  // Gentle auto-advance for multi-photo banners (pauses while hidden, collapsed, or zoomed)
   useEffect(() => {
-    if (photos.length <= 1 || collapsed || lightboxOpen || touchPaused) return;
+    if (photos.length <= 1 || bannerHidden || collapsed || lightboxOpen || touchPaused) return;
     const timer = window.setInterval(() => {
       setActiveSlide((prev) => {
         const next = (prev + 1) % photos.length;
@@ -141,7 +195,7 @@ export function AnnouncementBanner({
       });
     }, 4500);
     return () => window.clearInterval(timer);
-  }, [photos.length, collapsed, lightboxOpen, touchPaused]);
+  }, [photos.length, bannerHidden, collapsed, lightboxOpen, touchPaused]);
 
   useEffect(() => {
     return () => {
@@ -169,7 +223,19 @@ export function AnnouncementBanner({
   const hasPhotos = photos.length > 0;
   const isLongMessage = message.length > 140 || message.includes('\n');
   const canToggleText = hasText && isLongMessage;
+  const canHideBanner = !forceVisible;
   const safeSlide = Math.min(activeSlide, Math.max(0, photos.length - 1));
+
+  const handleSetHidden = (nextHidden: boolean) => {
+    AppSounds.tap();
+    setBannerHidden(nextHidden);
+    if (nextHidden) {
+      setLightboxOpen(false);
+    }
+    if (variant !== 'admin') {
+      writeAdHidePref(variant, signature, nextHidden);
+    }
+  };
 
   const pauseAutoSlideBriefly = () => {
     setTouchPaused(true);
@@ -200,6 +266,55 @@ export function AnnouncementBanner({
       setActiveSlide(idx);
     }
   };
+
+  // Compact 1-Line Hidden Strip (Admin default after publish, or Master/Sub-Master after tapping Hide)
+  if (canHideBanner && bannerHidden) {
+    const compactLabel =
+      title ||
+      (message ? message.split('\n')[0].slice(0, 44) : '') ||
+      (variant === 'admin' ? 'Advertisement Live' : 'Advertisement');
+
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="rounded-xl px-3 py-2 bg-[#0D1A32]/92 dark:bg-[#0D1A32]/92 border border-white/12 shadow-sm flex items-center justify-between gap-2"
+      >
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <span className="w-6 h-6 rounded-lg bg-amber-400/18 text-amber-300 border border-amber-300/25 flex items-center justify-center shrink-0">
+            <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+          </span>
+          <span className="text-xs font-bold text-slate-100 truncate">
+            {compactLabel}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleSetHidden(false)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-100 text-[11px] font-extrabold transition-colors cursor-pointer"
+          >
+            <Eye className="w-3 h-3" />
+            <span>Show Ad</span>
+          </button>
+          {variant === 'admin' && onEdit && (
+            <button
+              type="button"
+              onClick={() => {
+                AppSounds.tap();
+                onEdit();
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-white text-[11px] font-bold transition-colors cursor-pointer"
+            >
+              <Edit3 className="w-3 h-3" />
+              <span>Edit</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <>
@@ -324,20 +439,36 @@ export function AnnouncementBanner({
               </>
             )}
 
-            {/* Discreet Corner Edit Icon for Admin on Poster-Only Banner */}
-            {variant === 'admin' && onEdit && !hasText && (
-              <button
-                type="button"
-                onClick={() => {
-                  AppSounds.tap();
-                  onEdit();
-                }}
-                aria-label="Edit advertisement"
-                title="Edit advertisement"
-                className="absolute top-2 right-2 z-20 w-7 h-7 rounded-full bg-slate-950/45 hover:bg-slate-950/75 text-white/90 border border-white/20 backdrop-blur-[2px] flex items-center justify-center shadow-sm transition-colors cursor-pointer"
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-              </button>
+            {/* Discreet Corner Hide (+ Admin Edit) Controls on Poster-Only Banner */}
+            {!hasText && (canHideBanner || (variant === 'admin' && onEdit)) && (
+              <div className="absolute top-2 right-2 z-20 flex items-center gap-1.5">
+                {canHideBanner && (
+                  <button
+                    type="button"
+                    onClick={() => handleSetHidden(true)}
+                    aria-label="Hide advertisement"
+                    title="Hide advertisement"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950/55 hover:bg-slate-950/80 text-white/95 border border-white/20 backdrop-blur-[2px] text-[10.5px] font-bold shadow-sm transition-colors cursor-pointer"
+                  >
+                    <EyeOff className="w-3 h-3" />
+                    <span>Hide</span>
+                  </button>
+                )}
+                {variant === 'admin' && onEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      AppSounds.tap();
+                      onEdit();
+                    }}
+                    aria-label="Edit advertisement"
+                    title="Edit advertisement"
+                    className="w-7 h-7 rounded-lg bg-slate-950/55 hover:bg-slate-950/80 text-white/95 border border-white/20 backdrop-blur-[2px] flex items-center justify-center shadow-sm transition-colors cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -345,7 +476,7 @@ export function AnnouncementBanner({
         {/* Caption Strip below Poster (only if Admin entered Title or Message) OR Text-Only Banner */}
         {hasText && (
           <div
-            className={`px-3.5 py-2.5 flex items-start justify-between gap-2.5 ${
+            className={`px-3.5 py-2.5 flex items-center justify-between gap-2.5 ${
               hasPhotos ? style.captionBar : ''
             }`}
           >
@@ -381,7 +512,7 @@ export function AnnouncementBanner({
               </div>
             </div>
 
-            {(canToggleText || (variant === 'admin' && onEdit)) && (
+            {(canToggleText || canHideBanner || (variant === 'admin' && onEdit)) && (
               <div className="flex items-center gap-1.5 shrink-0">
                 {canToggleText && (
                   <button
@@ -400,6 +531,22 @@ export function AnnouncementBanner({
                     ) : (
                       <ChevronUp className="w-4 h-4" />
                     )}
+                  </button>
+                )}
+
+                {canHideBanner && (
+                  <button
+                    type="button"
+                    onClick={() => handleSetHidden(true)}
+                    aria-label="Hide advertisement"
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold transition-colors cursor-pointer ${
+                      hasPhotos
+                        ? 'bg-white/10 hover:bg-white/20 text-slate-100 border border-white/15'
+                        : style.editBtn
+                    }`}
+                  >
+                    <EyeOff className="w-3 h-3" />
+                    <span>Hide</span>
                   </button>
                 )}
 
