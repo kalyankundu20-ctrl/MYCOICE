@@ -208,13 +208,13 @@ export function AnnouncementBanner({
         aria-live={announcement.kind === 'urgent' ? 'assertive' : 'polite'}
         className={
           hasPhotos
-            ? 'group relative rounded-2xl overflow-hidden bg-slate-950 border border-white/10 shadow-lg transition-all'
+            ? 'group relative rounded-2xl overflow-hidden border border-white/10 shadow-lg transition-all'
             : `rounded-2xl overflow-hidden transition-all ${style.wrapper}`
         }
       >
-        {/* Clean Full-Bleed HD Poster Banner (zero distortion, no clutter overlays, Sky Points style) */}
+        {/* Clean Full-Bleed HD Poster Banner (zero distortion, zero black sidebars, Sky Points style) */}
         {hasPhotos && (
-          <div className="relative w-full overflow-hidden bg-slate-950">
+          <div className="relative w-full overflow-hidden">
             {photos.length === 1 ? (
               <button
                 type="button"
@@ -223,13 +223,19 @@ export function AnnouncementBanner({
                   setLightboxOpen(true);
                 }}
                 aria-label="Poster full screen me dekhein"
-                className="relative block w-full overflow-hidden bg-slate-950 cursor-pointer focus:outline-none"
+                className="relative block w-full overflow-hidden cursor-pointer focus:outline-none"
               >
+                <img
+                  src={photos[0]}
+                  alt=""
+                  aria-hidden="true"
+                  className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-90 pointer-events-none select-none"
+                />
                 <img
                   src={photos[0]}
                   alt={title || 'KK Agency Advertisement'}
                   decoding="async"
-                  className="w-full h-auto max-h-[340px] sm:max-h-[420px] object-contain mx-auto block select-none"
+                  className="relative z-10 w-full h-auto max-h-[540px] sm:max-h-[560px] object-contain mx-auto block select-none"
                 />
               </button>
             ) : (
@@ -238,13 +244,19 @@ export function AnnouncementBanner({
                   ref={sliderRef}
                   onScroll={handleSliderScroll}
                   onTouchStart={pauseAutoSlideBriefly}
-                  className="flex items-center w-full overflow-x-auto snap-x snap-mandatory scroll-smooth no-scrollbar bg-slate-950"
+                  className="flex items-stretch w-full overflow-x-auto snap-x snap-mandatory scroll-smooth no-scrollbar"
                 >
                   {photos.map((photoUrl, idx) => (
                     <div
                       key={`${idx}-${photoUrl.slice(-16)}`}
-                      className="w-full shrink-0 snap-center flex items-center justify-center bg-slate-950"
+                      className="relative w-full shrink-0 snap-center flex items-center justify-center overflow-hidden"
                     >
+                      <img
+                        src={photoUrl}
+                        alt=""
+                        aria-hidden="true"
+                        className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-90 pointer-events-none select-none"
+                      />
                       <button
                         type="button"
                         onClick={() => {
@@ -253,13 +265,13 @@ export function AnnouncementBanner({
                           setLightboxOpen(true);
                         }}
                         aria-label={`Poster ${idx + 1} full screen me dekhein`}
-                        className="relative block w-full overflow-hidden cursor-pointer focus:outline-none"
+                        className="relative z-10 block w-full overflow-hidden cursor-pointer focus:outline-none"
                       >
                         <img
                           src={photoUrl}
                           alt={`${title || 'KK Agency Advertisement'} (${idx + 1})`}
                           decoding="async"
-                          className="w-full h-auto max-h-[300px] sm:max-h-[380px] object-contain mx-auto block select-none"
+                          className="w-full h-auto max-h-[500px] sm:max-h-[540px] object-contain mx-auto block select-none"
                         />
                       </button>
                     </div>
