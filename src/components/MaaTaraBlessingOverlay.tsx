@@ -233,7 +233,7 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
   const hideTimerRef = useRef<number | null>(null);
   const fadeTimerRef = useRef<number | null>(null);
   const playCheckTimerRef = useRef<number | null>(null);
-  const ytHostRef = useRef<HTMLDivElement | null>(null);
+  const ytContainerRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
   const ytReadyRef = useRef(false);
   const pendingPlayRef = useRef(false);
@@ -250,7 +250,17 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
       videoEl.setAttribute('playsinline', '');
       videoEl.setAttribute('webkit-playsinline', '');
       if (videoEl.readyState >= 1) {
-        videoEl.currentTime = 0;
+        try {
+          videoEl.currentTime = 0;
+        } catch {
+          // ignore seek errors while buffering on iOS
+        }
+      } else {
+        try {
+          videoEl.load();
+        } catch {
+          // ignore load errors
+        }
       }
       const playPromise = videoEl.play();
       if (playPromise && typeof playPromise.catch === 'function') {
@@ -372,8 +382,16 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
 
     loadYouTubeIframeApi()
       .then((YT) => {
-        if (cancelled || !ytHostRef.current || ytPlayerRef.current) return;
-        const player = new YT.Player(ytHostRef.current, {
+        const container = ytContainerRef.current;
+        if (cancelled || !container || ytPlayerRef.current) return;
+        // CRITICAL: Never pass a React-rendered DOM node directly to YT.Player!
+        // YouTube IFrame API calls parentNode.replaceChild(iframe, targetEl), which removes
+        // React's node from the DOM and triggers Safari's "NotFoundError: The object can not
+        // be found here" crash whenever sibling state (like needsDirectTap) re-renders.
+        const mountEl = document.createElement('div');
+        container.replaceChildren(mountEl);
+
+        const player = new YT.Player(mountEl, {
           videoId: MAA_TARA_YT_VIDEO_ID,
           width: 220,
           height: 124,
@@ -398,7 +416,7 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
             onStateChange: (ev) => {
               if (cancelled) return;
               if (ev.data === 1 || ev.data === 3) {
-                // PLAYING or BUFFERING — keep full-screen Joba Phul + Maa Tara photo alive for the entire tone!
+                // PLAYING or BUFFERING — keep full-screen Joba Phul + Maa Tara video alive for the entire tone!
                 clearHideTimers();
                 if (ev.data === 1) {
                   clearPlayCheckTimer();
@@ -414,7 +432,7 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
                   }
                 }
               } else if (ev.data === 0 || ev.data === 2) {
-                // ENDED or PAUSED — gracefully end full-screen Joba Phul + Maa Tara photo
+                // ENDED or PAUSED — gracefully end full-screen Joba Phul + Maa Tara video
                 setTonePlaying(false);
                 dismissOverlaySmoothly();
               }
@@ -450,6 +468,11 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
         // ignore
       }
       ytPlayerRef.current = null;
+      try {
+        ytContainerRef.current?.replaceChildren();
+      } catch {
+        // ignore
+      }
     };
   }, [clearHideTimers, clearPlayCheckTimer, dismissOverlaySmoothly, scheduleFallbackHide, startTonePlayback]);
 
@@ -563,7 +586,7 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
           </div>
         )}
         <div
-          ref={ytHostRef}
+          ref={ytContainerRef}
           className={needsDirectTap ? 'rounded-xl overflow-hidden w-[220px] h-[124px]' : 'w-[220px] h-[124px]'}
         />
       </div>
