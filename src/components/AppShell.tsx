@@ -296,7 +296,7 @@ export const AppShell = memo(function AppShell({
 
                 <label
                   title="Change billing date"
-                  className="group relative self-start sm:self-auto inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2.5 py-[2.5px] sm:py-1 text-[10.5px] min-[390px]:text-[11.5px] sm:text-[13px] font-bold font-sans tabular-nums tracking-[0.015em] text-sky-50 bg-white/10 hover:bg-white/18 border border-white/18 hover:border-cyan-300/45 rounded-lg shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] transition-colors cursor-pointer whitespace-nowrap shrink-0 leading-none"
+                  className="group relative self-start sm:self-auto inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-[3px] sm:py-1 text-[10.5px] min-[390px]:text-[11.5px] sm:text-[13px] font-bold font-sans tabular-nums tracking-[0.015em] text-white bg-slate-950/35 hover:bg-slate-950/50 border border-cyan-300/30 hover:border-cyan-300/60 rounded-lg shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition-colors cursor-pointer whitespace-nowrap shrink-0 leading-none"
                 >
                   <Calendar
                     className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-cyan-300"
@@ -304,7 +304,7 @@ export const AppShell = memo(function AppShell({
                   />
                   <span>{formatProHeaderDate(billingDate)}</span>
                   <ChevronDown
-                    className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0 text-white/60 group-hover:text-white/90 transition-colors"
+                    className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0 text-cyan-200/75 group-hover:text-white transition-colors"
                     aria-hidden="true"
                   />
                   <input
