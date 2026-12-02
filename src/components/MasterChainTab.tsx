@@ -634,9 +634,9 @@ export function MasterChainTab({
                   <th className="bill-col-name sticky left-0 z-20 bg-[var(--kk-brand)] sm:min-w-[124px] pl-1.5 pr-1 sm:px-3 py-3 text-left border-r border-white/15 whitespace-nowrap shadow-[2px_0_6px_-2px_rgba(0,0,0,0.28)]">
                     NAME
                   </th>
-                  <th className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">MOR</th>
-                  <th className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">DAY</th>
-                  <th className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">EVE</th>
+                  <th className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 border-t-2 border-t-[#FF9933] bg-[#FF9933]/18 text-[#FF9933] whitespace-nowrap">MOR</th>
+                  <th className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 border-t-2 border-t-white bg-white/12 text-white whitespace-nowrap">DAY</th>
+                  <th className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 border-t-2 border-t-[#22C55E] bg-[#138808]/25 text-[#22C55E] whitespace-nowrap">EVE</th>
                   <th className="bill-col-sold px-1 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">SOLD</th>
                   <th className="bill-col-bill px-1 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">BILL</th>
                   <th className="bill-col-fresh px-1.5 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">FRESH</th>
@@ -694,13 +694,13 @@ export function MasterChainTab({
                         >
                           <span className="block whitespace-nowrap">{sub.name}</span>
                         </td>
-                        <td className="bill-col-sess px-1 sm:px-2.5 py-3 text-right font-semibold border-r border-slate-200/70 whitespace-nowrap">
+                        <td className="bill-col-sess px-1 sm:px-2.5 py-3 text-right font-extrabold text-[#D95B00] dark:text-[#FF9933] bg-orange-50/75 dark:bg-[#FF9933]/[0.09] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
                           {formatINR(bill.mor)}
                         </td>
-                        <td className="bill-col-sess px-1 sm:px-2.5 py-3 text-right font-semibold border-r border-slate-200/70 whitespace-nowrap">
+                        <td className="bill-col-sess px-1 sm:px-2.5 py-3 text-right font-extrabold text-slate-900 dark:text-white bg-white dark:bg-white/[0.08] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
                           {formatINR(bill.day)}
                         </td>
-                        <td className="bill-col-sess px-1 sm:px-2.5 py-3 text-right font-semibold border-r border-slate-200/70 whitespace-nowrap">
+                        <td className="bill-col-sess px-1 sm:px-2.5 py-3 text-right font-extrabold text-[#138808] dark:text-[#22C55E] bg-emerald-50/75 dark:bg-[#138808]/[0.15] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
                           {formatINR(bill.eve)}
                         </td>
                         <td className="bill-col-sold px-1 sm:px-2.5 py-3 text-right font-extrabold text-[var(--kk-brand)] bg-indigo-50/40 border-r border-slate-200/70 whitespace-nowrap">
@@ -890,13 +890,13 @@ export function MasterChainTab({
                     <td className="bill-col-name sticky left-0 z-10 bg-[var(--kk-brand)] sm:min-w-[124px] pl-1.5 pr-1 sm:px-3 py-3 font-sans text-[11px] sm:text-[13px] uppercase tracking-wide border-r border-white/15 whitespace-nowrap shadow-[2px_0_6px_-2px_rgba(0,0,0,0.28)]">
                       TOTAL ({subBillRows.length})
                     </td>
-                    <td className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">
+                    <td className="bill-col-sess px-1 sm:px-2.5 py-3 text-right text-[#FF9933] bg-[#FF9933]/18 border-r border-white/10 whitespace-nowrap">
                       {formatINR(totals.mor)}
                     </td>
-                    <td className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">
+                    <td className="bill-col-sess px-1 sm:px-2.5 py-3 text-right text-white bg-white/12 border-r border-white/10 whitespace-nowrap">
                       {formatINR(totals.day)}
                     </td>
-                    <td className="bill-col-sess px-1 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">
+                    <td className="bill-col-sess px-1 sm:px-2.5 py-3 text-right text-[#22C55E] bg-[#138808]/25 border-r border-white/10 whitespace-nowrap">
                       {formatINR(totals.eve)}
                     </td>
                     <td className="bill-col-sold px-1 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">

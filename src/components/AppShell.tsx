@@ -307,25 +307,28 @@ export const AppShell = memo(function AppShell({
               </div>
             </div>
 
-            {/* Center Shri Krishna Box (Mobile/Tablet): compact & height-matched */}
+            {/* Center Shri Krishna Animated Box (Mobile/Tablet): compact & height-matched */}
             <div className="lg:hidden flex-1 min-w-0 flex items-center justify-center px-1">
               <button
                 type="button"
                 onClick={triggerMaaTaraBlessing}
                 aria-label="Shri Krishna"
                 title="Shri Krishna"
-                className="relative w-[68px] min-[390px]:w-[78px] sm:w-[110px] h-9 min-[390px]:h-9.5 sm:h-10 rounded-xl overflow-hidden cursor-pointer border border-cyan-300/50 bg-black shadow-[0_0_14px_-2px_rgba(56,189,248,0.5)] focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+                className="kk-krishna-box relative w-[68px] min-[390px]:w-[78px] sm:w-[110px] h-9 min-[390px]:h-9.5 sm:h-10 rounded-xl overflow-hidden cursor-pointer border border-cyan-300/55 bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
               >
                 <img
-                  src="/assets/aistudio/IMG_1164_8b3197ad.jpeg"
+                  src="/assets/shri-krishna.jpeg"
                   alt="Shri Krishna"
                   referrerPolicy="no-referrer"
                   decoding="async"
-                  className="w-full h-full object-cover object-[52%_23%]"
+                  className="kk-krishna-img"
                 />
+                <span aria-hidden="true" className="kk-krishna-shimmer" />
+                <span aria-hidden="true" className="kk-krishna-spark kk-krishna-spark-1" />
+                <span aria-hidden="true" className="kk-krishna-spark kk-krishna-spark-2" />
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/30 via-transparent to-cyan-300/10 ring-1 ring-inset ring-cyan-200/25 rounded-xl"
+                  className="pointer-events-none absolute inset-0 z-[4] bg-gradient-to-t from-black/25 via-transparent to-cyan-300/10 ring-1 ring-inset ring-cyan-200/30 rounded-xl"
                 />
               </button>
             </div>

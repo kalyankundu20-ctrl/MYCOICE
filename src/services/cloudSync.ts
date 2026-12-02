@@ -5578,6 +5578,9 @@ export async function fetchPublicAnnouncementCached(
   if (isFirestoreQuotaCooldownActive()) {
     return cached;
   }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return cached;
+  }
   try {
     const ref = docLite(dbLite, 'publicAnnouncements', cleanAgencyId);
     const snap = await withNetworkTimeout(getDocLite(ref), 10000);

@@ -1650,9 +1650,9 @@ export function ArchiveView({
                                     align="left"
                                   />
                                 </th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">MOR</th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">DAY</th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">EVE</th>
+                                <th className="px-2.5 py-2.5 text-right border-r border-white/10 border-t-2 border-t-[#FF9933] bg-[#FF9933]/18 text-[#FF9933]">MOR</th>
+                                <th className="px-2.5 py-2.5 text-right border-r border-white/10 border-t-2 border-t-white bg-white/12 text-white">DAY</th>
+                                <th className="px-2.5 py-2.5 text-right border-r border-white/10 border-t-2 border-t-[#22C55E] bg-[#138808]/25 text-[#22C55E]">EVE</th>
                                 <th className="px-2.5 py-2.5 text-right border-r border-white/10">SOLD</th>
                                 <th className="px-2.5 py-2.5 text-right border-r border-white/10">Bill</th>
                                 <th className="px-2.5 py-2.5 text-right border-r border-white/10">Prize</th>
@@ -1668,9 +1668,9 @@ export function ArchiveView({
                                   <td className="px-2.5 py-2 font-sans font-bold text-slate-900 dark:text-white border-r border-slate-200/70 dark:border-slate-700/50">
                                     {s.name}
                                   </td>
-                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.mor)}</td>
-                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.day)}</td>
-                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.eve)}</td>
+                                  <td className="px-2.5 py-2 text-right font-bold text-[#D95B00] dark:text-[#FF9933] bg-orange-50/75 dark:bg-[#FF9933]/[0.09] border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.mor)}</td>
+                                  <td className="px-2.5 py-2 text-right font-bold text-slate-900 dark:text-white bg-white dark:bg-white/[0.08] border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.day)}</td>
+                                  <td className="px-2.5 py-2 text-right font-bold text-[#138808] dark:text-[#22C55E] bg-emerald-50/75 dark:bg-[#138808]/[0.15] border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.eve)}</td>
                                   <td className="px-2.5 py-2 text-right font-bold dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.sold)}</td>
                                   <td className="px-2.5 py-2 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.bill)}</td>
                                   <td className="px-2.5 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-300 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.prizeTotal)}</td>
@@ -1704,9 +1704,9 @@ export function ArchiveView({
                             <tfoot>
                               <tr className="kk-table-head text-white font-bold font-mono-tabular">
                                 <td className="px-2.5 py-2.5 font-sans uppercase tracking-wider border-r border-white/10">TOTAL</td>
-                                <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(sellerTotals.mor)}</td>
-                                <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(sellerTotals.day)}</td>
-                                <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(sellerTotals.eve)}</td>
+                                <td className="px-2.5 py-2.5 text-right text-[#FF9933] bg-[#FF9933]/18 border-r border-white/10">{formatINR(sellerTotals.mor)}</td>
+                                <td className="px-2.5 py-2.5 text-right text-white bg-white/12 border-r border-white/10">{formatINR(sellerTotals.day)}</td>
+                                <td className="px-2.5 py-2.5 text-right text-[#22C55E] bg-[#138808]/25 border-r border-white/10">{formatINR(sellerTotals.eve)}</td>
                                 <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(sellerTotals.sold)}</td>
                                 <td className="px-2.5 py-2.5 text-right border-r border-white/10">₹{formatINR(sellerTotals.bill)}</td>
                                 <td className="px-2.5 py-2.5 text-right text-emerald-300 border-r border-white/10">₹{formatINR(sellerTotals.prizeTotal)}</td>

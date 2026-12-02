@@ -20,12 +20,14 @@ import {
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
+  setLogLevel,
   type Firestore,
 } from 'firebase/firestore';
 import {
   doc as docLite,
   getDoc as getDocLite,
   getFirestore as getFirestoreLite,
+  setLogLevel as setLogLevelLite,
   type Firestore as FirestoreLite,
 } from 'firebase/firestore/lite';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -62,6 +64,12 @@ export const db = firestoreInstance;
 // PersistentWriteStream FIFO queue — never hangs silently behind background uploads
 // or transient retry backoff, and surfaces real server errors (e.g. quota/rules) immediately.
 export const dbLite: FirestoreLite = getFirestoreLite(app, FIRESTORE_DATABASE_ID);
+
+// Silence transient SDK-internal offline/network-handoff console noise ("Could not reach
+// Cloud Firestore backend" / "RPC_ERROR HTTP error has no status"). Real permission, quota,
+// and config errors are still explicitly handled and logged via handleFirestoreError & testConnection.
+setLogLevel('silent');
+setLogLevelLite('silent');
 
 export async function withNetworkTimeout<T>(
   promise: Promise<T>,
@@ -985,7 +993,27 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection() {
+let isPageUnloading = false;
+if (typeof window !== 'undefined') {
+  const markUnloading = () => {
+    isPageUnloading = true;
+  };
+  window.addEventListener('pagehide', markUnloading);
+  window.addEventListener('beforeunload', markUnloading);
+}
+
+function markConnectionVerified(): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.setItem('kk-fb-conn-ok:v1', '1');
+    }
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
+}
+
+async function testConnection(retryAttempt = 0): Promise<void> {
+  if (isPageUnloading) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
   }
@@ -1000,13 +1028,32 @@ async function testConnection() {
   }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
-    try {
-      window.sessionStorage.setItem('kk-fb-conn-ok:v1', '1');
-    } catch {
-      // Ignore sessionStorage restrictions
-    }
+    markConnectionVerified();
   } catch (error) {
+    if (isPageUnloading) return;
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    // A permission-denied or not-found response confirms the live Firestore backend responded
+    if (code === 'permission-denied' || code === 'not-found' || code === 'unauthenticated') {
+      markConnectionVerified();
+      return;
+    }
     if (error instanceof Error && error.message.includes('the client is offline')) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      // Retry once after a short delay to avoid false alarms during transient mobile network handoffs
+      if (retryAttempt < 1) {
+        window.setTimeout(() => {
+          void testConnection(retryAttempt + 1);
+        }, 2000);
+        return;
+      }
       console.error('Please check your Firebase configuration.');
     }
   }
