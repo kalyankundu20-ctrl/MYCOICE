@@ -297,27 +297,22 @@ export const AppShell = memo(function AppShell({
 
                 <label
                   title="Change billing date"
-                  className="group relative inline-flex items-center gap-1.5 sm:gap-2 h-9 min-[390px]:h-9.5 sm:h-10 px-2 min-[390px]:px-2.5 sm:px-3 rounded-xl bg-slate-950/38 hover:bg-slate-950/55 border border-cyan-300/32 hover:border-cyan-300/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_2px_10px_-3px_rgba(0,0,0,0.4)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  className="group relative inline-flex items-center gap-1.5 sm:gap-2 h-9 min-[390px]:h-9.5 sm:h-10 px-2 sm:px-3 rounded-xl bg-slate-950/38 hover:bg-slate-950/55 border border-cyan-300/32 hover:border-cyan-300/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_2px_10px_-3px_rgba(0,0,0,0.4)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <span
+                  <Calendar
+                    className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-cyan-300"
                     aria-hidden="true"
-                    className="w-6 h-6 sm:w-6.5 sm:h-6.5 rounded-lg bg-cyan-400/15 border border-cyan-300/25 flex items-center justify-center shrink-0"
-                  >
-                    <Calendar
-                      className="w-3.5 h-3.5 text-cyan-300"
-                      aria-hidden="true"
-                    />
-                  </span>
+                  />
                   <span className="flex flex-col justify-center leading-none">
-                    <span className="text-[8.5px] min-[390px]:text-[9px] font-bold uppercase tracking-[0.09em] text-cyan-200/80 leading-none">
+                    <span className="text-[8px] min-[390px]:text-[8.5px] sm:text-[9px] font-bold uppercase tracking-[0.08em] text-cyan-200/80 leading-none">
                       {formatProHeaderWeekday(billingDate)}
                     </span>
-                    <span className="mt-[2px] text-[11.5px] min-[390px]:text-[12.5px] sm:text-[13.5px] font-extrabold font-sans tabular-nums tracking-[0.01em] text-white leading-none">
+                    <span className="mt-[2px] text-[11px] min-[390px]:text-[12px] sm:text-[13.5px] font-extrabold font-sans tabular-nums tracking-[0.005em] text-white leading-none">
                       {formatProHeaderDate(billingDate)}
                     </span>
                   </span>
                   <ChevronDown
-                    className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-cyan-200/70 group-hover:text-white transition-colors"
+                    className="hidden sm:block w-3.5 h-3.5 shrink-0 text-cyan-200/70 group-hover:text-white transition-colors"
                     aria-hidden="true"
                   />
                   <input
@@ -336,14 +331,14 @@ export const AppShell = memo(function AppShell({
               </div>
             </div>
 
-            {/* Center Shri Krishna Animated Box (Mobile/Tablet): compact & height-matched */}
-            <div className="lg:hidden flex-1 min-w-0 flex items-center justify-center px-1">
+            {/* Center Shri Krishna Animated Box (Mobile/Tablet): never squished, full-width & height-matched */}
+            <div className="lg:hidden flex-1 min-w-0 flex items-center justify-center px-0.5">
               <button
                 type="button"
                 onClick={triggerMaaTaraBlessing}
                 aria-label="Shri Krishna"
                 title="Shri Krishna"
-                className="kk-krishna-box relative w-[68px] min-[390px]:w-[78px] sm:w-[110px] h-9 min-[390px]:h-9.5 sm:h-10 rounded-xl overflow-hidden cursor-pointer border border-cyan-300/55 bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+                className="kk-krishna-box relative shrink-0 w-[64px] min-[390px]:w-[74px] sm:w-[110px] h-9 min-[390px]:h-9.5 sm:h-10 rounded-xl overflow-hidden cursor-pointer border border-cyan-300/55 bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
               >
                 <img
                   src="/assets/shri-krishna.jpeg"
