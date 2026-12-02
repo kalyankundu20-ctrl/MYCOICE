@@ -98,16 +98,31 @@ const QUICK_TEMPLATES: Array<{
   },
 ];
 
-// Keep compressed photo small (~40–85 KB base64) so it loads instantly on mobile
-// and stays ultra-cheap on Firebase Spark Free Tier daily read units.
-const TARGET_IMAGE_DATA_URL_CHARS = 92000;
-const HARD_MAX_IMAGE_DATA_URL_CHARS = 152000;
+// High-clarity Retina HD target (stays safely inside Firestore 160,000-char rule limit
+// and 2-hour localStorage cache, so posters look razor-sharp without extra daily reads).
+const TARGET_IMAGE_DATA_URL_CHARS = 148000;
+const MULTI_PHOTO_TARGET_CHARS = 116000;
+const HARD_MAX_IMAGE_DATA_URL_CHARS = 156000;
+
+let cachedWebPSupport: boolean | null = null;
+function supportsCanvasWebP(): boolean {
+  if (cachedWebPSupport !== null) return cachedWebPSupport;
+  try {
+    const testCanvas = document.createElement('canvas');
+    testCanvas.width = 2;
+    testCanvas.height = 2;
+    cachedWebPSupport = testCanvas.toDataURL('image/webp', 0.85).startsWith('data:image/webp;base64,');
+  } catch {
+    cachedWebPSupport = false;
+  }
+  return cachedWebPSupport;
+}
 
 function loadImageElement(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Photo read nahi ho paya. Koi JPEG ya PNG photo chunein.'));
+    img.onerror = () => reject(new Error('Photo read nahi ho paya. Koi JPEG, PNG ya WebP photo chunein.'));
     img.src = src;
   });
 }
@@ -127,7 +142,7 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-async function compressAnnouncementPhoto(file: File): Promise<string> {
+async function compressAnnouncementPhoto(file: File, targetChars = TARGET_IMAGE_DATA_URL_CHARS): Promise<string> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Kripya sirf Image / Photo file chunein (JPG, PNG, WebP).');
   }
@@ -136,6 +151,13 @@ async function compressAnnouncementPhoto(file: File): Promise<string> {
   }
 
   const rawDataUrl = await readFileAsDataUrl(file);
+
+  // If the uploaded poster is already sharp & within budget, keep it 100% untouched (zero re-compression blur!)
+  const directValid = sanitizeAnnouncementImageDataUrl(rawDataUrl);
+  if (directValid && directValid.length <= targetChars) {
+    return directValid;
+  }
+
   const img = await loadImageElement(rawDataUrl);
   const srcW = img.naturalWidth || img.width;
   const srcH = img.naturalHeight || img.height;
@@ -143,12 +165,15 @@ async function compressAnnouncementPhoto(file: File): Promise<string> {
     throw new Error('Valid photo nahi mil paya. Doosra photo try karein.');
   }
 
+  const useWebP = supportsCanvasWebP();
   const attempts: Array<{ maxSide: number; quality: number }> = [
-    { maxSide: 720, quality: 0.72 },
-    { maxSide: 640, quality: 0.62 },
-    { maxSide: 540, quality: 0.54 },
-    { maxSide: 440, quality: 0.46 },
-    { maxSide: 360, quality: 0.42 },
+    { maxSide: 1440, quality: 0.90 },
+    { maxSide: 1280, quality: 0.86 },
+    { maxSide: 1120, quality: 0.82 },
+    { maxSide: 960, quality: 0.78 },
+    { maxSide: 840, quality: 0.74 },
+    { maxSide: 720, quality: 0.68 },
+    { maxSide: 600, quality: 0.60 },
   ];
 
   const canvas = document.createElement('canvas');
@@ -164,14 +189,22 @@ async function compressAnnouncementPhoto(file: File): Promise<string> {
     const targetH = Math.max(1, Math.round(srcH * scale));
     canvas.width = targetW;
     canvas.height = targetH;
-    // White background so transparent PNGs convert cleanly to JPEG
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    if (!useWebP) {
+      // Dark poster-friendly matte so transparent PNGs never get harsh white fringes in JPEG
+      ctx.fillStyle = '#020617';
+      ctx.fillRect(0, 0, targetW, targetH);
+    }
     ctx.drawImage(img, 0, 0, targetW, targetH);
 
-    const encoded = canvas.toDataURL('image/jpeg', step.quality);
+    const encoded = useWebP
+      ? canvas.toDataURL('image/webp', step.quality)
+      : canvas.toDataURL('image/jpeg', step.quality);
     bestDataUrl = encoded;
-    if (encoded.length <= TARGET_IMAGE_DATA_URL_CHARS) {
+    if (encoded.length <= targetChars) {
       break;
     }
   }
@@ -286,9 +319,12 @@ export function AdminAnnouncementModal({
     try {
       const added: string[] = [];
       let failedCount = 0;
+      const projectedTotal = imageDataUrls.length + filesToProcess.length;
+      const perPhotoTarget =
+        projectedTotal >= 5 ? MULTI_PHOTO_TARGET_CHARS : TARGET_IMAGE_DATA_URL_CHARS;
       for (const file of filesToProcess) {
         try {
-          const compressed = await compressAnnouncementPhoto(file);
+          const compressed = await compressAnnouncementPhoto(file, perPhotoTarget);
           added.push(compressed);
         } catch {
           failedCount++;
@@ -782,7 +818,7 @@ export function AdminAnnouncementModal({
                   {hasContent && (
                     <div className="space-y-1.5">
                       <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
-                        Live Preview (Fit Screen View)
+                        Live Preview (HD Poster View)
                       </div>
                       <AnnouncementBanner
                         announcement={{

@@ -8,7 +8,6 @@ import {
   Megaphone,
   Sparkles,
   X,
-  ZoomIn,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -29,9 +28,9 @@ const KIND_STYLES: Record<
   CloudAnnouncementKind,
   {
     wrapper: string;
+    captionBar: string;
     iconWrap: string;
-    badge: string;
-    badgeLabel: string;
+    label: string;
     title: string;
     body: string;
     toggleBtn: string;
@@ -40,32 +39,32 @@ const KIND_STYLES: Record<
 > = {
   urgent: {
     wrapper:
-      'bg-gradient-to-r from-rose-700 via-red-700 to-rose-800 text-white border border-rose-400/50 shadow-md',
+      'bg-gradient-to-r from-rose-700 via-red-700 to-rose-800 text-white border border-rose-400/40 shadow-md',
+    captionBar: 'bg-rose-950/95 text-white border-t border-rose-500/30',
     iconWrap: 'bg-white/15 text-amber-200 ring-1 ring-white/25',
-    badge: 'bg-amber-300 text-rose-950',
-    badgeLabel: 'URGENT MESSAGE',
+    label: 'URGENT',
     title: 'text-white',
     body: 'text-rose-50/95',
     toggleBtn: 'text-white/85 hover:text-white hover:bg-white/15',
-    editBtn: 'bg-white text-rose-800 hover:bg-rose-50',
+    editBtn: 'bg-white/15 text-white hover:bg-white/25 border border-white/20',
   },
   offer: {
     wrapper:
-      'bg-gradient-to-r from-[#0B1E47] via-[#132C63] to-[#1D3B7A] text-white border border-amber-400/55 shadow-md',
-    iconWrap: 'bg-amber-400/20 text-amber-300 ring-1 ring-amber-300/40',
-    badge: 'bg-amber-400 text-slate-950',
-    badgeLabel: 'SPECIAL OFFER',
+      'bg-gradient-to-r from-[#0B1E47] via-[#132C63] to-[#1D3B7A] text-white border border-white/15 shadow-md',
+    captionBar: 'bg-[#0B142B] text-white border-t border-white/10',
+    iconWrap: 'bg-amber-400/20 text-amber-300 ring-1 ring-amber-300/35',
+    label: 'OFFER',
     title: 'text-white',
-    body: 'text-indigo-100',
-    toggleBtn: 'text-amber-200 hover:text-white hover:bg-white/12',
-    editBtn: 'bg-amber-400 text-slate-950 hover:bg-amber-300',
+    body: 'text-indigo-100/95',
+    toggleBtn: 'text-slate-200 hover:text-white hover:bg-white/12',
+    editBtn: 'bg-white/15 text-white hover:bg-white/25 border border-white/20',
   },
   notice: {
     wrapper:
       'bg-indigo-50/95 text-indigo-950 border border-indigo-200/90 shadow-xs',
+    captionBar: 'bg-slate-900 text-white border-t border-white/10',
     iconWrap: 'bg-indigo-600 text-white shadow-2xs',
-    badge: 'bg-indigo-700 text-white',
-    badgeLabel: 'AGENCY NOTICE',
+    label: 'NOTICE',
     title: 'text-indigo-950',
     body: 'text-indigo-900/90',
     toggleBtn: 'text-indigo-700 hover:bg-indigo-100',
@@ -167,8 +166,9 @@ export function AnnouncementBanner({
         : Megaphone;
 
   const hasText = Boolean(title || message);
+  const hasPhotos = photos.length > 0;
   const isLongMessage = message.length > 140 || message.includes('\n');
-  const canToggleCollapse = variant === 'portal' && (isLongMessage || photos.length > 0);
+  const canToggleText = hasText && isLongMessage;
   const safeSlide = Math.min(activeSlide, Math.max(0, photos.length - 1));
 
   const pauseAutoSlideBriefly = () => {
@@ -206,93 +206,15 @@ export function AnnouncementBanner({
       <div
         role="status"
         aria-live={announcement.kind === 'urgent' ? 'assertive' : 'polite'}
-        className={`rounded-2xl overflow-hidden transition-all ${style.wrapper}`}
+        className={
+          hasPhotos
+            ? 'group relative rounded-2xl overflow-hidden bg-slate-950 border border-white/10 shadow-lg transition-all'
+            : `rounded-2xl overflow-hidden transition-all ${style.wrapper}`
+        }
       >
-        {/* Compact Top Strip (slim header bar so KPI cards & Bill table stay visible on screen) */}
-        {(hasText || variant === 'admin' || canToggleCollapse) && (
-          <div className="px-3 py-1.5 sm:px-3.5 sm:py-2 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0 flex-1">
-              <div
-                className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${style.iconWrap}`}
-              >
-                <Icon className="w-3.5 h-3.5" aria-hidden="true" />
-              </div>
-
-              <div className="flex-1 min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span
-                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9.5px] font-black tracking-wider uppercase ${style.badge}`}
-                  >
-                    {announcement.kind === 'urgent' && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-rose-700 animate-ping" />
-                    )}
-                    <span>{style.badgeLabel}</span>
-                  </span>
-                  {title && (
-                    <span
-                      className={`text-xs sm:text-[13px] font-extrabold leading-tight truncate ${style.title}`}
-                    >
-                      {title}
-                    </span>
-                  )}
-                  {photos.length > 1 && (
-                    <span className="px-1.5 py-0.5 rounded-md bg-white/15 text-[9.5px] font-extrabold font-mono-tabular shrink-0">
-                      {safeSlide + 1}/{photos.length}
-                    </span>
-                  )}
-                </div>
-
-                {message && (
-                  <p
-                    className={`mt-0.5 text-[11px] sm:text-xs font-semibold leading-snug break-words ${style.body} ${
-                      collapsed || photos.length > 0 ? 'line-clamp-1' : 'whitespace-pre-line'
-                    }`}
-                  >
-                    {message}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1 shrink-0">
-              {canToggleCollapse && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    AppSounds.tap();
-                    setCollapsed((prev) => !prev);
-                  }}
-                  aria-label={collapsed ? 'Expand message' : 'Collapse message'}
-                  className={`p-1 rounded-lg transition-colors cursor-pointer ${style.toggleBtn}`}
-                >
-                  {collapsed ? (
-                    <ChevronDown className="w-4 h-4" />
-                  ) : (
-                    <ChevronUp className="w-4 h-4" />
-                  )}
-                </button>
-              )}
-
-              {variant === 'admin' && onEdit && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    AppSounds.tap();
-                    onEdit();
-                  }}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-extrabold transition-colors cursor-pointer shadow-xs ${style.editBtn}`}
-                >
-                  <Edit3 className="w-3 h-3" />
-                  <span>Edit</span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Compact Wide Banner Strip — entire photo fills the full wide box edge-to-edge without cropping, tap for Full-Screen Zoom */}
-        {photos.length > 0 && !collapsed && (
-          <div className="relative w-full h-[160px] sm:h-[205px] overflow-hidden bg-slate-950/20">
+        {/* Clean Full-Bleed HD Poster Banner (zero distortion, no clutter overlays, Sky Points style) */}
+        {hasPhotos && (
+          <div className="relative w-full overflow-hidden bg-slate-950">
             {photos.length === 1 ? (
               <button
                 type="button"
@@ -300,18 +222,15 @@ export function AnnouncementBanner({
                   AppSounds.tap();
                   setLightboxOpen(true);
                 }}
-                aria-label="Photo full screen me dekhein"
-                className="relative block w-full h-full overflow-hidden cursor-pointer focus:outline-none"
+                aria-label="Poster full screen me dekhein"
+                className="relative block w-full overflow-hidden bg-slate-950 cursor-pointer focus:outline-none"
               >
                 <img
                   src={photos[0]}
                   alt={title || 'KK Agency Advertisement'}
-                  className="w-full h-full object-fill block"
+                  decoding="async"
+                  className="w-full h-auto max-h-[340px] sm:max-h-[420px] object-contain mx-auto block select-none"
                 />
-                <span className="absolute bottom-1.5 right-2 z-20 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-950/75 text-white text-[10px] font-bold backdrop-blur-[2px] shadow-xs">
-                  <ZoomIn className="w-3 h-3" />
-                  <span>Zoom</span>
-                </span>
               </button>
             ) : (
               <>
@@ -319,12 +238,12 @@ export function AnnouncementBanner({
                   ref={sliderRef}
                   onScroll={handleSliderScroll}
                   onTouchStart={pauseAutoSlideBriefly}
-                  className="flex w-full h-full overflow-x-auto snap-x snap-mandatory scroll-smooth no-scrollbar"
+                  className="flex items-center w-full overflow-x-auto snap-x snap-mandatory scroll-smooth no-scrollbar bg-slate-950"
                 >
                   {photos.map((photoUrl, idx) => (
                     <div
                       key={`${idx}-${photoUrl.slice(-16)}`}
-                      className="w-full h-full shrink-0 snap-center"
+                      className="w-full shrink-0 snap-center flex items-center justify-center bg-slate-950"
                     >
                       <button
                         type="button"
@@ -333,28 +252,29 @@ export function AnnouncementBanner({
                           setActiveSlide(idx);
                           setLightboxOpen(true);
                         }}
-                        aria-label={`Photo ${idx + 1} full screen me dekhein`}
-                        className="relative block w-full h-full overflow-hidden cursor-pointer focus:outline-none"
+                        aria-label={`Poster ${idx + 1} full screen me dekhein`}
+                        className="relative block w-full overflow-hidden cursor-pointer focus:outline-none"
                       >
                         <img
                           src={photoUrl}
                           alt={`${title || 'KK Agency Advertisement'} (${idx + 1})`}
-                          className="w-full h-full object-fill block"
+                          decoding="async"
+                          className="w-full h-auto max-h-[300px] sm:max-h-[380px] object-contain mx-auto block select-none"
                         />
                       </button>
                     </div>
                   ))}
                 </div>
 
-                {/* Prev / Next Navigation Buttons */}
+                {/* Desktop Hover Prev / Next Controls (mobile stays 100% unobstructed with native swipe) */}
                 <button
                   type="button"
                   onClick={() => {
                     AppSounds.tap();
                     goToSlide(safeSlide - 1);
                   }}
-                  aria-label="Previous photo"
-                  className="absolute left-1.5 top-1/2 -translate-y-1/2 z-20 w-7 h-7 rounded-full bg-slate-950/60 hover:bg-slate-950/80 text-white flex items-center justify-center backdrop-blur-[2px] shadow-md cursor-pointer"
+                  aria-label="Previous poster"
+                  className="hidden sm:flex absolute left-2 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-slate-950/55 hover:bg-slate-950/80 text-white items-center justify-center backdrop-blur-[2px] shadow-md opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -364,52 +284,137 @@ export function AnnouncementBanner({
                     AppSounds.tap();
                     goToSlide(safeSlide + 1);
                   }}
-                  aria-label="Next photo"
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 z-20 w-7 h-7 rounded-full bg-slate-950/60 hover:bg-slate-950/80 text-white flex items-center justify-center backdrop-blur-[2px] shadow-md cursor-pointer"
+                  aria-label="Next poster"
+                  className="hidden sm:flex absolute right-2 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-slate-950/55 hover:bg-slate-950/80 text-white items-center justify-center backdrop-blur-[2px] shadow-md opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
 
-                {/* Bottom Overlay: Slide Dots + Zoom */}
-                <div className="absolute bottom-1.5 inset-x-2 z-20 flex items-center justify-between pointer-events-none">
-                  <span className="px-1.5 py-0.5 rounded-md bg-slate-950/75 text-white text-[9.5px] font-extrabold font-mono-tabular backdrop-blur-[2px]">
-                    {safeSlide + 1}/{photos.length}
-                  </span>
-                  <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-950/65 backdrop-blur-[2px] pointer-events-auto">
-                    {photos.map((_, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => {
-                          AppSounds.tap();
-                          goToSlide(idx);
-                        }}
-                        aria-label={`Go to photo ${idx + 1}`}
-                        className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                          idx === safeSlide ? 'w-3.5 bg-amber-300' : 'w-1.5 bg-white/60 hover:bg-white'
-                        }`}
-                      />
-                    ))}
+                {/* Minimal Centered Circular Pagination Dots (Sky Points Style) */}
+                <div className="absolute bottom-2.5 inset-x-0 z-20 flex items-center justify-center gap-2 pointer-events-none">
+                  {photos.map((_, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        AppSounds.tap();
+                        goToSlide(idx);
+                      }}
+                      aria-label={`Slide ${idx + 1}`}
+                      className={`pointer-events-auto w-2 h-2 rounded-full transition-all cursor-pointer ${
+                        idx === safeSlide
+                          ? 'bg-white scale-110 shadow-[0_1px_4px_rgba(0,0,0,0.75)]'
+                          : 'bg-white/45 hover:bg-white/75 ring-1 ring-black/25 shadow-[0_1px_3px_rgba(0,0,0,0.5)]'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
+
+            {/* Discreet Corner Edit Icon for Admin on Poster-Only Banner */}
+            {variant === 'admin' && onEdit && !hasText && (
+              <button
+                type="button"
+                onClick={() => {
+                  AppSounds.tap();
+                  onEdit();
+                }}
+                aria-label="Edit advertisement"
+                title="Edit advertisement"
+                className="absolute top-2 right-2 z-20 w-7 h-7 rounded-full bg-slate-950/45 hover:bg-slate-950/75 text-white/90 border border-white/20 backdrop-blur-[2px] flex items-center justify-center shadow-sm transition-colors cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Caption Strip below Poster (only if Admin entered Title or Message) OR Text-Only Banner */}
+        {hasText && (
+          <div
+            className={`px-3.5 py-2.5 flex items-start justify-between gap-2.5 ${
+              hasPhotos ? style.captionBar : ''
+            }`}
+          >
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              {!hasPhotos && (
+                <div
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${style.iconWrap}`}
+                >
+                  <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                </div>
+              )}
+
+              <div className="flex-1 min-w-0">
+                {title && (
+                  <div
+                    className={`text-xs sm:text-[13px] font-extrabold leading-snug ${
+                      hasPhotos ? 'text-white' : style.title
+                    }`}
+                  >
+                    {title}
                   </div>
+                )}
+
+                {message && (
+                  <p
+                    className={`${title ? 'mt-0.5' : ''} text-[11.5px] sm:text-xs font-medium leading-relaxed break-words ${
+                      hasPhotos ? 'text-slate-200' : style.body
+                    } ${collapsed ? 'line-clamp-2' : 'whitespace-pre-line'}`}
+                  >
+                    {message}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {(canToggleText || (variant === 'admin' && onEdit)) && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                {canToggleText && (
                   <button
                     type="button"
                     onClick={() => {
                       AppSounds.tap();
-                      setLightboxOpen(true);
+                      setCollapsed((prev) => !prev);
                     }}
-                    className="pointer-events-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950/75 text-white text-[9.5px] font-bold backdrop-blur-[2px] cursor-pointer"
+                    aria-label={collapsed ? 'Expand message' : 'Collapse message'}
+                    className={`p-1 rounded-lg transition-colors cursor-pointer ${
+                      hasPhotos ? 'text-white/80 hover:text-white hover:bg-white/10' : style.toggleBtn
+                    }`}
                   >
-                    <ZoomIn className="w-2.5 h-2.5" />
-                    <span>Zoom</span>
+                    {collapsed ? (
+                      <ChevronDown className="w-4 h-4" />
+                    ) : (
+                      <ChevronUp className="w-4 h-4" />
+                    )}
                   </button>
-                </div>
-              </>
+                )}
+
+                {variant === 'admin' && onEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      AppSounds.tap();
+                      onEdit();
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold transition-colors cursor-pointer ${
+                      hasPhotos
+                        ? 'bg-white/12 hover:bg-white/20 text-white border border-white/15'
+                        : style.editBtn
+                    }`}
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    <span>Edit</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}
       </div>
 
-      {/* Full-screen photo preview lightbox (portaled to document.body so it covers header & bottom nav) */}
+      {/* Full-screen HD photo preview lightbox (portaled to document.body so it covers header & bottom nav) */}
       {lightboxOpen &&
         photos.length > 0 &&
         typeof document !== 'undefined' &&
@@ -417,16 +422,16 @@ export function AnnouncementBanner({
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Advertisement Photo Preview"
+            aria-label="Advertisement Poster Preview"
             onClick={() => {
               AppSounds.tap();
               setLightboxOpen(false);
             }}
-            className="fixed inset-0 z-[80] bg-slate-950/92 backdrop-blur-xs flex flex-col items-center justify-center p-3 sm:p-5"
+            className="fixed inset-0 z-[80] bg-slate-950/95 backdrop-blur-xs flex flex-col items-center justify-center p-3 sm:p-5"
           >
             <div className="w-full max-w-2xl flex items-center justify-between gap-3 mb-3">
               <div className="text-white text-sm font-extrabold truncate">
-                {title || style.badgeLabel}
+                {title || 'Advertisement Poster'}
                 {photos.length > 1 ? ` (${safeSlide + 1}/${photos.length})` : ''}
               </div>
               <button
@@ -448,7 +453,7 @@ export function AnnouncementBanner({
               <img
                 src={photos[safeSlide]}
                 alt={title || 'KK Agency Advertisement'}
-                className="w-full max-h-[80dvh] object-contain rounded-2xl shadow-2xl"
+                className="w-full max-h-[82dvh] object-contain rounded-2xl shadow-2xl"
               />
               {photos.length > 1 && (
                 <>
@@ -492,7 +497,7 @@ export function AnnouncementBanner({
                     }}
                     className={`w-12 h-12 rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer transition-all ${
                       idx === safeSlide
-                        ? 'border-amber-400 scale-105'
+                        ? 'border-white scale-105'
                         : 'border-white/25 opacity-65 hover:opacity-100'
                     }`}
                   >
