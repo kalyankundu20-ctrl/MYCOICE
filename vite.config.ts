@@ -12,7 +12,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         useCredentials: true,
-        includeAssets: ['assets/shri-krishna.jpeg', 'assets/welcome-kk-agency.wav'],
+        includeAssets: ['assets/shri-krishna.jpeg', 'assets/welcome-kk-agency-v2.wav'],
         manifest: {
           id: '/',
           name: 'KK Agency — Billing & Limit Ledger',

@@ -180,7 +180,7 @@ export function SellerLoginView({
             <button
               type="button"
               onClick={() => {
-                AppSounds.tap();
+                AppSounds.welcomeMaster({ fallbackToFirstGesture: false });
                 activeSellerResume.onResume();
               }}
               className="w-full py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"

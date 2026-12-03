@@ -420,11 +420,12 @@ let clockTickMonitorTimer: number | null = null;
 // Tiny 2-sample silent WAV data URI used once on first gesture to keep iOS HTML5 audio awake
 const SILENT_WAV_DATA_URI =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
-const WELCOME_VOICE_URL = '/assets/welcome-kk-agency.wav';
+const WELCOME_VOICE_URL = '/assets/welcome-kk-agency-v2.wav';
 
 let welcomeAudioEl: HTMLAudioElement | null = null;
 let welcomeAudioPrepared = false;
 let lastWelcomePlayedMs = 0;
+let welcomeGestureArmed = false;
 
 function ensureWelcomeAudioElement(): HTMLAudioElement | null {
   if (typeof Audio === 'undefined') return null;
@@ -454,20 +455,44 @@ function speakWelcomeFallback() {
     synth.cancel();
     const utter = new SpeechSynthesisUtterance('Welcome to KK Agency');
     utter.lang = 'en-IN';
-    utter.rate = 0.96;
-    utter.pitch = 1.05;
+    utter.rate = 0.88;
+    utter.pitch = 0.82;
     utter.volume = 1.0;
     const voices = synth.getVoices();
-    const preferredFemale =
+    const preferredMale =
       voices.find((v) =>
-        /samantha|karen|victoria|moira|tessa|aria|jenny|zira|susan|veena|raveena|heera|female|google us english|google uk english female/i.test(
+        /rishi|daniel|alex|aaron|oliver|arthur|david|guy|google uk english male|male/i.test(
           `${v.name} ${v.voiceURI}`
         )
       ) || voices.find((v) => /^en/i.test(v.lang));
-    if (preferredFemale) utter.voice = preferredFemale;
+    if (preferredMale) utter.voice = preferredMale;
     synth.speak(utter);
   } catch {
     // Ignore unsupported browsers
+  }
+}
+
+function armWelcomeOnFirstGesture() {
+  if (typeof window === 'undefined' || welcomeGestureArmed || !soundEnabled) return;
+  welcomeGestureArmed = true;
+
+  const events: Array<keyof WindowEventMap> = ['pointerdown', 'touchstart', 'click', 'keydown'];
+  const cleanup = () => {
+    welcomeGestureArmed = false;
+    for (const evt of events) {
+      window.removeEventListener(evt, triggerOnce, true);
+    }
+  };
+  const triggerOnce = () => {
+    cleanup();
+    if (!soundEnabled) return;
+    // Bypass cooldown because the initial pre-gesture attempt was blocked by browser autoplay policy
+    lastWelcomePlayedMs = 0;
+    AppSounds.welcomeMaster({ fallbackToFirstGesture: false });
+  };
+
+  for (const evt of events) {
+    window.addEventListener(evt, triggerOnce, { capture: true, passive: true });
   }
 }
 
@@ -1147,11 +1172,15 @@ export const AppSounds = {
     }
   },
 
-  /** Plays studio AI female welcome greeting on Master / Sub-Master login */
-  welcomeMaster() {
+  /**
+   * Plays charismatic cinematic male welcome greeting ("Welcome to KK Agency")
+   * on Master / Sub-Master login, shared link open, or installed app launch.
+   */
+  welcomeMaster(options?: { fallbackToFirstGesture?: boolean }) {
     if (!soundEnabled) return;
+    const fallbackToFirstGesture = options?.fallbackToFirstGesture ?? true;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (now - lastWelcomePlayedMs < 1800) return;
+    if (lastWelcomePlayedMs > 0 && now - lastWelcomePlayedMs < 4000) return;
     lastWelcomePlayedMs = now;
 
     initSoundEngine();
@@ -1174,12 +1203,29 @@ export const AppSounds = {
       }
       const p = el.play();
       if (p && typeof p.catch === 'function') {
-        p.catch(() => {
-          speakWelcomeFallback();
+        p.catch((err) => {
+          const errName = err instanceof Error ? err.name : '';
+          const isAutoplayBlocked =
+            errName === 'NotAllowedError' ||
+            String(err || '').toLowerCase().includes('notallowed') ||
+            String(err || '').toLowerCase().includes('gesture') ||
+            String(err || '').toLowerCase().includes('interact');
+          if (fallbackToFirstGesture && isAutoplayBlocked) {
+            // Reset timestamp so the very first user touch plays the full studio WAV
+            lastWelcomePlayedMs = 0;
+            armWelcomeOnFirstGesture();
+          } else {
+            speakWelcomeFallback();
+          }
         });
       }
     } catch {
-      speakWelcomeFallback();
+      if (fallbackToFirstGesture) {
+        lastWelcomePlayedMs = 0;
+        armWelcomeOnFirstGesture();
+      } else {
+        speakWelcomeFallback();
+      }
     }
   },
 };

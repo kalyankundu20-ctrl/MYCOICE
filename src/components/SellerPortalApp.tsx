@@ -351,6 +351,16 @@ export function SellerPortalApp({
     applyDocumentTheme(activeSellerTheme);
   }, [activeSellerTheme]);
 
+  // Play "Welcome to KK Agency" greeting when any Master / Sub-Master / Client opens their app or link
+  // (skipped in Admin Preview inside AI Studio / Admin dashboard).
+  const welcomePlayedForPartyRef = useRef<string>('');
+  useEffect(() => {
+    if (adminPreviewMode || !partyId) return;
+    if (welcomePlayedForPartyRef.current === partyId) return;
+    welcomePlayedForPartyRef.current = partyId;
+    AppSounds.welcomeMaster({ fallbackToFirstGesture: true });
+  }, [adminPreviewMode, partyId]);
+
   useEffect(() => {
     if (!adminPreviewMode) return;
     return () => {

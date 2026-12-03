@@ -1024,7 +1024,7 @@ export default function App() {
       });
       setActiveSellerResume(null);
       setSellerLoginMode(false);
-      AppSounds.success();
+      AppSounds.welcomeMaster({ fallbackToFirstGesture: true });
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
       if (raw.includes('NOT_FOUND') || raw.includes('INVALID_ID')) {
@@ -3127,6 +3127,167 @@ export default function App() {
     setState,
   ]);
 
+  // Automatic Previous-Archive Carry-Forward Recovery:
+  // If current live date (e.g. 04/12) has all sellers at 0 Due & 0 Joma while the immediately
+  // preceding archived date (e.g. 03/12) has non-zero closing totals, automatically carry forward
+  // +Total -> DUE & -Total -> JOMA onto current date and sync to Firestore parties.
+  const prevArchiveCarryInFlightRef = useRef<string>('');
+  useEffect(() => {
+    if (isAdminRestoredView || dayCloseSyncingRef.current || !localIdbReady) return;
+    if (cloudSession.kind === 'seller') return;
+    if (cloudSession.kind === 'admin' && (!cloudHydrated || !adminVaultHydrated)) return;
+
+    const curr = latestStateRef.current;
+    if (!curr.date || curr.sellers.length === 0 || curr.history.length === 0) return;
+
+    const visibleCurrSellers = curr.sellers.filter((s) => !isMyChoiceName(s.name));
+    if (visibleCurrSellers.length === 0) return;
+
+    const allZeroBalances = visibleCurrSellers.every(
+      (s) => Math.abs(Number(s.due) || 0) < 0.001 && Math.abs(Number(s.joma) || 0) < 0.001
+    );
+    if (!allZeroBalances) return;
+
+    // Pick the immediately preceding archived snapshot (strictly before curr.date)
+    const priorSnapshots = curr.history
+      .filter((h) => h && h.date && h.date < curr.date)
+      .sort((a, b) => {
+        const byDate = b.date.localeCompare(a.date);
+        if (byDate !== 0) return byDate;
+        return String(b.savedAt || '').localeCompare(String(a.savedAt || ''));
+      });
+    const prevSnap = priorSnapshots[0];
+    if (!prevSnap) return;
+
+    const carryKey = `${curr.date}::${prevSnap.id}::${prevSnap.savedAt || ''}`;
+    if (prevArchiveCarryInFlightRef.current === carryKey) return;
+    const RECOVERY_GUARD_KEY = 'kk-prev-archive-carry-recovered:v1';
+    try {
+      if (window.localStorage.getItem(RECOVERY_GUARD_KEY) === carryKey) {
+        return;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    // Build closing totals from previous archive's sellerSummaries (falling back to exact computation)
+    const closingTotalsByUpper = new Map<string, number>();
+    const summaries = Array.isArray(prevSnap.sellerSummaries) ? prevSnap.sellerSummaries : [];
+    if (summaries.length > 0) {
+      for (const sum of summaries) {
+        const up = String(sum.name || '').trim().toUpperCase();
+        if (up && !isMyChoiceName(up) && Number.isFinite(sum.total)) {
+          closingTotalsByUpper.set(up, round2(sum.total));
+        }
+      }
+    } else if (Array.isArray(prevSnap.sellers) && prevSnap.sellers.length > 0) {
+      const snapComps: Record<SessionId, SessionComputation> = {
+        '1PM': processSessionRows(prevSnap.entries?.['1PM'] || [], '1PM', curr.config),
+        '6PM': processSessionRows(prevSnap.entries?.['6PM'] || [], '6PM', curr.config),
+        '8PM': processSessionRows(prevSnap.entries?.['8PM'] || [], '8PM', curr.config),
+      };
+      const snapWin = parseWinningNumbers(
+        prevSnap.winningRaw || { '1PM': '', '6PM': '', '8PM': '' }
+      );
+      const snapPrizes = generatePrizeAndLimitData(snapComps, snapWin, curr.config);
+      const snapVisible = prevSnap.sellers.filter((s) => !isMyChoiceName(s.name));
+      const snapBills = computeSellerBills(snapVisible, snapComps, snapPrizes.prizeList, prevSnap.date);
+      for (const b of snapBills) {
+        const up = String(b.name || '').trim().toUpperCase();
+        if (up) closingTotalsByUpper.set(up, round2(b.total));
+      }
+    }
+
+    const hasCarryData = visibleCurrSellers.some((s) => {
+      const up = s.name.trim().toUpperCase();
+      return Math.abs(closingTotalsByUpper.get(up) || 0) >= 0.001;
+    });
+    if (!hasCarryData) return;
+
+    prevArchiveCarryInFlightRef.current = carryKey;
+    try {
+      window.localStorage.setItem(RECOVERY_GUARD_KEY, carryKey);
+    } catch {
+      // Ignore storage errors
+    }
+
+    const carriedSellers: Seller[] = curr.sellers.map((s) => {
+      if (isMyChoiceName(s.name)) return s;
+      const up = s.name.trim().toUpperCase();
+      if (!closingTotalsByUpper.has(up)) return s;
+      const net = round2(closingTotalsByUpper.get(up) || 0);
+      return {
+        ...s,
+        due: net > 0 ? net : 0,
+        joma: net < 0 ? round2(Math.abs(net)) : 0,
+      };
+    });
+
+    hasLocalSellerMutationRef.current = true;
+    applyImmediateState(
+      {
+        ...curr,
+        sellers: carriedSellers,
+      },
+      true
+    );
+
+    if (cloudSession.kind === 'admin' && authUser && cloudAgencyRef.current) {
+      const agencyDoc = cloudAgencyRef.current;
+      const directParties = cloudPartiesRef.current.filter(
+        (p) => !p.parentMasterId && p.role !== 'admin'
+      );
+      const usedLoginIds = new Set<string>();
+      for (const pr of cloudPrivatesRef.current) {
+        const lid = (pr.loginId || '').trim().toUpperCase();
+        if (lid) usedLoginIds.add(lid);
+      }
+      const carriedByUpper = new Map<string, Seller>();
+      for (const cs of carriedSellers) {
+        carriedByUpper.set(cs.name.trim().toUpperCase(), cs);
+      }
+      const optimisticParties = cloudPartiesRef.current.map((p) => {
+        if (p.parentMasterId || p.role === 'admin') return p;
+        const matched = carriedByUpper.get(p.name.trim().toUpperCase());
+        if (!matched) return p;
+        return { ...p, due: matched.due, joma: matched.joma };
+      });
+      cloudPartiesRef.current = optimisticParties;
+      setCloudParties(optimisticParties);
+
+      void syncAllSellerPartiesBatch(
+        authUser.uid,
+        agencyDoc.ownerUid,
+        agencyDoc.adminUids,
+        carriedSellers,
+        directParties,
+        cloudPrivatesRef.current,
+        curr.date,
+        {},
+        usedLoginIds
+      ).catch((err) => {
+        console.error('[KK Agency] Previous archive carry-forward cloud sync failed:', err);
+      });
+    }
+
+    showToast(
+      `${formatDateDDMM(prevSnap.date)} ka Joma/Due ${formatDateDDMM(curr.date)} par carry-forward ho gaya ✓`,
+      4500
+    );
+  }, [
+    isAdminRestoredView,
+    localIdbReady,
+    cloudSession,
+    authUser,
+    cloudHydrated,
+    adminVaultHydrated,
+    state.date,
+    state.sellers,
+    state.history,
+    applyImmediateState,
+    showToast,
+  ]);
+
   useEffect(() => {
     if (
       cloudSession.kind !== 'admin' ||
@@ -4525,10 +4686,23 @@ export default function App() {
 
       // Finally cascade carried-forward Due/Joma into Current Day (liveDate) sellers without touching live entries
       const baseLiveSellers = mode.liveOriginalSellers || mode.liveBackup.sellers || [];
+      const liveVisibleSellers = baseLiveSellers.filter((s) => !isMyChoiceName(s.name));
+      const liveAllZero =
+        liveVisibleSellers.length > 0 &&
+        liveVisibleSellers.every(
+          (s) => Math.abs(Number(s.due) || 0) < 0.001 && Math.abs(Number(s.joma) || 0) < 0.001
+        );
       const updatedLiveSellers = baseLiveSellers.map((s) => {
         const k = (s.name || '').trim().toUpperCase();
         const oldPrev = prevOldTotals[k] ?? 0;
         const newPrev = prevNewTotals[k] ?? 0;
+        if (liveAllZero && Math.abs(newPrev) >= 0.001) {
+          return {
+            ...s,
+            due: newPrev > 0 ? round2(newPrev) : 0,
+            joma: newPrev < 0 ? round2(Math.abs(newPrev)) : 0,
+          };
+        }
         if (Math.abs(newPrev - oldPrev) < 0.001) return s;
         const { due, joma } = applyCarryForwardDelta(s.due, s.joma, oldPrev, newPrev);
         return { ...s, due, joma };
@@ -5983,6 +6157,18 @@ export default function App() {
               {},
               usedLoginIds
             );
+            const nextByUpper = new Map<string, Seller>();
+            for (const ns of nextSellers) {
+              nextByUpper.set(ns.name.trim().toUpperCase(), ns);
+            }
+            const optimisticParties = cloudPartiesRef.current.map((p) => {
+              if (p.parentMasterId || p.role === 'admin') return p;
+              const matched = nextByUpper.get(p.name.trim().toUpperCase());
+              if (!matched) return p;
+              return { ...p, due: matched.due, joma: matched.joma };
+            });
+            cloudPartiesRef.current = optimisticParties;
+            setCloudParties(optimisticParties);
           } catch (err) {
             console.error('[KK Agency] Direct seller balance carry-forward failed:', err);
           }
