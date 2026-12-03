@@ -3,6 +3,7 @@ import { Archive, RefreshCw, RotateCcw } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { AdminAnnouncementModal } from './components/AdminAnnouncementModal';
+import { AgentEntryPortal } from './components/AgentEntryPortal';
 import { AnnouncementBanner } from './components/AnnouncementBanner';
 import { AppShell } from './components/AppShell';
 import { ArchiveView } from './components/ArchiveView';
@@ -35,19 +36,25 @@ import {
   bootstrapAdminAgency,
   claimSellerAccessKey,
   CloudAgencyDoc,
+  CloudAgentDoc,
+  CloudAgentSheetDoc,
   CloudAnnouncementKind,
   CloudPartyDoc,
   CloudPartyPrivateDoc,
   CloudPartySheetDoc,
   CloudPublicAnnouncement,
   computeFullAncestorChainFromParties,
+  createAgentAccountCloud,
   createOrSyncSellerParty,
   createSubSellerForMasterByAdmin,
   deleteAdminArchivesByIdCloud,
+  deleteAgentCloud,
   deleteSellerPartyCloud,
   deleteSubSellerParty,
+  fetchAdminAgentsAndSheetsOnce,
   fetchAdminPartiesAndSheetsOnce,
   fetchAdminPartiesOnlyOnce,
+  fetchAgentAccountOnce,
   fetchPublicAnnouncementCached,
   fetchSellerPartyDocOnce,
   generateEasyLoginId,
@@ -62,9 +69,12 @@ import {
   makePartyIdFromSeller,
   makeUniquePartyArchiveId,
   normalizeLoginId,
+  packRowsForAgentPreview,
   purgeExpiredPartyArchivesCloud,
+  pushAdminAgentSheetSyncCloud,
   pushAdminSheetRowsForParty,
   readCachedPublicAnnouncement,
+  resetAgentAccessKeyCloud,
   resetSellerAccessKey,
   resolveTopLevelMasterParty,
   sanitizeSheetEntriesForCloud,
@@ -73,11 +83,14 @@ import {
   serializeFullSheetCanonical,
   serializeSheetEntries,
   serializeSheetEntriesCanonical,
+  subscribeAdminAgents,
+  subscribeAdminAgentSheets,
   subscribeAdminParties,
   subscribeAdminPartyPrivates,
   subscribeAdminSheets,
   syncAdminAgencyState,
   syncAdminAgencyTheme,
+  syncAdminAgentPreviewCloud,
   syncAdminArchivesBatchToPartiesCloud,
   syncAdminArchivesCloud,
   syncAdminLedgerChunksCloud,
@@ -85,6 +98,7 @@ import {
   syncAdminRestoredArchiveToPartiesCloud,
   syncAllSellerPartiesBatch,
   syncSubSellerChainLineage,
+  toggleAgentActiveCloud,
   toggleSellerChainRole,
   toggleSellerPartyActive,
   updatePartyBalancesAdminCloud,
@@ -140,7 +154,8 @@ const CLOUD_SESSION_CACHE_KEY = 'kk_agency_cloud_session_v1';
 
 type CachedCloudSession =
   | { uid: string; kind: 'admin'; agencyId: string; ownerUid: string }
-  | { uid: string; kind: 'seller'; agencyId: string; partyId: string; loginId?: string };
+  | { uid: string; kind: 'seller'; agencyId: string; partyId: string; loginId?: string }
+  | { uid: string; kind: 'agent'; agencyId: string; agentId: string; agentKey?: string };
 
 function readCachedCloudSession(): CachedCloudSession | null {
   try {
@@ -172,6 +187,19 @@ function readCachedCloudSession(): CachedCloudSession | null {
         agencyId: parsed.agencyId,
         partyId: parsed.partyId,
         loginId: typeof parsed.loginId === 'string' ? parsed.loginId : undefined,
+      };
+    }
+    if (
+      parsed.kind === 'agent' &&
+      typeof parsed.agencyId === 'string' &&
+      typeof parsed.agentId === 'string'
+    ) {
+      return {
+        uid: parsed.uid,
+        kind: 'agent',
+        agencyId: parsed.agencyId,
+        agentId: parsed.agentId,
+        agentKey: typeof parsed.agentKey === 'string' ? parsed.agentKey : undefined,
       };
     }
     return null;
@@ -695,16 +723,16 @@ export default function App() {
 
   // Cloud Multi-User & Seller Mobile ID State
   const DEVICE_PORTAL_MODE_KEY = 'kk-device-portal-mode:v1';
-  const readDevicePortalMode = (): 'admin' | 'seller' | null => {
+  const readDevicePortalMode = (): 'admin' | 'seller' | 'agent' | null => {
     try {
       const v = window.localStorage.getItem(DEVICE_PORTAL_MODE_KEY);
-      if (v === 'admin' || v === 'seller') return v;
+      if (v === 'admin' || v === 'seller' || v === 'agent') return v;
     } catch {
       // Ignore storage errors
     }
     return null;
   };
-  const writeDevicePortalMode = (mode: 'admin' | 'seller') => {
+  const writeDevicePortalMode = (mode: 'admin' | 'seller' | 'agent') => {
     try {
       window.localStorage.setItem(DEVICE_PORTAL_MODE_KEY, mode);
     } catch {
@@ -714,16 +742,18 @@ export default function App() {
 
   const initialUrlLoginParams = useMemo(() => {
     if (typeof window === 'undefined') {
-      return { loginId: '', legacySellerId: '', forceLogin: false, forceAdmin: false };
+      return { loginId: '', legacySellerId: '', agentKey: '', forceLogin: false, forceAdmin: false };
     }
     const sp = new URLSearchParams(window.location.search);
     const rawId = sp.get('id')?.trim() || '';
     const legacySellerId = sp.get('sellerId')?.trim() || '';
+    const agentKey = sp.get('agent')?.trim() || '';
     const forceLogin = sp.get('login') === '1';
     const forceAdmin = sp.get('admin') === '1';
     return {
       loginId: rawId ? normalizeLoginId(rawId) : '',
       legacySellerId,
+      agentKey,
       forceLogin,
       forceAdmin,
     };
@@ -733,7 +763,11 @@ export default function App() {
       initialUrlLoginParams.legacySellerId ||
       initialUrlLoginParams.forceLogin
   );
-  const [devicePortalMode, setDevicePortalMode] = useState<'admin' | 'seller' | null>(() => {
+  const [devicePortalMode, setDevicePortalMode] = useState<'admin' | 'seller' | 'agent' | null>(() => {
+    if (initialUrlLoginParams.agentKey) {
+      writeDevicePortalMode('agent');
+      return 'agent';
+    }
     if (hasUrlLoginTrigger) {
       writeDevicePortalMode('seller');
       return 'seller';
@@ -750,8 +784,19 @@ export default function App() {
     | { kind: 'none' }
     | { kind: 'admin'; agencyId: string; ownerUid: string }
     | { kind: 'seller'; agencyId: string; partyId: string }
+    | { kind: 'agent'; agencyId: string; agentId: string }
   >(() => {
     const cached = readCachedCloudSession();
+    if (initialUrlLoginParams.agentKey) {
+      if (
+        cached?.kind === 'agent' &&
+        cached.agentKey &&
+        cached.agentKey === initialUrlLoginParams.agentKey
+      ) {
+        return { kind: 'agent', agencyId: cached.agencyId, agentId: cached.agentId };
+      }
+      return { kind: 'none' };
+    }
     if (initialUrlLoginParams.forceLogin || initialUrlLoginParams.legacySellerId) {
       return { kind: 'none' };
     }
@@ -768,9 +813,13 @@ export default function App() {
     if (cached.kind === 'admin') {
       return { kind: 'admin', agencyId: cached.agencyId, ownerUid: cached.ownerUid };
     }
+    if (cached.kind === 'agent') {
+      return { kind: 'agent', agencyId: cached.agencyId, agentId: cached.agentId };
+    }
     return { kind: 'seller', agencyId: cached.agencyId, partyId: cached.partyId };
   });
   const [sellerLoginMode, setSellerLoginMode] = useState<boolean>(() => {
+    if (initialUrlLoginParams.agentKey) return false;
     if (initialUrlLoginParams.forceLogin) return true;
     if (initialUrlLoginParams.legacySellerId) return false;
     if (initialUrlLoginParams.loginId) {
@@ -785,15 +834,24 @@ export default function App() {
     }
     return false;
   });
-  const [autoClaimBusy, setAutoClaimBusy] = useState<boolean>(() =>
-    Boolean(initialUrlLoginParams.legacySellerId)
-  );
+  const [autoClaimBusy, setAutoClaimBusy] = useState<boolean>(() => {
+    if (initialUrlLoginParams.legacySellerId) return true;
+    if (initialUrlLoginParams.agentKey) {
+      const cached = readCachedCloudSession();
+      return !(
+        cached?.kind === 'agent' &&
+        cached.agentKey === initialUrlLoginParams.agentKey
+      );
+    }
+    return false;
+  });
   const [activeSellerResume, setActiveSellerResume] = useState<{
     label: string;
     agencyId: string;
     partyId: string;
   } | null>(null);
   const legacyAutoClaimAttemptedRef = useRef<string>('');
+  const agentAutoClaimAttemptedRef = useRef<string>('');
   const pendingAdminPreviewLoginIdRef = useRef<string>(initialUrlLoginParams.loginId || '');
   const claimInFlightRef = useRef<boolean>(false);
   const [cloudBusy, setCloudBusy] = useState(false);
@@ -802,6 +860,8 @@ export default function App() {
   const [cloudParties, setCloudParties] = useState<CloudPartyDoc[]>([]);
   const [cloudPrivates, setCloudPrivates] = useState<CloudPartyPrivateDoc[]>([]);
   const [cloudSheets, setCloudSheets] = useState<CloudPartySheetDoc[]>([]);
+  const [cloudAgents, setCloudAgents] = useState<CloudAgentDoc[]>([]);
+  const [cloudAgentSheets, setCloudAgentSheets] = useState<CloudAgentSheetDoc[]>([]);
   const [cloudHydrated, setCloudHydrated] = useState(false);
   const [localIdbReady, setLocalIdbReady] = useState(false);
   const [adminVaultHydrated, setAdminVaultHydrated] = useState(false);
@@ -809,6 +869,10 @@ export default function App() {
   const [adminPreviewParty, setAdminPreviewParty] = useState<{
     agencyId: string;
     partyId: string;
+  } | null>(null);
+  const [adminPreviewAgent, setAdminPreviewAgent] = useState<{
+    agencyId: string;
+    agentId: string;
   } | null>(null);
 
   const lastAgencySigRef = useRef<string>('');
@@ -826,10 +890,19 @@ export default function App() {
   const subSheetMergedSigRef = useRef<Record<string, string>>({});
   const sheetsHydratedOnceRef = useRef<boolean>(false);
   const adminExplicitlyDeletedSellerRowsRef = useRef<Set<string>>(new Set());
+  const lastCloudAgentSheetSigRef = useRef<Record<string, string>>({});
+  const lastAdminAgentPushSigRef = useRef<Record<string, string>>({});
+  const agentSheetsHydratedOnceRef = useRef<boolean>(false);
+  const adminExplicitlyDeletedAgentRowsRef = useRef<Set<string>>(new Set());
+  const agentPushTimersRef = useRef<Record<string, number>>({});
+  const agentLastQueuedSigRef = useRef<Record<string, string>>({});
+  const lastAgentPreviewSigRef = useRef<string>('');
   const inFlightLedgerChunkSyncRef = useRef<boolean>(false);
   const cloudPartiesRef = useRef<CloudPartyDoc[]>([]);
   const cloudPrivatesRef = useRef<CloudPartyPrivateDoc[]>([]);
   const cloudSheetsRef = useRef<CloudPartySheetDoc[]>([]);
+  const cloudAgentsRef = useRef<CloudAgentDoc[]>([]);
+  const cloudAgentSheetsRef = useRef<CloudAgentSheetDoc[]>([]);
   const cloudAgencyRef = useRef<CloudAgencyDoc | null>(null);
   const cloudSessionRef = useRef(cloudSession);
 
@@ -837,6 +910,8 @@ export default function App() {
   cloudPartiesRef.current = cloudParties;
   cloudPrivatesRef.current = cloudPrivates;
   cloudSheetsRef.current = cloudSheets;
+  cloudAgentsRef.current = cloudAgents;
+  cloudAgentSheetsRef.current = cloudAgentSheets;
   cloudAgencyRef.current = cloudAgency;
   cloudSessionRef.current = cloudSession;
 
@@ -886,6 +961,8 @@ export default function App() {
     startedAtMs: number;
     pendingClearPartyIds: Set<string>;
     preCloseSigs: Record<string, string>;
+    pendingClearAgentIds: Set<string>;
+    preCloseAgentSigs: Record<string, string>;
   } | null>(null);
   const [closeDayDoneTick, setCloseDayDoneTick] = useState<number>(0);
 
@@ -977,7 +1054,7 @@ export default function App() {
     if (typeof window === 'undefined') return;
     const cleanUrl = new URL(window.location.href);
     let changed = false;
-    ['id', 'sellerId', 'login', 'admin'].forEach((k) => {
+    ['id', 'sellerId', 'agent', 'login', 'admin'].forEach((k) => {
       if (cleanUrl.searchParams.has(k)) {
         cleanUrl.searchParams.delete(k);
         changed = true;
@@ -987,6 +1064,58 @@ export default function App() {
       window.history.replaceState({}, '', cleanUrl.toString());
     }
   };
+
+  const claimAgentInvite = useCallback(async (accessKey: string) => {
+    const cleanKey = accessKey.trim();
+    if (!cleanKey) return;
+    agentAutoClaimAttemptedRef.current = cleanKey;
+    claimInFlightRef.current = true;
+    setAutoClaimBusy(true);
+    setCloudBusy(true);
+    setCloudError('');
+    try {
+      const { anonUser, claimed } = await withNetworkTimeout(
+        (async () => {
+          const anon = await ensureAnonymousSellerAuth();
+          const res = await claimSellerAccessKey(anon.uid, cleanKey, anon.email);
+          return { anonUser: anon, claimed: res };
+        })(),
+        22000,
+        'NETWORK_TIMEOUT: Staff link khulne me samay lag raha hai. Internet check karke dubara koshish karein.'
+      );
+      clearLoginQueryParams();
+      writeDevicePortalMode('agent');
+      setDevicePortalMode('agent');
+      setCloudSession({
+        kind: 'agent',
+        agencyId: claimed.agencyId,
+        agentId: claimed.partyId,
+      });
+      writeCachedCloudSession({
+        uid: anonUser.uid,
+        kind: 'agent',
+        agencyId: claimed.agencyId,
+        agentId: claimed.partyId,
+        agentKey: cleanKey,
+      });
+      setActiveSellerResume(null);
+      setSellerLoginMode(false);
+      AppSounds.welcomeMaster({ fallbackToFirstGesture: true });
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      if (raw.includes('NOT_FOUND') || raw.includes('INVALID_ID')) {
+        setCloudError(
+          'Yeh Staff Entry link expire ho gaya hai ya Admin ne naya link banaya hai. Admin se naya link maangein.'
+        );
+      } else {
+        setCloudError(formatFirebaseAuthError(err));
+      }
+    } finally {
+      claimInFlightRef.current = false;
+      setAutoClaimBusy(false);
+      setCloudBusy(false);
+    }
+  }, []);
 
   const claimLegacySellerInvite = useCallback(async (accessKey: string) => {
     const cleanKey = accessKey.trim();
@@ -1048,13 +1177,45 @@ export default function App() {
       typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const urlLoginId = sp?.get('id')?.trim() ? normalizeLoginId(sp.get('id') || '') : '';
     const urlSellerId = sp?.get('sellerId')?.trim() || '';
+    const urlAgentKey = sp?.get('agent')?.trim() || '';
     const urlForceLogin = sp?.get('login') === '1';
 
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         const resolved = await loadUserCloudSession(user.uid, user.email);
+        if (resolved.kind === 'agent') {
+          if (urlAgentKey && agentAutoClaimAttemptedRef.current !== urlAgentKey) {
+            const fetchedAgent = await fetchAgentAccountOnce(resolved.agencyId, resolved.agentId);
+            if (!fetchedAgent || fetchedAgent.accessKey !== urlAgentKey || !fetchedAgent.active) {
+              await claimAgentInvite(urlAgentKey);
+              return;
+            }
+          }
+          writeDevicePortalMode('agent');
+          setDevicePortalMode('agent');
+          setCloudSession(resolved);
+          writeCachedCloudSession({
+            uid: user.uid,
+            kind: 'agent',
+            agencyId: resolved.agencyId,
+            agentId: resolved.agentId,
+            ...(urlAgentKey ? { agentKey: urlAgentKey } : {}),
+          });
+          if (urlAgentKey) {
+            clearLoginQueryParams();
+          }
+          setActiveSellerResume(null);
+          setSellerLoginMode(false);
+          setAutoClaimBusy(false);
+          setCloudError('');
+          return;
+        }
         if (resolved.kind === 'seller') {
+          if (urlAgentKey && agentAutoClaimAttemptedRef.current !== urlAgentKey) {
+            await claimAgentInvite(urlAgentKey);
+            return;
+          }
           const prevCached = readCachedCloudSession();
           let savedLoginId =
             (prevCached?.kind === 'seller' && prevCached.uid === user.uid
@@ -1171,7 +1332,13 @@ export default function App() {
               setAdminPreviewParty({ agencyId: invite.agencyId, partyId: invite.partyId });
             }
           }
-          if (urlLoginId || urlSellerId || urlForceLogin) {
+          if (urlAgentKey) {
+            const invite = await lookupPartyInvite(urlAgentKey);
+            if (invite && invite.agencyId === agencyDoc.agencyId && invite.role === 'agent') {
+              setAdminPreviewAgent({ agencyId: invite.agencyId, agentId: invite.partyId });
+            }
+          }
+          if (urlLoginId || urlSellerId || urlAgentKey || urlForceLogin) {
             clearLoginQueryParams();
           }
           setCloudError('');
@@ -1180,6 +1347,10 @@ export default function App() {
         clearCachedCloudSession();
         setCloudSession({ kind: 'none' });
         setActiveSellerResume(null);
+        if (urlAgentKey && agentAutoClaimAttemptedRef.current !== urlAgentKey) {
+          await claimAgentInvite(urlAgentKey);
+          return;
+        }
         if (urlSellerId && legacyAutoClaimAttemptedRef.current !== urlSellerId) {
           await claimLegacySellerInvite(urlSellerId);
           return;
@@ -1195,7 +1366,7 @@ export default function App() {
       }
     }
 
-    // Transient network error: preserve cached session so Admin/Seller never gets logged out!
+    // Transient network error: preserve cached session so Admin/Seller/Agent never gets logged out!
     const cached = readCachedCloudSession();
     if (cached && cached.uid === user.uid) {
       if (cached.kind === 'admin') {
@@ -1203,6 +1374,12 @@ export default function App() {
           kind: 'admin',
           agencyId: cached.agencyId,
           ownerUid: cached.ownerUid,
+        });
+      } else if (cached.kind === 'agent') {
+        setCloudSession({
+          kind: 'agent',
+          agencyId: cached.agencyId,
+          agentId: cached.agentId,
         });
       } else {
         setCloudSession({
@@ -1218,9 +1395,9 @@ export default function App() {
       setCloudError(formatFirebaseAuthError(lastErr));
       setCloudSession({ kind: 'none' });
     }
-  }, [claimLegacySellerInvite]);
+  }, [claimAgentInvite, claimLegacySellerInvite]);
 
-  // Listen to Firebase Auth state and resolve Admin vs Seller Mobile Portal permanently
+  // Listen to Firebase Auth state and resolve Admin vs Seller vs Entry Agent Mobile Portal permanently
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setAuthUser(user);
@@ -1237,6 +1414,8 @@ export default function App() {
         setCloudParties([]);
         setCloudPrivates([]);
         setCloudSheets([]);
+        setCloudAgents([]);
+        setCloudAgentSheets([]);
         setCloudHydrated(false);
         setAdminVaultHydrated(false);
         wasFreshLocalBootRef.current = false;
@@ -1249,7 +1428,10 @@ export default function App() {
         const sp =
           typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
         const urlSellerId = sp?.get('sellerId')?.trim() || '';
-        if (urlSellerId && legacyAutoClaimAttemptedRef.current !== urlSellerId) {
+        const urlAgentKey = sp?.get('agent')?.trim() || '';
+        if (urlAgentKey && agentAutoClaimAttemptedRef.current !== urlAgentKey) {
+          void claimAgentInvite(urlAgentKey);
+        } else if (urlSellerId && legacyAutoClaimAttemptedRef.current !== urlSellerId) {
           void claimLegacySellerInvite(urlSellerId);
         } else {
           setAutoClaimBusy(false);
@@ -1266,10 +1448,19 @@ export default function App() {
             agencyId: cached.agencyId,
             ownerUid: cached.ownerUid,
           });
+        } else if (cached.kind === 'agent') {
+          if (!initialUrlLoginParams.agentKey || cached.agentKey === initialUrlLoginParams.agentKey) {
+            setCloudSession({
+              kind: 'agent',
+              agencyId: cached.agencyId,
+              agentId: cached.agentId,
+            });
+          }
         } else if (
-          !initialUrlLoginParams.loginId ||
-          (cached.loginId || readPartyLoginIdCache(cached.agencyId, cached.partyId)) ===
-            initialUrlLoginParams.loginId
+          !initialUrlLoginParams.agentKey &&
+          (!initialUrlLoginParams.loginId ||
+            (cached.loginId || readPartyLoginIdCache(cached.agencyId, cached.partyId)) ===
+              initialUrlLoginParams.loginId)
         ) {
           setCloudSession({
             kind: 'seller',
@@ -1286,13 +1477,21 @@ export default function App() {
       }
     });
     return () => unsub();
-  }, [hydrateCloudSessionForUser, claimLegacySellerInvite, initialUrlLoginParams.legacySellerId, initialUrlLoginParams.forceLogin, initialUrlLoginParams.loginId]);
+  }, [
+    hydrateCloudSessionForUser,
+    claimAgentInvite,
+    claimLegacySellerInvite,
+    initialUrlLoginParams.legacySellerId,
+    initialUrlLoginParams.forceLogin,
+    initialUrlLoginParams.loginId,
+    initialUrlLoginParams.agentKey,
+  ]);
 
   // Ultra-Low-Read Advertisement Loader (2-hour localStorage TTL):
   // Serves cached ads at 0ms & 0 Firestore Read Units instead of re-downloading multi-photo
   // Base64 banner docs (40-200 Read Units each!) on every phone reload or iOS Safari wake.
   const activeAnnouncementAgencyId =
-    cloudSession.kind === 'admin' || cloudSession.kind === 'seller'
+    cloudSession.kind === 'admin' || cloudSession.kind === 'seller' || cloudSession.kind === 'agent'
       ? cloudSession.agencyId
       : AGENCY_ID;
   useEffect(() => {
@@ -1431,9 +1630,7 @@ export default function App() {
     []
   );
 
-  // Admin Real-time Subscriptions: parties, private contacts, and live seller sheets!
-  // Depend ONLY on primitive session keys so duplicate setCloudSession object references
-  // NEVER tear down and re-subscribe all 3 collections on boot (cuts boot Reads by 50%!).
+  // Admin Real-time Subscriptions: parties, private contacts, live seller sheets, and entry agents!
   const adminSubKind = cloudSession.kind;
   const adminSubOwnerUid = cloudSession.kind === 'admin' ? cloudSession.ownerUid : '';
   const authUserUid = authUser?.uid || '';
@@ -1441,6 +1638,7 @@ export default function App() {
     if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) {
       setCloudHydrated(false);
       sheetsHydratedOnceRef.current = false;
+      agentSheetsHydratedOnceRef.current = false;
       subSheetMergedSigRef.current = {};
       return;
     }
@@ -1449,6 +1647,7 @@ export default function App() {
     let gotPrivates = false;
     let gotSheets = false;
     sheetsHydratedOnceRef.current = false;
+    agentSheetsHydratedOnceRef.current = false;
     const markHydrated = () => {
       if (gotParties && gotPrivates && gotSheets) {
         setCloudHydrated(true);
@@ -1473,11 +1672,21 @@ export default function App() {
       gotSheets = true;
       markHydrated();
     });
+    const unsubAgents = subscribeAdminAgents(ownerUid, (agents) => {
+      cloudAgentsRef.current = agents;
+      setCloudAgents(agents);
+    });
+    const unsubAgentSheets = subscribeAdminAgentSheets(ownerUid, (agentSheets) => {
+      cloudAgentSheetsRef.current = agentSheets;
+      setCloudAgentSheets(agentSheets);
+    });
 
     return () => {
       unsubParties();
       unsubPrivates();
       unsubSheets();
+      unsubAgents();
+      unsubAgentSheets();
     };
   }, [adminSubKind, adminSubOwnerUid, authUserUid]);
 
@@ -1549,7 +1758,10 @@ export default function App() {
             const effName = (rootMaster?.name || sheet.partyName).trim();
             subSheetMergedSigRef.current[sheet.partyId] = `${effName.toUpperCase()}::${emptySig}`;
           }
-          if (closeGuard.pendingClearPartyIds.size === 0) {
+          if (
+            closeGuard.pendingClearPartyIds.size === 0 &&
+            closeGuard.pendingClearAgentIds.size === 0
+          ) {
             dayCloseGuardRef.current = null;
           }
           continue;
@@ -1564,7 +1776,10 @@ export default function App() {
         }
         // Truly new post-Close-Day entry arrived from Master/Sub-Master
         closeGuard.pendingClearPartyIds.delete(sheet.partyId);
-        if (closeGuard.pendingClearPartyIds.size === 0) {
+        if (
+          closeGuard.pendingClearPartyIds.size === 0 &&
+          closeGuard.pendingClearAgentIds.size === 0
+        ) {
           dayCloseGuardRef.current = null;
         }
       }
@@ -1732,6 +1947,7 @@ export default function App() {
             const isLegacyMatchingSellerRow =
               !row.id.startsWith('sub::') &&
               !row.id.startsWith('seller::') &&
+              !row.id.startsWith('agent::') &&
               resolved[i].trim().toUpperCase() === targetUpper &&
               incomingSellerRawIds.has(row.id);
 
@@ -1798,6 +2014,204 @@ export default function App() {
     adminVaultHydrated,
     cloudParties,
     cloudSheets,
+    isAdminRestoredView,
+    closeDayDoneTick,
+    setState,
+    showToast,
+  ]);
+
+  // Reactive Live Merge for Entry Agents: merge cloudAgentSheets live into Admin's ledger
+  // Partitioned with prefix `agent::${agentId}::${rawRowId}` so Admin, Sellers, and multiple Entry Agents
+  // can all enter data simultaneously with ZERO duplicate entries or overwrite conflicts.
+  useEffect(() => {
+    if (
+      cloudSession.kind !== 'admin' ||
+      !authUser ||
+      !cloudHydrated ||
+      !adminVaultHydrated ||
+      isAdminRestoredView ||
+      dayCloseSyncingRef.current
+    ) {
+      return;
+    }
+    const adminUid = authUser.uid;
+    const emptySig = serializeFullSheetCanonical([], [], []);
+    const isInitialHydration = !agentSheetsHydratedOnceRef.current;
+    agentSheetsHydratedOnceRef.current = true;
+    const closeGuard = dayCloseGuardRef.current;
+
+    const changedAgentSheets: CloudAgentSheetDoc[] = [];
+
+    for (const sheet of cloudAgentSheets) {
+      const sig = serializeFullSheetCanonical(
+        sanitizeSheetEntriesForCloud(sheet.entries1PM || [], undefined, 1000),
+        sanitizeSheetEntriesForCloud(sheet.entries6PM || [], undefined, 1000),
+        sanitizeSheetEntriesForCloud(sheet.entries8PM || [], undefined, 1000)
+      );
+
+      // Skip stale pre-Close-Day snapshots while Firestore onSnapshot catches up with cleared agent sheets.
+      if (closeGuard && closeGuard.pendingClearAgentIds.has(sheet.agentId)) {
+        if (sig === emptySig) {
+          closeGuard.pendingClearAgentIds.delete(sheet.agentId);
+          lastCloudAgentSheetSigRef.current[sheet.agentId] = emptySig;
+          if (
+            closeGuard.pendingClearPartyIds.size === 0 &&
+            closeGuard.pendingClearAgentIds.size === 0
+          ) {
+            dayCloseGuardRef.current = null;
+          }
+          continue;
+        }
+        const sheetUpdatedMs = getFirestoreTimestampMs(sheet.updatedAt);
+        const isStalePreCloseSnapshot =
+          (sheet.date && sheet.date <= closeGuard.closedDate) ||
+          (sig === closeGuard.preCloseAgentSigs[sheet.agentId] &&
+            (!sheetUpdatedMs || sheetUpdatedMs <= closeGuard.startedAtMs + 5000));
+        if (isStalePreCloseSnapshot) {
+          continue;
+        }
+        closeGuard.pendingClearAgentIds.delete(sheet.agentId);
+        if (
+          closeGuard.pendingClearPartyIds.size === 0 &&
+          closeGuard.pendingClearAgentIds.size === 0
+        ) {
+          dayCloseGuardRef.current = null;
+        }
+      }
+
+      const prevSig = lastCloudAgentSheetSigRef.current[sheet.agentId];
+      const lastPushed = lastAdminAgentPushSigRef.current[sheet.agentId];
+      if (sheet.updatedByUid !== adminUid && sig !== prevSig) {
+        lastCloudAgentSheetSigRef.current[sheet.agentId] = sig;
+        for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
+          const list =
+            sid === '1PM' ? sheet.entries1PM : sid === '6PM' ? sheet.entries6PM : sheet.entries8PM;
+          for (const r of list || []) {
+            if (r?.id && !isRowBlank(r)) {
+              adminExplicitlyDeletedAgentRowsRef.current.delete(`${sheet.agentId}::${sid}::${r.id}`);
+            }
+          }
+        }
+        changedAgentSheets.push(sheet);
+      } else if (
+        sheet.updatedByUid === adminUid &&
+        prevSig !== undefined &&
+        sig !== lastPushed &&
+        sig !== prevSig
+      ) {
+        // Updated via Admin Preview on an Entry Agent — sync live back to Admin ledger
+        lastCloudAgentSheetSigRef.current[sheet.agentId] = sig;
+        changedAgentSheets.push(sheet);
+      } else if (prevSig === undefined) {
+        lastCloudAgentSheetSigRef.current[sheet.agentId] = sig;
+        const liveEntriesSnap = latestStateRef.current.entries;
+        const agentPrefix = `agent::${sheet.agentId}::`;
+        let hasMissingAgentRows = false;
+        if (sig !== emptySig) {
+          if (wasFreshLocalBootRef.current) {
+            hasMissingAgentRows = true;
+          } else {
+            for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
+              const remoteAgentList = sanitizeSheetEntriesForCloud(
+                (sid === '1PM'
+                  ? sheet.entries1PM
+                  : sid === '6PM'
+                    ? sheet.entries6PM
+                    : sheet.entries8PM) || [],
+                undefined,
+                1000
+              );
+              if (remoteAgentList.length === 0) continue;
+              const localIdSet = new Set(
+                (liveEntriesSnap[sid] || [])
+                  .filter((r) => !isRowBlank(r) && r.id.startsWith(agentPrefix))
+                  .map((r) => r.id.slice(agentPrefix.length))
+              );
+              if (
+                remoteAgentList.some(
+                  (r) =>
+                    !localIdSet.has(r.id) &&
+                    !adminExplicitlyDeletedAgentRowsRef.current.has(
+                      `${sheet.agentId}::${sid}::${r.id}`
+                    )
+                )
+              ) {
+                hasMissingAgentRows = true;
+                break;
+              }
+            }
+          }
+        }
+        if (hasMissingAgentRows) {
+          changedAgentSheets.push(sheet);
+        }
+      }
+    }
+
+    if (changedAgentSheets.length === 0) return;
+
+    setState((prev) => {
+      const nextEntries: Record<SessionId, TicketEntryRow[]> = {
+        '1PM': [...prev.entries['1PM']],
+        '6PM': [...prev.entries['6PM']],
+        '8PM': [...prev.entries['8PM']],
+      };
+
+      for (const sheet of changedAgentSheets) {
+        const agentPrefix = `agent::${sheet.agentId}::`;
+        const mergeAgentSession = (sid: SessionId, incomingRows: TicketEntryRow[]) => {
+          const current = nextEntries[sid];
+          const resolved = computeResolvedNames(current);
+          const sanitizedIncoming = sanitizeSheetEntriesForCloud(
+            incomingRows || [],
+            undefined,
+            1000
+          ).filter(
+            (r) =>
+              !adminExplicitlyDeletedAgentRowsRef.current.has(`${sheet.agentId}::${sid}::${r.id}`)
+          );
+
+          const kept: TicketEntryRow[] = [];
+          for (let i = 0; i < current.length; i++) {
+            if (isRowBlank(current[i])) continue;
+            const row = current[i];
+            if (!row.id.startsWith(agentPrefix)) {
+              kept.push(row.name.trim() ? row : { ...row, name: resolved[i] });
+            }
+          }
+
+          const taggedIncoming = sanitizedIncoming.map((r) => ({
+            ...r,
+            id: r.id.startsWith(agentPrefix) ? r.id : `${agentPrefix}${r.id}`,
+          }));
+
+          nextEntries[sid] = normalizeRowsKeepOneTrailing([...kept, ...taggedIncoming]);
+        };
+
+        mergeAgentSession('1PM', sheet.entries1PM || []);
+        mergeAgentSession('6PM', sheet.entries6PM || []);
+        mergeAgentSession('8PM', sheet.entries8PM || []);
+      }
+
+      return {
+        ...prev,
+        entries: nextEntries,
+      };
+    });
+
+    if (!isInitialHydration) {
+      const names = changedAgentSheets
+        .map((s) => `${s.agentName || 'Agent'} (Agent)`)
+        .join(', ');
+      AppSounds.add();
+      showToast(`Live Agent Entry: ${names}`);
+    }
+  }, [
+    cloudSession,
+    authUser,
+    cloudHydrated,
+    adminVaultHydrated,
+    cloudAgentSheets,
     isAdminRestoredView,
     closeDayDoneTick,
     setState,
@@ -3688,8 +4102,274 @@ export default function App() {
       Object.values(partyPushTimersRef.current).forEach((t) => window.clearTimeout(t));
       partyPushTimersRef.current = {};
       partyLastQueuedSigRef.current = {};
+      Object.values(agentPushTimersRef.current).forEach((t) => window.clearTimeout(t));
+      agentPushTimersRef.current = {};
+      agentLastQueuedSigRef.current = {};
     };
   }, []);
+
+  // Admin -> Entry Agent Bidirectional Sync (Admin edits/deletes of agent:: rows + live sellers/date/config metadata)
+  useEffect(() => {
+    if (
+      cloudSession.kind !== 'admin' ||
+      !authUser ||
+      !cloudHydrated ||
+      !adminVaultHydrated ||
+      isAdminRestoredView ||
+      dayCloseSyncingRef.current ||
+      isFirestoreQuotaCooldownActive() ||
+      cloudAgents.length === 0
+    ) {
+      return;
+    }
+
+    const adminUid = authUser.uid;
+    const ownerUid = cloudAgencyRef.current?.ownerUid || cloudSession.ownerUid;
+    const adminUids = cloudAgencyRef.current?.adminUids || [ownerUid];
+    const currState = latestStateRef.current;
+    const sellerNamesList = Array.from(
+      new Set(
+        [...currState.sellers.map((s) => s.name), ...currState.extraNames]
+          .map((n) => n.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 200);
+    const itemsList = currState.config.itemOptions;
+    const limitVal = currState.config.limitThreshold;
+    const sheetByAgentId = new Map<string, CloudAgentSheetDoc>();
+    for (const s of cloudAgentSheetsRef.current) {
+      sheetByAgentId.set(s.agentId, s);
+    }
+
+    const extractAgentSlice = (agentId: string, entriesObj: Record<SessionId, TicketEntryRow[]>) => {
+      const prefix = `agent::${agentId}::`;
+      const pick = (sid: SessionId): TicketEntryRow[] =>
+        sanitizeSheetEntriesForCloud(
+          (entriesObj[sid] || [])
+            .filter((r) => !isRowBlank(r) && r.id.startsWith(prefix))
+            .map((r) => ({ ...r, id: r.id.slice(prefix.length) || r.id })),
+          undefined,
+          1000
+        );
+      return {
+        '1PM': pick('1PM'),
+        '6PM': pick('6PM'),
+        '8PM': pick('8PM'),
+      };
+    };
+
+    const pushSingleAgentNow = (targetAgentId: string) => {
+      const existingTimer = agentPushTimersRef.current[targetAgentId];
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        delete agentPushTimersRef.current[targetAgentId];
+      }
+      if (
+        dayCloseSyncingRef.current ||
+        isAdminRestoredViewRef.current ||
+        isFirestoreQuotaCooldownActive()
+      ) {
+        return;
+      }
+      const agent = cloudAgentsRef.current.find((a) => a.agentId === targetAgentId);
+      if (!agent) return;
+      const remoteSheet = cloudAgentSheetsRef.current.find((s) => s.agentId === agent.agentId);
+      const liveState = latestStateRef.current;
+      const liveSellers = Array.from(
+        new Set(
+          [...liveState.sellers.map((s) => s.name), ...liveState.extraNames]
+            .map((n) => n.trim().toUpperCase())
+            .filter(Boolean)
+        )
+      ).slice(0, 200);
+      const sliced = extractAgentSlice(agent.agentId, liveState.entries);
+      const sig = serializeFullSheetCanonical(sliced['1PM'], sliced['6PM'], sliced['8PM']);
+
+      if (remoteSheet) {
+        if (!agentSheetsHydratedOnceRef.current) return;
+        const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], undefined, 1000);
+        const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], undefined, 1000);
+        const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], undefined, 1000);
+        const remoteSigNow = serializeFullSheetCanonical(rem1, rem6, rem8);
+        if (
+          remoteSheet.updatedByUid !== adminUid &&
+          lastCloudAgentSheetSigRef.current[agent.agentId] !== remoteSigNow
+        ) {
+          return;
+        }
+        const changedSessions: SessionId[] = [];
+        if (serializeSheetEntriesCanonical(sliced['1PM']) !== serializeSheetEntriesCanonical(rem1)) {
+          changedSessions.push('1PM');
+        }
+        if (serializeSheetEntriesCanonical(sliced['6PM']) !== serializeSheetEntriesCanonical(rem6)) {
+          changedSessions.push('6PM');
+        }
+        if (serializeSheetEntriesCanonical(sliced['8PM']) !== serializeSheetEntriesCanonical(rem8)) {
+          changedSessions.push('8PM');
+        }
+        const metaChanged =
+          remoteSheet.date !== liveState.date ||
+          JSON.stringify(remoteSheet.sellerNames || []) !== JSON.stringify(liveSellers) ||
+          JSON.stringify(remoteSheet.itemOptions || []) !== JSON.stringify(liveState.config.itemOptions) ||
+          remoteSheet.limitThreshold !== liveState.config.limitThreshold;
+        if (!metaChanged && changedSessions.length === 0) {
+          lastCloudAgentSheetSigRef.current[agent.agentId] = sig;
+          delete agentLastQueuedSigRef.current[agent.agentId];
+          return;
+        }
+        lastCloudAgentSheetSigRef.current[agent.agentId] = sig;
+        lastAdminAgentPushSigRef.current[agent.agentId] = sig;
+        delete agentLastQueuedSigRef.current[agent.agentId];
+        void pushAdminAgentSheetSyncCloud(
+          adminUid,
+          ownerUid,
+          adminUids,
+          agent,
+          liveState.date,
+          liveSellers,
+          liveState.config.itemOptions,
+          liveState.config.limitThreshold,
+          sliced['1PM'],
+          sliced['6PM'],
+          sliced['8PM'],
+          true,
+          changedSessions.length > 0 ? changedSessions : ['1PM', '6PM', '8PM']
+        )
+          .then(() => {
+            const pfx = `${agent.agentId}::`;
+            for (const k of Array.from(adminExplicitlyDeletedAgentRowsRef.current)) {
+              if (k.startsWith(pfx)) adminExplicitlyDeletedAgentRowsRef.current.delete(k);
+            }
+          })
+          .catch(() => {});
+      } else {
+        lastCloudAgentSheetSigRef.current[agent.agentId] = sig;
+        lastAdminAgentPushSigRef.current[agent.agentId] = sig;
+        delete agentLastQueuedSigRef.current[agent.agentId];
+        void pushAdminAgentSheetSyncCloud(
+          adminUid,
+          ownerUid,
+          adminUids,
+          agent,
+          liveState.date,
+          liveSellers,
+          liveState.config.itemOptions,
+          liveState.config.limitThreshold,
+          sliced['1PM'],
+          sliced['6PM'],
+          sliced['8PM'],
+          false
+        ).catch(() => {});
+      }
+    };
+
+    for (const agent of cloudAgents) {
+      if (!agent.active) continue;
+      const remoteSheet = sheetByAgentId.get(agent.agentId);
+      const sliced = extractAgentSlice(agent.agentId, currState.entries);
+      const sig = serializeFullSheetCanonical(sliced['1PM'], sliced['6PM'], sliced['8PM']);
+
+      let needsPush = false;
+      if (remoteSheet) {
+        const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], undefined, 1000);
+        const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], undefined, 1000);
+        const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], undefined, 1000);
+        const rowsChanged =
+          serializeSheetEntriesCanonical(sliced['1PM']) !== serializeSheetEntriesCanonical(rem1) ||
+          serializeSheetEntriesCanonical(sliced['6PM']) !== serializeSheetEntriesCanonical(rem6) ||
+          serializeSheetEntriesCanonical(sliced['8PM']) !== serializeSheetEntriesCanonical(rem8);
+        const metaChanged =
+          remoteSheet.date !== currState.date ||
+          JSON.stringify(remoteSheet.sellerNames || []) !== JSON.stringify(sellerNamesList) ||
+          JSON.stringify(remoteSheet.itemOptions || []) !== JSON.stringify(itemsList) ||
+          remoteSheet.limitThreshold !== limitVal;
+        needsPush = metaChanged || (rowsChanged && sig !== lastCloudAgentSheetSigRef.current[agent.agentId]);
+      } else {
+        needsPush = true;
+      }
+
+      if (!needsPush) continue;
+      const queuedKey = `${currState.date}::${sellerNamesList.join(',')}::${limitVal}::${sig}`;
+      if (
+        agentPushTimersRef.current[agent.agentId] !== undefined &&
+        agentLastQueuedSigRef.current[agent.agentId] === queuedKey
+      ) {
+        continue;
+      }
+      if (agentPushTimersRef.current[agent.agentId] !== undefined) {
+        window.clearTimeout(agentPushTimersRef.current[agent.agentId]);
+      }
+      agentLastQueuedSigRef.current[agent.agentId] = queuedKey;
+      agentPushTimersRef.current[agent.agentId] = window.setTimeout(() => {
+        pushSingleAgentNow(agent.agentId);
+      }, 750);
+    }
+  }, [
+    cloudSession,
+    authUser,
+    cloudHydrated,
+    adminVaultHydrated,
+    cloudAgents,
+    isAdminRestoredView,
+    state.entries,
+    state.date,
+    state.sellers,
+    state.extraNames,
+    state.config.itemOptions,
+    state.config.limitThreshold,
+  ]);
+
+  // Admin -> agentSync/preview (ONLY runs when >= 1 active Entry Agent exists — 0 reads/writes otherwise!)
+  useEffect(() => {
+    if (
+      cloudSession.kind !== 'admin' ||
+      !authUser ||
+      !cloudHydrated ||
+      !adminVaultHydrated ||
+      isAdminRestoredView ||
+      dayCloseSyncingRef.current ||
+      isFirestoreQuotaCooldownActive()
+    ) {
+      return;
+    }
+    if (!cloudAgents.some((a) => a.active)) {
+      return;
+    }
+    const adminUid = authUser.uid;
+    const ownerUid = cloudAgencyRef.current?.ownerUid || cloudSession.ownerUid;
+    const adminUids = cloudAgencyRef.current?.adminUids || [ownerUid];
+    const p1 = packRowsForAgentPreview(state.entries['1PM'] || []);
+    const p6 = packRowsForAgentPreview(state.entries['6PM'] || []);
+    const p8 = packRowsForAgentPreview(state.entries['8PM'] || []);
+    const sig = `${state.date}::${p1}::${p6}::${p8}`;
+    if (sig === lastAgentPreviewSigRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      if (dayCloseSyncingRef.current || isAdminRestoredViewRef.current) return;
+      lastAgentPreviewSigRef.current = sig;
+      void syncAdminAgentPreviewCloud(
+        adminUid,
+        ownerUid,
+        adminUids,
+        state.date,
+        latestStateRef.current.entries,
+        cloudSession.agencyId
+      ).catch(() => {
+        lastAgentPreviewSigRef.current = '';
+      });
+    }, 900);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    cloudSession,
+    authUser,
+    cloudHydrated,
+    adminVaultHydrated,
+    cloudAgents,
+    isAdminRestoredView,
+    state.entries,
+    state.date,
+  ]);
 
   // Admin Handoff & Multi-Level Lineage Backfill: keep parentMasterUid, ancestorMasterIds,
   // and ancestorMasterUids updated on every Sub-Seller (L2, L3, L4, L5+) and their sheets
@@ -3805,6 +4485,7 @@ export default function App() {
 
   const handleCloudSignOut = async () => {
     const wasSellerSession = cloudSession.kind === 'seller' || devicePortalMode === 'seller';
+    const wasAgentSession = cloudSession.kind === 'agent' || devicePortalMode === 'agent';
     setCloudBusy(true);
     try {
       clearCachedCloudSession();
@@ -3815,6 +4496,8 @@ export default function App() {
       setCloudParties([]);
       setCloudPrivates([]);
       setCloudSheets([]);
+      setCloudAgents([]);
+      setCloudAgentSheets([]);
       setAdminVaultHydrated(false);
       wasFreshLocalBootRef.current = false;
       hasLocalSellerMutationRef.current = false;
@@ -3822,10 +4505,18 @@ export default function App() {
       adminChunkIdsRef.current = new Set();
       adminArchiveSigsRef.current = {};
       adminArchiveDocIdsRef.current = new Set();
+      lastCloudAgentSheetSigRef.current = {};
+      lastAdminAgentPushSigRef.current = {};
+      lastAgentPreviewSigRef.current = '';
       lastPrivateConfigSigRef.current = '';
       setAdminPreviewParty(null);
+      setAdminPreviewAgent(null);
       clearLoginQueryParams();
-      if (wasSellerSession) {
+      if (wasAgentSession) {
+        writeDevicePortalMode('agent');
+        setDevicePortalMode('agent');
+        setSellerLoginMode(false);
+      } else if (wasSellerSession) {
         writeDevicePortalMode('seller');
         setDevicePortalMode('seller');
         setSellerLoginMode(true);
@@ -3917,6 +4608,79 @@ export default function App() {
     } finally {
       claimInFlightRef.current = false;
       setCloudBusy(false);
+    }
+  };
+
+  const handleCreateAgent = async (agentName: string) => {
+    if (cloudSession.kind !== 'admin' || !authUser) return;
+    setCloudError('');
+    try {
+      const ownerUid = cloudAgencyRef.current?.ownerUid || cloudSession.ownerUid;
+      const adminUids = cloudAgencyRef.current?.adminUids || [ownerUid];
+      const created = await createAgentAccountCloud(
+        authUser.uid,
+        ownerUid,
+        adminUids,
+        agentName,
+        latestStateRef.current.date,
+        availableNames,
+        latestStateRef.current.config.itemOptions,
+        latestStateRef.current.config.limitThreshold
+      );
+      showToast(`Entry Agent "${created.name}" Link Ready! Copy ya WhatsApp par share karein.`);
+    } catch (err) {
+      setCloudError(formatFirebaseAuthError(err));
+    }
+  };
+
+  const handleToggleAgentActive = async (agent: CloudAgentDoc, nextActive: boolean) => {
+    setCloudError('');
+    try {
+      await toggleAgentActiveCloud(agent, nextActive);
+      showToast(
+        nextActive
+          ? `${agent.name} Entry Link Resume ho gaya`
+          : `${agent.name} Entry Link Pause ho gaya`
+      );
+    } catch (err) {
+      setCloudError(formatFirebaseAuthError(err));
+    }
+  };
+
+  const handleResetAgentKey = async (agent: CloudAgentDoc) => {
+    if (!authUser) return;
+    setCloudError('');
+    try {
+      await resetAgentAccessKeyCloud(authUser.uid, agent);
+      showToast(`${agent.name} ke liye naya Share Link ban gaya (purana link band)`);
+    } catch (err) {
+      setCloudError(formatFirebaseAuthError(err));
+    }
+  };
+
+  const handleDeleteAgent = async (agent: CloudAgentDoc) => {
+    setCloudError('');
+    try {
+      // Unwrap agent:: prefix on already-entered rows so Admin never loses staff's submitted numbers
+      const agentPrefix = `agent::${agent.agentId}::`;
+      setState((prev) => {
+        const unwrapSession = (rows: TicketEntryRow[]) =>
+          rows.map((r) =>
+            r.id.startsWith(agentPrefix) ? { ...r, id: r.id.slice(agentPrefix.length) || r.id } : r
+          );
+        return {
+          ...prev,
+          entries: {
+            '1PM': unwrapSession(prev.entries['1PM']),
+            '6PM': unwrapSession(prev.entries['6PM']),
+            '8PM': unwrapSession(prev.entries['8PM']),
+          },
+        };
+      });
+      await deleteAgentCloud(agent);
+      showToast(`${agent.name} Entry Agent delete ho gaya`);
+    } catch (err) {
+      setCloudError(formatFirebaseAuthError(err));
     }
   };
 
@@ -5372,12 +6136,18 @@ export default function App() {
     const emptySig = serializeFullSheetCanonical([], [], []);
 
     if (cloudSession.kind === 'admin' && activeActorUid) {
-      // Lock Reactive Live Merge & pending Admin->Seller push timers BEFORE flushing nextDate
-      // so yesterday's Master/Sub-Master entries in cloudSheets can NEVER bounce back onto nextDate!
+      const initialAgents = [...cloudAgentsRef.current];
+      const initialAgentSheets = [...cloudAgentSheetsRef.current];
+
+      // Lock Reactive Live Merge & pending Admin->Seller/Agent push timers BEFORE flushing nextDate
+      // so yesterday's Master/Sub-Master/Agent entries can NEVER bounce back onto nextDate!
       dayCloseSyncingRef.current = true;
       Object.values(partyPushTimersRef.current).forEach((t) => window.clearTimeout(t));
       partyPushTimersRef.current = {};
       partyLastQueuedSigRef.current = {};
+      Object.values(agentPushTimersRef.current).forEach((t) => window.clearTimeout(t));
+      agentPushTimersRef.current = {};
+      agentLastQueuedSigRef.current = {};
 
       const pendingClearPartyIds = new Set<string>();
       const preCloseSigs: Record<string, string> = {};
@@ -5404,12 +6174,34 @@ export default function App() {
           subSheetMergedSigRef.current[party.partyId] = `${effectiveSellerName.toUpperCase()}::${emptySig}`;
         }
       }
+
+      const pendingClearAgentIds = new Set<string>();
+      const preCloseAgentSigs: Record<string, string> = {};
+      for (const ash of initialAgentSheets) {
+        const ashSig = serializeFullSheetCanonical(
+          sanitizeSheetEntriesForCloud(ash.entries1PM || [], undefined, 1000),
+          sanitizeSheetEntriesForCloud(ash.entries6PM || [], undefined, 1000),
+          sanitizeSheetEntriesForCloud(ash.entries8PM || [], undefined, 1000)
+        );
+        preCloseAgentSigs[ash.agentId] = ashSig;
+        if (ashSig !== emptySig || (ash.date && ash.date <= closedDate)) {
+          pendingClearAgentIds.add(ash.agentId);
+        }
+      }
+      for (const ag of initialAgents) {
+        lastCloudAgentSheetSigRef.current[ag.agentId] = emptySig;
+        lastAdminAgentPushSigRef.current[ag.agentId] = emptySig;
+      }
+      lastAgentPreviewSigRef.current = `${nextDate}::[]::[]::[]`;
+
       dayCloseGuardRef.current = {
         closedDate,
         nextDate,
         startedAtMs: Date.now(),
         pendingClearPartyIds,
         preCloseSigs,
+        pendingClearAgentIds,
+        preCloseAgentSigs,
       };
     }
 
@@ -6174,11 +6966,95 @@ export default function App() {
           }
         })();
 
+        const clearAgentSheetsTask = (async () => {
+          let agentsToClear = [...cloudAgentsRef.current];
+          let existingAgentSheetIds = new Set(
+            cloudAgentSheetsRef.current.map((s) => s.agentId)
+          );
+          if (agentsToClear.length === 0) {
+            try {
+              const fetchedAgents = await fetchAdminAgentsAndSheetsOnce(ownerUid, agencyId);
+              agentsToClear = fetchedAgents.agents;
+              existingAgentSheetIds = new Set(fetchedAgents.sheets.map((s) => s.agentId));
+            } catch {
+              // Ignore if no agents exist
+            }
+          }
+          if (agentsToClear.length === 0) return;
+
+          const nextSellerNames = Array.from(
+            new Set(
+              [...nextSellers.map((s) => s.name), ...curr.extraNames]
+                .map((n) => n.trim().toUpperCase())
+                .filter(Boolean)
+            )
+          ).slice(0, 200);
+          const clearedAgentIds = new Set<string>();
+
+          await Promise.all(
+            agentsToClear.map(async (agent) => {
+              lastCloudAgentSheetSigRef.current[agent.agentId] = emptySig;
+              lastAdminAgentPushSigRef.current[agent.agentId] = emptySig;
+              try {
+                await pushAdminAgentSheetSyncCloud(
+                  adminUid,
+                  ownerUid,
+                  adminUids,
+                  agent,
+                  nextDate,
+                  nextSellerNames,
+                  closedConfig.itemOptions,
+                  closedConfig.limitThreshold,
+                  [],
+                  [],
+                  [],
+                  existingAgentSheetIds.has(agent.agentId),
+                  ['1PM', '6PM', '8PM']
+                );
+                clearedAgentIds.add(agent.agentId);
+              } catch (err) {
+                console.error('[KK Agency] Could not clear Agent sheet on Day Close:', agent.name, err);
+              }
+            })
+          );
+
+          try {
+            await syncAdminAgentPreviewCloud(
+              adminUid,
+              ownerUid,
+              adminUids,
+              nextDate,
+              { '1PM': [], '6PM': [], '8PM': [] },
+              agencyId
+            );
+          } catch {
+            // Non-blocking preview reset
+          }
+
+          if (clearedAgentIds.size > 0) {
+            const optimisticAgentsCleared = cloudAgentSheetsRef.current.map((s) =>
+              clearedAgentIds.has(s.agentId)
+                ? {
+                    ...s,
+                    date: nextDate,
+                    entries1PM: [],
+                    entries6PM: [],
+                    entries8PM: [],
+                    updatedByUid: adminUid,
+                  }
+                : s
+            );
+            cloudAgentSheetsRef.current = optimisticAgentsCleared;
+            setCloudAgentSheets(optimisticAgentsCleared);
+          }
+        })();
+
         await Promise.all([
           agencyRolloverTask,
           carryDirectBalancesTask,
           carrySubBalancesTask,
           clearSheetsTask,
+          clearAgentSheetsTask,
           adminLedgerClearPromise,
           adminArchiveSavePromise,
         ]);
@@ -6443,27 +7319,51 @@ export default function App() {
     (sessionId: SessionId, beforeRows: TicketEntryRow[], afterRows: TicketEntryRow[]) => {
       const afterIds = new Set(afterRows.filter((r) => !isRowBlank(r)).map((r) => r.id));
       for (const r of beforeRows) {
-        if (!r || !r.id || !r.id.startsWith('seller::') || isRowBlank(r)) continue;
+        if (!r || !r.id || isRowBlank(r)) continue;
         if (afterIds.has(r.id)) continue;
-        const rest = r.id.slice('seller::'.length);
-        const sepIdx = rest.indexOf('::');
-        if (sepIdx > 0) {
-          const partyId = rest.slice(0, sepIdx);
-          const rawId = rest.slice(sepIdx + 2);
-          if (rawId) {
-            adminExplicitlyDeletedSellerRowsRef.current.add(`${partyId}::${sessionId}::${rawId}`);
+        if (r.id.startsWith('seller::')) {
+          const rest = r.id.slice('seller::'.length);
+          const sepIdx = rest.indexOf('::');
+          if (sepIdx > 0) {
+            const partyId = rest.slice(0, sepIdx);
+            const rawId = rest.slice(sepIdx + 2);
+            if (rawId) {
+              adminExplicitlyDeletedSellerRowsRef.current.add(`${partyId}::${sessionId}::${rawId}`);
+            }
+          }
+        } else if (r.id.startsWith('agent::')) {
+          const rest = r.id.slice('agent::'.length);
+          const sepIdx = rest.indexOf('::');
+          if (sepIdx > 0) {
+            const agentId = rest.slice(0, sepIdx);
+            const rawId = rest.slice(sepIdx + 2);
+            if (rawId) {
+              adminExplicitlyDeletedAgentRowsRef.current.add(`${agentId}::${sessionId}::${rawId}`);
+            }
           }
         }
       }
       for (const r of afterRows) {
-        if (!r || !r.id || !r.id.startsWith('seller::') || isRowBlank(r)) continue;
-        const rest = r.id.slice('seller::'.length);
-        const sepIdx = rest.indexOf('::');
-        if (sepIdx > 0) {
-          const partyId = rest.slice(0, sepIdx);
-          const rawId = rest.slice(sepIdx + 2);
-          if (rawId) {
-            adminExplicitlyDeletedSellerRowsRef.current.delete(`${partyId}::${sessionId}::${rawId}`);
+        if (!r || !r.id || isRowBlank(r)) continue;
+        if (r.id.startsWith('seller::')) {
+          const rest = r.id.slice('seller::'.length);
+          const sepIdx = rest.indexOf('::');
+          if (sepIdx > 0) {
+            const partyId = rest.slice(0, sepIdx);
+            const rawId = rest.slice(sepIdx + 2);
+            if (rawId) {
+              adminExplicitlyDeletedSellerRowsRef.current.delete(`${partyId}::${sessionId}::${rawId}`);
+            }
+          }
+        } else if (r.id.startsWith('agent::')) {
+          const rest = r.id.slice('agent::'.length);
+          const sepIdx = rest.indexOf('::');
+          if (sepIdx > 0) {
+            const agentId = rest.slice(0, sepIdx);
+            const rawId = rest.slice(sepIdx + 2);
+            if (rawId) {
+              adminExplicitlyDeletedAgentRowsRef.current.delete(`${agentId}::${sessionId}::${rawId}`);
+            }
           }
         }
       }
@@ -6805,8 +7705,26 @@ export default function App() {
     );
   }
 
-  // Route 2: Master / Sub-Master / Client Login (Link, Installed App, or Signed-Out non-Admin)
-  // NEVER falls through to Admin Dashboard unless user is authenticated as Admin.
+  // Route 1A-2: Admin Previewing an Entry Agent Link (1PM / 6PM / 8PM Entry Only)
+  if (cloudSession.kind === 'admin' && authUser && adminPreviewAgent) {
+    return (
+      <AgentEntryPortal
+        key={adminPreviewAgent.agentId}
+        uid={authUser.uid}
+        agencyId={adminPreviewAgent.agencyId}
+        agentId={adminPreviewAgent.agentId}
+        soundEnabled={state.config.soundEnabled}
+        onToggleSound={handleToggleSound}
+        onSignOut={handleCloudSignOut}
+        adminPreviewMode
+        onExitAdminPreview={() => setAdminPreviewAgent(null)}
+        announcement={publicAnnouncement}
+      />
+    );
+  }
+
+  // Route 2: Master / Sub-Master / Client / Agent Link Claim or Sign-In
+  const isLockedToAgentPortal = Boolean(initialUrlLoginParams.agentKey) || devicePortalMode === 'agent';
   const isLockedToSellerPortal = hasUrlLoginTrigger || devicePortalMode === 'seller';
   if (autoClaimBusy && !cloudError) {
     return (
@@ -6819,7 +7737,45 @@ export default function App() {
         />
         <div className="flex items-center gap-2 text-sm font-bold text-slate-700">
           <RefreshCw className="w-4 h-4 animate-spin text-[var(--kk-brand)]" />
-          <span>Opening Seller App...</span>
+          <span>{isLockedToAgentPortal ? 'Opening Entry Sheet...' : 'Opening Seller App...'}</span>
+        </div>
+      </div>
+    );
+  }
+  if (isLockedToAgentPortal && cloudSession.kind === 'none' && authReady && cloudError) {
+    return (
+      <div className="h-full w-full flex flex-col items-center justify-center bg-[var(--kk-canvas)] p-6 text-center">
+        <div className="max-w-md w-full kk-surface-card rounded-3xl p-6 border border-rose-200 dark:border-rose-500/35 shadow-xl space-y-4">
+          <img
+            src="/kk-logo.png"
+            alt="KK Agency"
+            referrerPolicy="no-referrer"
+            className="w-14 h-14 rounded-2xl object-cover shadow-md mx-auto"
+          />
+          <div className="space-y-1">
+            <h2 className="text-base font-extrabold text-slate-950 dark:text-white">
+              Staff Entry Link Unavailable
+            </h2>
+            <p className="text-xs font-medium text-rose-700 dark:text-rose-300">
+              {cloudError}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              AppSounds.tap();
+              if (initialUrlLoginParams.agentKey) {
+                void claimAgentInvite(initialUrlLoginParams.agentKey);
+              } else {
+                setCloudError('');
+                clearLoginQueryParams();
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl kk-brand-gradient text-white text-xs font-extrabold cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Retry</span>
+          </button>
         </div>
       </div>
     );
@@ -6828,8 +7784,9 @@ export default function App() {
     const canCancel = cloudSession.kind === 'admin';
     const showAdminSignIn =
       !isLockedToSellerPortal &&
+      !isLockedToAgentPortal &&
       (initialUrlLoginParams.forceAdmin || devicePortalMode === 'admin');
-    const allowLogoAdminUnlock = !isLockedToSellerPortal;
+    const allowLogoAdminUnlock = !isLockedToSellerPortal && !isLockedToAgentPortal;
     return (
       <SellerLoginView
         busy={cloudBusy}
@@ -6881,6 +7838,22 @@ export default function App() {
         uid={authUser?.uid || ''}
         agencyId={cloudSession.agencyId}
         partyId={cloudSession.partyId}
+        soundEnabled={state.config.soundEnabled}
+        onToggleSound={handleToggleSound}
+        onSignOut={handleCloudSignOut}
+        announcement={publicAnnouncement}
+      />
+    );
+  }
+
+  // Route 1C: Signed-in Entry Agent -> Strictly 1PM / 6PM / 8PM Entry-Only Portal
+  if (cloudSession.kind === 'agent') {
+    return (
+      <AgentEntryPortal
+        key={cloudSession.agentId}
+        uid={authUser?.uid || ''}
+        agencyId={cloudSession.agencyId}
+        agentId={cloudSession.agentId}
         soundEnabled={state.config.soundEnabled}
         onToggleSound={handleToggleSound}
         onSignOut={handleCloudSignOut}
@@ -7347,6 +8320,15 @@ export default function App() {
           onOpenSellerLoginMode={() => {
             setCloudError('');
             setSellerLoginMode(true);
+          }}
+          cloudAgents={cloudAgents}
+          onCreateAgent={handleCreateAgent}
+          onToggleAgentActive={handleToggleAgentActive}
+          onResetAgentKey={handleResetAgentKey}
+          onDeleteAgent={handleDeleteAgent}
+          onPreviewAgent={(agent) => {
+            setSellerIdsOpen(false);
+            setAdminPreviewAgent({ agencyId: agent.agencyId, agentId: agent.agentId });
           }}
         />
       )}

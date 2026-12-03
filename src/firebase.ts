@@ -472,6 +472,8 @@ const FIRESTORE_USAGE_STORAGE_KEY = 'kk_firestore_daily_usage_v1';
 
 export type FirestoreWriteSource =
   | 'sheets'
+  | 'agentSheets'
+  | 'agentSync'
   | 'archives'
   | 'backup'
   | 'agency'

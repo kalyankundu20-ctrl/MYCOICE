@@ -41,6 +41,7 @@ import {
   withNetworkTimeout,
 } from '../firebase';
 import {
+  computeRowQtyAndRange,
   computeSellerBills,
   generatePrizeAndLimitData,
   parseWinningNumbers,
@@ -66,7 +67,7 @@ export const AGENCY_ID = 'kk-main';
 export const BOOTSTRAP_ADMIN_EMAIL = 'kalyankundu20@gmail.com';
 const ADMIN_ACCESS_KEY = 'KK_ADMIN_MASTER_ACCESS_KEY_01';
 
-export type CloudRole = 'admin' | 'master' | 'client';
+export type CloudRole = 'admin' | 'master' | 'client' | 'agent';
 
 export interface CloudUserProfile {
   uid: string;
@@ -172,6 +173,59 @@ export interface CloudPartyInviteDoc {
   ownerUid: string;
   createdByUid: string;
   active: boolean;
+}
+
+export interface CloudAgentDoc {
+  agencyId: string;
+  agentId: string;
+  name: string;
+  ownerUid: string;
+  adminUids: string[];
+  active: boolean;
+  accessKey: string;
+  assignedUid: string;
+  lastOpenedAt?: unknown;
+  openCount?: number;
+}
+
+export interface CloudAgentSheetDoc {
+  agencyId: string;
+  agentId: string;
+  agentName: string;
+  ownerUid: string;
+  adminUids: string[];
+  assignedUid: string;
+  date: string;
+  sellerNames: string[];
+  itemOptions: string[];
+  limitThreshold: number;
+  entries1PM: TicketEntryRow[];
+  entries6PM: TicketEntryRow[];
+  entries8PM: TicketEntryRow[];
+  updatedByUid: string;
+  updatedAt?: unknown;
+}
+
+export interface CloudAgentSyncPreviewDoc {
+  agencyId: string;
+  syncId: string;
+  ownerUid: string;
+  adminUids: string[];
+  date: string;
+  packed1PM: string;
+  packed6PM: string;
+  packed8PM: string;
+  updatedByUid: string;
+  updatedAt?: unknown;
+}
+
+export interface AgentTeamPreviewRow {
+  name: string;
+  item: string;
+  start: string;
+  end: string;
+  qty: number;
+  source: string;
 }
 
 function sanitizeId(raw: string, fallback: string): string {
@@ -444,6 +498,58 @@ export function buildSellerInviteWhatsAppUrl(
   return { message, waUrl };
 }
 
+export function generateAgentAccessKey(agentName: string): string {
+  const slug =
+    agentName
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 8) || 'STAFF';
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let rand = '';
+  const bytes = new Uint8Array(12);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length; i++) {
+      rand += alphabet[bytes[i] % alphabet.length];
+    }
+  } else {
+    for (let i = 0; i < 12; i++) {
+      rand += alphabet[Math.floor(Math.random() * alphabet.length)];
+    }
+  }
+  const key = `ag_${slug}_${rand}`;
+  return key.length >= 16 ? key.slice(0, 48) : `${key}XXXXXX`.slice(0, 20);
+}
+
+export function buildAgentPortalUrl(accessKey: string): string {
+  const clean = (accessKey || '').trim();
+  const baseOrigin = resolvePublicAppOrigin();
+  const url = new URL(`${baseOrigin}/`);
+  if (clean) {
+    url.searchParams.set('agent', clean);
+  }
+  return url.toString();
+}
+
+export function buildAgentInviteWhatsAppUrl(
+  agentName: string,
+  accessKey: string
+): { message: string; waUrl: string } {
+  const link = buildAgentPortalUrl(accessKey);
+  const message = [
+    `*KK Agency — Staff Data Entry Link*`,
+    `Name: *${agentName}*`,
+    `Access: *1PM (Morning), 6PM (Day), 8PM (Evening) Data Entry Only*`,
+    ``,
+    `Direct Entry Link:`,
+    link,
+    ``,
+    `Link open karte hi seedha entry sheet khul jayegi (koi Google login nahi chahiye).`,
+  ].join('\n');
+  const waUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(message)}`;
+  return { message, waUrl };
+}
+
 function sanitizeIsoDate(date: string): string {
   if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)) return date;
   const now = new Date();
@@ -475,11 +581,13 @@ function sanitizeStringList(list: string[], maxLen: number): string[] {
 
 export function sanitizeSheetEntriesForCloud(
   rows: TicketEntryRow[],
-  forcedSellerName?: string
+  forcedSellerName?: string,
+  maxRows = 500
 ): TicketEntryRow[] {
   const out: TicketEntryRow[] = [];
   if (!Array.isArray(rows)) return out;
-  for (let i = 0; i < rows.length && out.length < 500; i++) {
+  const safeMax = Math.max(1, Math.min(1000, maxRows));
+  for (let i = 0; i < rows.length && out.length < safeMax; i++) {
     const r = rows[i];
     if (!r) continue;
     const rawName = String(r.name || '');
@@ -512,6 +620,7 @@ export function sanitizeSheetEntriesForCloud(
 function encodeCompactRowId(rawId: string): string {
   if (rawId.startsWith('admin::gsheet::')) return `~ag:${rawId.slice(15)}`;
   if (rawId.startsWith('gsheet::')) return `~g:${rawId.slice(8)}`;
+  if (rawId.startsWith('agent::')) return `~agnt:${rawId.slice(7)}`;
   if (rawId.startsWith('admin::')) return `~a:${rawId.slice(7)}`;
   if (rawId.startsWith('seller::')) return `~s:${rawId.slice(8)}`;
   return rawId;
@@ -520,6 +629,7 @@ function encodeCompactRowId(rawId: string): string {
 function decodeCompactRowId(rawId: string): string {
   if (rawId.startsWith('~ag:')) return `admin::gsheet::${rawId.slice(4)}`;
   if (rawId.startsWith('~g:')) return `gsheet::${rawId.slice(3)}`;
+  if (rawId.startsWith('~agnt:')) return `agent::${rawId.slice(6)}`;
   if (rawId.startsWith('~a:')) return `admin::${rawId.slice(3)}`;
   if (rawId.startsWith('~s:')) return `seller::${rawId.slice(3)}`;
   return rawId;
@@ -621,6 +731,15 @@ function hydrateCloudSheetDoc(raw: CloudPartySheetDoc): CloudPartySheetDoc {
   };
 }
 
+function hydrateAgentSheetDoc(raw: CloudAgentSheetDoc): CloudAgentSheetDoc {
+  return {
+    ...raw,
+    entries1PM: hydrateCloudRows(raw.entries1PM, ''),
+    entries6PM: hydrateCloudRows(raw.entries6PM, ''),
+    entries8PM: hydrateCloudRows(raw.entries8PM, ''),
+  };
+}
+
 export function serializeSheetEntries(
   e1: TicketEntryRow[],
   e6: TicketEntryRow[],
@@ -679,6 +798,7 @@ export async function loadUserCloudSession(
 ): Promise<
   | { kind: 'admin'; agencyId: string; ownerUid: string }
   | { kind: 'seller'; agencyId: string; partyId: string }
+  | { kind: 'agent'; agencyId: string; agentId: string }
   | { kind: 'none' }
 > {
   // Always keep Bootstrap Admin in Admin Mode so testing a Seller link never traps the Admin
@@ -694,11 +814,14 @@ export async function loadUserCloudSession(
       if (p.role === 'admin') {
         return { kind: 'admin', agencyId: p.agencyId || AGENCY_ID, ownerUid: uid };
       }
-      if (p.role === 'client' || p.role === 'master') {
+      if (p.role === 'client' || p.role === 'master' || p.role === 'agent') {
         const memberPath = `agencies/${p.agencyId}/members/${uid}`;
         try {
           const memberSnap = await getDoc(doc(db, 'agencies', p.agencyId, 'members', uid));
           if (memberSnap.exists() && memberSnap.data()?.active === true) {
+            if (p.role === 'agent') {
+              return { kind: 'agent', agencyId: p.agencyId, agentId: p.partyId };
+            }
             return { kind: 'seller', agencyId: p.agencyId, partyId: p.partyId };
           }
         } catch (err) {
@@ -1960,7 +2083,7 @@ export async function claimSellerAccessKey(
   uid: string,
   rawAccessKey: string,
   userEmail?: string | null
-): Promise<{ agencyId: string; partyId: string; partyName: string }> {
+): Promise<{ agencyId: string; partyId: string; partyName: string; role: CloudRole }> {
   if (userEmail && userEmail.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
     throw new Error(
       'ADMIN_ACCOUNT: Yeh Admin Google account hai. Seller ID kisi dusre Google account (seller ke phone) par login karein, ya Admin IDs modal me "Preview" button use karein.'
@@ -1968,7 +2091,7 @@ export async function claimSellerAccessKey(
   }
   const accessKey = rawAccessKey.trim();
   if (!/^[a-zA-Z0-9_\-]{16,64}$/.test(accessKey)) {
-    throw new Error('INVALID_ID: Seller ID galat hai. Admin se sahi Seller ID ya link maangein.');
+    throw new Error('INVALID_ID: Access ID galat hai. Admin se sahi link maangein.');
   }
 
   const invitePath = `partyInvites/${accessKey}`;
@@ -1999,18 +2122,21 @@ export async function claimSellerAccessKey(
   }
 
   if (!inviteSnap.exists()) {
-    throw new Error('NOT_FOUND: Yeh Seller ID exist nahi karta ya expire ho gaya hai.');
+    throw new Error('NOT_FOUND: Yeh link exist nahi karta ya expire ho gaya hai.');
   }
 
   const invite = inviteSnap.data() as CloudPartyInviteDoc;
   if (!invite.active) {
-    throw new Error('PAUSED: Admin ne is Seller ID ko pause/block kiya hua hai.');
+    throw new Error('PAUSED: Admin ne is link ko pause/block kiya hua hai.');
   }
 
   const agencyId = invite.agencyId;
   const partyId = invite.partyId;
+  const isAgentInvite = invite.role === 'agent';
   const memberRef = docLite(dbLite, 'agencies', agencyId, 'members', uid);
-  const partyRef = docLite(dbLite, 'agencies', agencyId, 'parties', partyId);
+  const targetRef = isAgentInvite
+    ? docLite(dbLite, 'agencies', agencyId, 'agents', partyId)
+    : docLite(dbLite, 'agencies', agencyId, 'parties', partyId);
   const profileRef = docLite(dbLite, 'userProfiles', uid);
 
   let memberExists = false;
@@ -2052,7 +2178,7 @@ export async function claimSellerAccessKey(
     });
   }
 
-  batch.update(partyRef, {
+  batch.update(targetRef, {
     assignedUid: uid,
     updatedAt: serverTimestampLite(),
   });
@@ -2087,10 +2213,14 @@ export async function claimSellerAccessKey(
         'PAUSED_OR_DENIED: Yeh account pause hai ya login permission denied hai. Admin / Master se contact karein.'
       );
     }
-    handleFirestoreError(err, OperationType.WRITE, `agencies/${agencyId}/parties/${partyId}`);
+    handleFirestoreError(
+      err,
+      OperationType.WRITE,
+      isAgentInvite ? `agencies/${agencyId}/agents/${partyId}` : `agencies/${agencyId}/parties/${partyId}`
+    );
   }
 
-  return { agencyId, partyId, partyName: invite.partyName };
+  return { agencyId, partyId, partyName: invite.partyName, role: invite.role };
 }
 
 /**
@@ -6593,6 +6723,771 @@ export async function deleteAdminArchivesByIdCloud(
     );
   }
 }
+
+// ============================================================================
+// ENTRY AGENTS (1PM / 6PM / 8PM Data Entry Only — Real-Time & Zero Duplicate)
+// ============================================================================
+
+export function packRowsForAgentPreview(rows: TicketEntryRow[]): string {
+  if (!Array.isArray(rows) || rows.length === 0) return '[]';
+  const packed: Array<[string, string, string, string, number, string]> = [];
+  let approxChars = 2;
+  for (let i = 0; i < rows.length && packed.length < 1800; i++) {
+    const r = rows[i];
+    if (!r) continue;
+    const start = String(r.start || '').trim();
+    const end = String(r.end || '').trim();
+    const item = String(r.item || '').trim().toUpperCase();
+    const name = String(r.name || '').trim().toUpperCase();
+    const qtyOverride = String(r.qtyOverride || '').trim();
+    if (!start && !end && !qtyOverride) continue;
+    const qty = computeRowQtyAndRange(r).qty;
+    let source = 'ad';
+    const rowId = String(r.id || '');
+    if (rowId.startsWith('agent::')) {
+      const parts = rowId.split('::');
+      source = `ag:${parts[1] || ''}`;
+    } else if (rowId.startsWith('seller::')) {
+      source = 'sl';
+    }
+    const entry: [string, string, string, string, number, string] = [
+      name.slice(0, 40),
+      item.slice(0, 12),
+      start.slice(0, 10),
+      end.slice(0, 10),
+      qty,
+      source.slice(0, 48),
+    ];
+    const est = entry[0].length + entry[1].length + entry[2].length + entry[3].length + entry[5].length + 24;
+    if (approxChars + est > 280000) break;
+    approxChars += est;
+    packed.push(entry);
+  }
+  return JSON.stringify(packed);
+}
+
+export function unpackAgentPreviewString(
+  packed: string | undefined | null,
+  excludeAgentId?: string
+): AgentTeamPreviewRow[] {
+  if (!packed || typeof packed !== 'string') return [];
+  const skipSource = excludeAgentId ? `ag:${excludeAgentId}` : '';
+  try {
+    const parsed = JSON.parse(packed);
+    if (!Array.isArray(parsed)) return [];
+    const out: AgentTeamPreviewRow[] = [];
+    for (let i = 0; i < parsed.length; i++) {
+      const tuple = parsed[i];
+      if (!Array.isArray(tuple) || tuple.length < 5) continue;
+      const source = String(tuple[5] || 'ad');
+      if (skipSource && source === skipSource) continue;
+      out.push({
+        name: String(tuple[0] || ''),
+        item: String(tuple[1] || ''),
+        start: String(tuple[2] || ''),
+        end: String(tuple[3] || ''),
+        qty: Number(tuple[4]) || 0,
+        source,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAgentAccountOnce(
+  agencyId: string,
+  agentId: string
+): Promise<CloudAgentDoc | null> {
+  const cleanAgency = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const cleanAgent = sanitizeId(agentId, '');
+  if (!cleanAgent) return null;
+  try {
+    const snap = await withNetworkTimeout(
+      getDocLite(docLite(dbLite, 'agencies', cleanAgency, 'agents', cleanAgent)),
+      8000
+    );
+    return snap.exists() ? (snap.data() as CloudAgentDoc) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function createAgentAccountCloud(
+  adminUid: string,
+  ownerUid: string,
+  adminUids: string[],
+  agentName: string,
+  date: string,
+  sellerNames: string[],
+  itemOptions: string[],
+  limitThreshold: number
+): Promise<CloudAgentDoc> {
+  const cleanName = (agentName.trim() || 'STAFF').toUpperCase().slice(0, 60);
+  const agentId = sanitizeId(
+    `agent-${cleanName.toLowerCase()}-${Date.now().toString(36)}`,
+    `agent-${Date.now()}`
+  );
+  const accessKey = generateAgentAccessKey(cleanName);
+  const safeAdminUids = adminUids.length > 0 ? adminUids.slice(0, 10) : [ownerUid];
+  const cleanDate = sanitizeIsoDate(date);
+  const cleanSellers = sanitizeStringList(sellerNames, 200);
+  const cleanItems = sanitizeItemOptions(itemOptions);
+  const cleanLimit = sanitizeNumber(limitThreshold, 1, 1000, 10);
+
+  const agentRef = doc(db, 'agencies', AGENCY_ID, 'agents', agentId);
+  const inviteRef = doc(db, 'partyInvites', accessKey);
+  const sheetRef = doc(db, 'agencies', AGENCY_ID, 'agentSheets', agentId);
+
+  const batch = writeBatch(db);
+  batch.set(agentRef, {
+    agencyId: AGENCY_ID,
+    agentId,
+    name: cleanName,
+    ownerUid,
+    adminUids: safeAdminUids,
+    active: true,
+    accessKey,
+    assignedUid: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(inviteRef, {
+    accessKey,
+    agencyId: AGENCY_ID,
+    partyId: agentId,
+    partyName: cleanName,
+    role: 'agent',
+    parentMasterId: '',
+    parentMasterUid: '',
+    ownerUid,
+    createdByUid: adminUid,
+    active: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(sheetRef, {
+    agencyId: AGENCY_ID,
+    agentId,
+    agentName: cleanName,
+    ownerUid,
+    adminUids: safeAdminUids,
+    assignedUid: '',
+    date: cleanDate,
+    sellerNames: cleanSellers,
+    itemOptions: cleanItems,
+    limitThreshold: cleanLimit,
+    entries1PM: [],
+    entries6PM: [],
+    entries8PM: [],
+    updatedByUid: adminUid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `agencies/${AGENCY_ID}/agents/${agentId}`);
+  }
+
+  return {
+    agencyId: AGENCY_ID,
+    agentId,
+    name: cleanName,
+    ownerUid,
+    adminUids: safeAdminUids,
+    active: true,
+    accessKey,
+    assignedUid: '',
+  };
+}
+
+export async function toggleAgentActiveCloud(
+  agent: CloudAgentDoc,
+  nextActive: boolean
+): Promise<void> {
+  const path = `agencies/${agent.agencyId}/agents/${agent.agentId}`;
+  try {
+    await updateDoc(doc(db, 'agencies', agent.agencyId, 'agents', agent.agentId), {
+      active: nextActive,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+  if (agent.accessKey) {
+    try {
+      await updateDoc(doc(db, 'partyInvites', agent.accessKey), {
+        active: nextActive,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-fatal if invite was already replaced
+    }
+  }
+}
+
+export async function resetAgentAccessKeyCloud(
+  adminUid: string,
+  agent: CloudAgentDoc
+): Promise<string> {
+  const newKey = generateAgentAccessKey(agent.name);
+  const agentRef = doc(db, 'agencies', agent.agencyId, 'agents', agent.agentId);
+  const newInviteRef = doc(db, 'partyInvites', newKey);
+  const sheetRef = doc(db, 'agencies', agent.agencyId, 'agentSheets', agent.agentId);
+
+  const batch = writeBatch(db);
+  if (agent.accessKey && agent.accessKey !== newKey) {
+    batch.delete(doc(db, 'partyInvites', agent.accessKey));
+  }
+  batch.set(newInviteRef, {
+    accessKey: newKey,
+    agencyId: agent.agencyId,
+    partyId: agent.agentId,
+    partyName: agent.name,
+    role: 'agent',
+    parentMasterId: '',
+    parentMasterUid: '',
+    ownerUid: agent.ownerUid,
+    createdByUid: adminUid,
+    active: agent.active,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(agentRef, {
+    accessKey: newKey,
+    assignedUid: '',
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `agencies/${agent.agencyId}/agents/${agent.agentId}`);
+  }
+
+  try {
+    await updateDoc(sheetRef, {
+      assignedUid: '',
+      updatedByUid: adminUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal if sheet doc not initialized yet
+  }
+
+  return newKey;
+}
+
+export async function deleteAgentCloud(agent: CloudAgentDoc): Promise<void> {
+  if (agent.accessKey) {
+    try {
+      await deleteDoc(doc(db, 'partyInvites', agent.accessKey));
+    } catch {
+      // Ignore not-found
+    }
+  }
+  try {
+    await deleteDoc(doc(db, 'agencies', agent.agencyId, 'agentSheets', agent.agentId));
+  } catch {
+    // Ignore not-found
+  }
+  const path = `agencies/${agent.agencyId}/agents/${agent.agentId}`;
+  try {
+    await deleteDoc(doc(db, 'agencies', agent.agencyId, 'agents', agent.agentId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeAdminAgents(
+  ownerUid: string,
+  onData: (agents: CloudAgentDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const path = `agencies/${AGENCY_ID}/agents`;
+  const q = query(
+    collection(db, 'agencies', AGENCY_ID, 'agents'),
+    where('ownerUid', '==', ownerUid)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const changed = snap.docChanges().length || snap.docs.length;
+      if (changed > 0) recordFirestoreReadUnits(changed * 512, changed);
+      onData(snap.docs.map((d) => d.data() as CloudAgentDoc));
+    },
+    (err) => {
+      if (onError) onError(err);
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeAdminAgentSheets(
+  ownerUid: string,
+  onData: (sheets: CloudAgentSheetDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const path = `agencies/${AGENCY_ID}/agentSheets`;
+  const q = query(
+    collection(db, 'agencies', AGENCY_ID, 'agentSheets'),
+    where('ownerUid', '==', ownerUid)
+  );
+  let initialDelivered = false;
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sheets = snap.docs.map((d) => hydrateAgentSheetDoc(d.data() as CloudAgentSheetDoc));
+      const changedDocs = snap.docChanges();
+      if (changedDocs.length > 0) {
+        const myUid = auth.currentUser?.uid || '';
+        let approxBytes = 0;
+        let remoteWriteBytes = 0;
+        let remoteWriteCount = 0;
+        for (const ch of changedDocs) {
+          const d = ch.doc.data() as Partial<CloudAgentSheetDoc>;
+          const rowCount =
+            (Array.isArray(d.entries1PM) ? d.entries1PM.length : 0) +
+            (Array.isArray(d.entries6PM) ? d.entries6PM.length : 0) +
+            (Array.isArray(d.entries8PM) ? d.entries8PM.length : 0);
+          const docBytes = rowCount * 60 + 640;
+          approxBytes += docBytes;
+          if (initialDelivered && d.updatedByUid && myUid && d.updatedByUid !== myUid) {
+            remoteWriteBytes += docBytes;
+            remoteWriteCount += 1;
+          }
+        }
+        recordFirestoreReadUnits(approxBytes, changedDocs.length);
+        if (remoteWriteCount > 0) {
+          recordFirestoreWriteUnits(remoteWriteBytes, remoteWriteCount, 'agentSheets');
+        }
+      }
+      initialDelivered = true;
+      onData(sheets);
+    },
+    (err) => {
+      if (onError) onError(err);
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function fetchAdminAgentsAndSheetsOnce(
+  ownerUid: string,
+  agencyId = AGENCY_ID
+): Promise<{ agents: CloudAgentDoc[]; sheets: CloudAgentSheetDoc[] }> {
+  const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const [agentsSnap, sheetsSnap] = await Promise.all([
+    getDocs(
+      query(
+        collection(db, 'agencies', cleanAgencyId, 'agents'),
+        where('ownerUid', '==', ownerUid)
+      )
+    ),
+    getDocs(
+      query(
+        collection(db, 'agencies', cleanAgencyId, 'agentSheets'),
+        where('ownerUid', '==', ownerUid)
+      )
+    ),
+  ]);
+  return {
+    agents: agentsSnap.docs.map((d) => d.data() as CloudAgentDoc),
+    sheets: sheetsSnap.docs.map((d) => hydrateAgentSheetDoc(d.data() as CloudAgentSheetDoc)),
+  };
+}
+
+export async function pushAdminAgentSheetSyncCloud(
+  adminUid: string,
+  ownerUid: string,
+  adminUids: string[],
+  agent: CloudAgentDoc,
+  date: string,
+  sellerNames: string[],
+  itemOptions: string[],
+  limitThreshold: number,
+  entries1PM: TicketEntryRow[],
+  entries6PM: TicketEntryRow[],
+  entries8PM: TicketEntryRow[],
+  sheetExists: boolean,
+  changedSessions?: SessionId[]
+): Promise<void> {
+  const path = `agencies/${agent.agencyId}/agentSheets/${agent.agentId}`;
+  const sheetRef = doc(db, 'agencies', agent.agencyId, 'agentSheets', agent.agentId);
+  const cleanDate = sanitizeIsoDate(date);
+  const safeAdminUids = adminUids.length > 0 ? adminUids.slice(0, 10) : [ownerUid];
+  const cleanSellers = sanitizeStringList(sellerNames, 200);
+  const cleanItems = sanitizeItemOptions(itemOptions);
+  const cleanLimit = sanitizeNumber(limitThreshold, 1, 1000, 10);
+  const cleanName = (agent.name.trim() || 'STAFF').slice(0, 60);
+
+  const e1 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries1PM, undefined, 1000));
+  const e6 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries6PM, undefined, 1000));
+  const e8 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries8PM, undefined, 1000));
+
+  const targetSessions =
+    changedSessions && changedSessions.length > 0
+      ? changedSessions
+      : (['1PM', '6PM', '8PM'] as SessionId[]);
+
+  const buildUpdatePatch = (): Record<string, unknown> => {
+    const patch: Record<string, unknown> = {
+      agentName: cleanName,
+      adminUids: safeAdminUids,
+      assignedUid: agent.assignedUid || '',
+      date: cleanDate,
+      sellerNames: cleanSellers,
+      itemOptions: cleanItems,
+      limitThreshold: cleanLimit,
+      updatedByUid: adminUid,
+      updatedAt: serverTimestamp(),
+    };
+    if (targetSessions.includes('1PM')) patch.entries1PM = e1;
+    if (targetSessions.includes('6PM')) patch.entries6PM = e6;
+    if (targetSessions.includes('8PM')) patch.entries8PM = e8;
+    return patch;
+  };
+
+  const buildCreatePayload = () => ({
+    agencyId: agent.agencyId,
+    agentId: agent.agentId,
+    agentName: cleanName,
+    ownerUid,
+    adminUids: safeAdminUids,
+    assignedUid: agent.assignedUid || '',
+    date: cleanDate,
+    sellerNames: cleanSellers,
+    itemOptions: cleanItems,
+    limitThreshold: cleanLimit,
+    entries1PM: e1,
+    entries6PM: e6,
+    entries8PM: e8,
+    updatedByUid: adminUid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  let resolvedExists = sheetExists;
+  try {
+    if (!resolvedExists) {
+      try {
+        const snap = await getDoc(sheetRef);
+        resolvedExists = snap.exists();
+      } catch {
+        // Proceed with create attempt
+      }
+    }
+    if (resolvedExists) {
+      try {
+        await updateDoc(sheetRef, buildUpdatePatch());
+      } catch (updateErr) {
+        const code =
+          typeof updateErr === 'object' && updateErr !== null && 'code' in updateErr
+            ? String((updateErr as { code?: unknown }).code || '')
+            : '';
+        const msg = updateErr instanceof Error ? updateErr.message : String(updateErr);
+        if (code === 'not-found' || msg.includes('No document to update')) {
+          resolvedExists = false;
+          await setDoc(sheetRef, buildCreatePayload());
+        } else {
+          throw updateErr;
+        }
+      }
+    } else {
+      await setDoc(sheetRef, buildCreatePayload());
+    }
+    const approxBytes = (e1.length + e6.length + e8.length) * 60 + 640;
+    recordFirestoreWriteUnits(approxBytes, 1, 'agentSheets');
+  } catch (err) {
+    handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function syncAdminAgentPreviewCloud(
+  adminUid: string,
+  ownerUid: string,
+  adminUids: string[],
+  date: string,
+  entriesBySession: Record<SessionId, TicketEntryRow[]>,
+  agencyId = AGENCY_ID
+): Promise<void> {
+  if (isFirestoreQuotaCooldownActive()) return;
+  const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const path = `agencies/${cleanAgencyId}/agentSync/preview`;
+  const previewRef = doc(db, 'agencies', cleanAgencyId, 'agentSync', 'preview');
+  const cleanDate = sanitizeIsoDate(date);
+  const safeAdminUids = adminUids.length > 0 ? adminUids.slice(0, 10) : [ownerUid];
+  const packed1PM = packRowsForAgentPreview(entriesBySession['1PM'] || []);
+  const packed6PM = packRowsForAgentPreview(entriesBySession['6PM'] || []);
+  const packed8PM = packRowsForAgentPreview(entriesBySession['8PM'] || []);
+
+  try {
+    try {
+      await updateDoc(previewRef, {
+        adminUids: safeAdminUids,
+        date: cleanDate,
+        packed1PM,
+        packed6PM,
+        packed8PM,
+        updatedByUid: adminUid,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (updateErr) {
+      const code =
+        typeof updateErr === 'object' && updateErr !== null && 'code' in updateErr
+          ? String((updateErr as { code?: unknown }).code || '')
+          : '';
+      const msg = updateErr instanceof Error ? updateErr.message : String(updateErr);
+      if (code === 'not-found' || msg.includes('No document to update')) {
+        await setDoc(previewRef, {
+          agencyId: cleanAgencyId,
+          syncId: 'preview',
+          ownerUid,
+          adminUids: safeAdminUids,
+          date: cleanDate,
+          packed1PM,
+          packed6PM,
+          packed8PM,
+          updatedByUid: adminUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        throw updateErr;
+      }
+    }
+    const approxBytes = packed1PM.length + packed6PM.length + packed8PM.length + 512;
+    recordFirestoreWriteUnits(approxBytes, 1, 'agentSync');
+  } catch (err) {
+    if (isFirestoreQuotaExceededError(err)) {
+      markFirestoreQuotaExceeded();
+      return;
+    }
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeAgentPortal(
+  agencyId: string,
+  agentId: string,
+  callbacks: {
+    onAgency: (agency: CloudAgencyDoc | null) => void;
+    onAgent: (agent: CloudAgentDoc | null) => void;
+    onSheet: (sheet: CloudAgentSheetDoc | null) => void;
+    onPreview: (preview: CloudAgentSyncPreviewDoc | null) => void;
+    onAccessRevoked: (reason: string) => void;
+  }
+): () => void {
+  const unsubAgency = onSnapshot(
+    doc(db, 'agencies', agencyId),
+    (snap) => {
+      callbacks.onAgency(snap.exists() ? (snap.data() as CloudAgencyDoc) : null);
+    },
+    (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+        callbacks.onAccessRevoked('Admin ne aapka Entry Agent link pause ya remove kar diya hai.');
+        return;
+      }
+      handleFirestoreError(err, OperationType.GET, `agencies/${agencyId}`);
+    }
+  );
+
+  const unsubAgent = onSnapshot(
+    doc(db, 'agencies', agencyId, 'agents', agentId),
+    (snap) => {
+      if (!snap.exists()) {
+        callbacks.onAgent(null);
+        callbacks.onAccessRevoked('Yeh Entry Agent link agency mein nahi mila.');
+        return;
+      }
+      const a = snap.data() as CloudAgentDoc;
+      if (!a.active) {
+        callbacks.onAccessRevoked('Admin ne aapka Entry Agent link abhi pause kiya hua hai.');
+        return;
+      }
+      callbacks.onAgent(a);
+    },
+    (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+        callbacks.onAccessRevoked('Admin ne aapka Entry Agent link pause ya reset kar diya hai.');
+        return;
+      }
+      handleFirestoreError(err, OperationType.GET, `agencies/${agencyId}/agents/${agentId}`);
+    }
+  );
+
+  const unsubSheet = onSnapshot(
+    doc(db, 'agencies', agencyId, 'agentSheets', agentId),
+    (snap) => {
+      callbacks.onSheet(
+        snap.exists() ? hydrateAgentSheetDoc(snap.data() as CloudAgentSheetDoc) : null
+      );
+    },
+    (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+        callbacks.onAccessRevoked('Entry sheet access paused by Admin.');
+        return;
+      }
+      handleFirestoreError(err, OperationType.GET, `agencies/${agencyId}/agentSheets/${agentId}`);
+    }
+  );
+
+  const unsubPreview = onSnapshot(
+    doc(db, 'agencies', agencyId, 'agentSync', 'preview'),
+    (snap) => {
+      callbacks.onPreview(snap.exists() ? (snap.data() as CloudAgentSyncPreviewDoc) : null);
+    },
+    (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('permission') || msg.includes('PERMISSION_DENIED') || msg.includes('not-found')) {
+        callbacks.onPreview(null);
+        return;
+      }
+      handleFirestoreError(err, OperationType.GET, `agencies/${agencyId}/agentSync/preview`);
+    }
+  );
+
+  return () => {
+    unsubAgency();
+    unsubAgent();
+    unsubSheet();
+    unsubPreview();
+  };
+}
+
+export async function recordAgentAppOpen(
+  agencyId: string,
+  agentId: string,
+  nextOpenCount: number
+): Promise<void> {
+  if (isFirestoreQuotaCooldownActive()) return;
+  const cleanAgency = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const cleanAgent = sanitizeId(agentId, '');
+  if (!cleanAgent || !auth.currentUser) return;
+  const safeCount = Math.max(1, Math.min(1_000_000, Math.floor(Number(nextOpenCount) || 1)));
+  try {
+    await updateDoc(doc(db, 'agencies', cleanAgency, 'agents', cleanAgent), {
+      lastOpenedAt: serverTimestamp(),
+      openCount: safeCount,
+      updatedAt: serverTimestamp(),
+    });
+    recordFirestoreWriteUnits(768, 1, 'presence');
+  } catch (err) {
+    if (isFirestoreQuotaExceededError(err)) {
+      markFirestoreQuotaExceeded();
+    }
+  }
+}
+
+export async function saveAgentOwnSheet(
+  agentUid: string,
+  agencyId: string,
+  agent: CloudAgentDoc,
+  date: string,
+  sellerNames: string[],
+  itemOptions: string[],
+  limitThreshold: number,
+  entries1PM: TicketEntryRow[],
+  entries6PM: TicketEntryRow[],
+  entries8PM: TicketEntryRow[],
+  sheetExists: boolean,
+  changedSessions?: SessionId[]
+): Promise<void> {
+  const path = `agencies/${agencyId}/agentSheets/${agent.agentId}`;
+  const sheetRef = doc(db, 'agencies', agencyId, 'agentSheets', agent.agentId);
+  const activeUid = auth.currentUser?.uid || agentUid;
+  const isSelfAgent = Boolean(activeUid && agent.assignedUid && activeUid === agent.assignedUid);
+  const cleanDate = sanitizeIsoDate(date);
+  const e1 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries1PM, undefined, 1000));
+  const e6 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries6PM, undefined, 1000));
+  const e8 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries8PM, undefined, 1000));
+
+  const targetSessions =
+    changedSessions && changedSessions.length > 0
+      ? changedSessions
+      : (['1PM', '6PM', '8PM'] as SessionId[]);
+
+  const buildUpdatePatch = (): Record<string, unknown> => {
+    const patch: Record<string, unknown> = {
+      updatedByUid: activeUid,
+      updatedAt: serverTimestamp(),
+    };
+    if (isSelfAgent) {
+      patch.assignedUid = activeUid;
+    }
+    if (targetSessions.includes('1PM')) patch.entries1PM = e1;
+    if (targetSessions.includes('6PM')) patch.entries6PM = e6;
+    if (targetSessions.includes('8PM')) patch.entries8PM = e8;
+    return patch;
+  };
+
+  const buildCreatePayload = () => {
+    const safeAdminUids =
+      Array.isArray(agent.adminUids) && agent.adminUids.length > 0
+        ? agent.adminUids.slice(0, 10)
+        : [agent.ownerUid];
+    return {
+      agencyId,
+      agentId: agent.agentId,
+      agentName: (agent.name || 'STAFF').slice(0, 60),
+      ownerUid: agent.ownerUid,
+      adminUids: safeAdminUids,
+      assignedUid: isSelfAgent ? activeUid : agent.assignedUid || activeUid,
+      date: cleanDate,
+      sellerNames: sanitizeStringList(sellerNames, 200),
+      itemOptions: sanitizeItemOptions(itemOptions),
+      limitThreshold: sanitizeNumber(limitThreshold, 1, 1000, 10),
+      entries1PM: e1,
+      entries6PM: e6,
+      entries8PM: e8,
+      updatedByUid: activeUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+  };
+
+  let resolvedExists = sheetExists;
+  try {
+    if (!resolvedExists) {
+      try {
+        const snap = await getDoc(sheetRef);
+        resolvedExists = snap.exists();
+      } catch {
+        // Proceed with create attempt
+      }
+    }
+    if (resolvedExists) {
+      try {
+        await updateDoc(sheetRef, buildUpdatePatch());
+      } catch (updateErr) {
+        const code =
+          typeof updateErr === 'object' && updateErr !== null && 'code' in updateErr
+            ? String((updateErr as { code?: unknown }).code || '')
+            : '';
+        const msg = updateErr instanceof Error ? updateErr.message : String(updateErr);
+        if (code === 'not-found' || msg.includes('No document to update')) {
+          resolvedExists = false;
+          await setDoc(sheetRef, buildCreatePayload());
+        } else {
+          throw updateErr;
+        }
+      }
+    } else {
+      await setDoc(sheetRef, buildCreatePayload());
+    }
+    const approxBytes = (e1.length + e6.length + e8.length) * 60 + 640;
+    recordFirestoreWriteUnits(approxBytes, 1, 'agentSheets');
+  } catch (err) {
+    handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
 
 
 

@@ -1,0 +1,1374 @@
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Loader2,
+  Lock,
+  LogOut,
+  RefreshCw,
+  Search,
+  Users,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createBlankRows, createEmptyAppState, createEmptyRow } from '../data/initialState';
+import {
+  formatDateDDMMYYYY,
+  processSessionRows,
+} from '../engine/calculations';
+import {
+  clearFirestoreQuotaCooldown,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaExceededError,
+  markFirestoreQuotaExceeded,
+} from '../firebase';
+import {
+  AgentTeamPreviewRow,
+  CloudAgencyDoc,
+  CloudAgentDoc,
+  CloudAgentSheetDoc,
+  CloudAgentSyncPreviewDoc,
+  CloudPublicAnnouncement,
+  fetchAgentAccountOnce,
+  getFirestoreTimestampMs,
+  recordAgentAppOpen,
+  sanitizeSheetEntriesForCloud,
+  saveAgentOwnSheet,
+  serializeSheetEntries,
+  subscribeAgentPortal,
+  unpackAgentPreviewString,
+} from '../services/cloudSync';
+import {
+  AgencyConfig,
+  SessionComputation,
+  SessionId,
+  TicketEntryRow,
+} from '../types/ledger';
+import { AppSounds } from '../utils/sound';
+import { applyDocumentTheme } from '../utils/theme';
+import { AnnouncementBanner } from './AnnouncementBanner';
+import { AuroraLiveBackdrop } from './AuroraLiveBackdrop';
+import { SessionSheetView } from './SessionSheetView';
+
+interface AgentPortalBootCache {
+  agency: CloudAgencyDoc | null;
+  agent: CloudAgentDoc | null;
+  entries: Record<SessionId, TicketEntryRow[]>;
+  sellerNames: string[];
+  itemOptions: string[];
+  limitThreshold: number;
+  date: string;
+  savedAt: number;
+  hasUnsavedLocal?: boolean;
+}
+
+function getAgentBootCacheKey(agencyId: string, agentId: string): string {
+  return `kk-agent-portal-boot-v1:${agencyId}:${agentId}`;
+}
+
+function readAgentBootCache(agencyId: string, agentId: string): AgentPortalBootCache | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(getAgentBootCacheKey(agencyId, agentId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AgentPortalBootCache>;
+    if (!parsed || !parsed.agent) return null;
+    return {
+      agency: parsed.agency ?? null,
+      agent: parsed.agent,
+      entries: {
+        '1PM':
+          Array.isArray(parsed.entries?.['1PM']) && parsed.entries['1PM'].length > 0
+            ? parsed.entries['1PM']
+            : createBlankRows(1),
+        '6PM':
+          Array.isArray(parsed.entries?.['6PM']) && parsed.entries['6PM'].length > 0
+            ? parsed.entries['6PM']
+            : createBlankRows(1),
+        '8PM':
+          Array.isArray(parsed.entries?.['8PM']) && parsed.entries['8PM'].length > 0
+            ? parsed.entries['8PM']
+            : createBlankRows(1),
+      },
+      sellerNames: Array.isArray(parsed.sellerNames) ? parsed.sellerNames : [],
+      itemOptions: Array.isArray(parsed.itemOptions) && parsed.itemOptions.length > 0
+        ? parsed.itemOptions
+        : ['M5', 'M10', 'M15', 'M20', 'D5', 'D10', 'D15', 'D20', 'E5', 'E10', 'E15', 'E20'],
+      limitThreshold: typeof parsed.limitThreshold === 'number' ? parsed.limitThreshold : 10,
+      date: typeof parsed.date === 'string' ? parsed.date : parsed.agency?.date || '',
+      savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+      hasUnsavedLocal: Boolean(parsed.hasUnsavedLocal),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeAgentBootCache(
+  agencyId: string,
+  agentId: string,
+  cache: Omit<AgentPortalBootCache, 'savedAt'>
+) {
+  if (typeof window === 'undefined' || !cache.agent) return;
+  try {
+    const payload: AgentPortalBootCache = {
+      ...cache,
+      savedAt: Date.now(),
+    };
+    window.localStorage.setItem(getAgentBootCacheKey(agencyId, agentId), JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function isRowBlank(r: TicketEntryRow): boolean {
+  return (
+    !r.name.trim() &&
+    !r.item.trim() &&
+    !r.start.trim() &&
+    !r.end.trim() &&
+    !r.qtyOverride.trim() &&
+    !r.rangeOverride.trim()
+  );
+}
+
+function normalizeAgentRows(rows: TicketEntryRow[]): TicketEntryRow[] {
+  const nonBlank = (Array.isArray(rows) ? rows : []).filter((r) => !isRowBlank(r));
+  return [...nonBlank, createEmptyRow()];
+}
+
+interface AgentEntryPortalProps {
+  uid: string;
+  agencyId: string;
+  agentId: string;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
+  onSignOut: () => Promise<void>;
+  adminPreviewMode?: boolean;
+  onExitAdminPreview?: () => void;
+  announcement?: CloudPublicAnnouncement | null;
+}
+
+const AGENT_SESSION_TABS: Array<{ id: SessionId; label: string; shortLabel: string }> = [
+  { id: '1PM', label: '1PM Morning', shortLabel: '1PM' },
+  { id: '6PM', label: '6PM Day', shortLabel: '6PM' },
+  { id: '8PM', label: '8PM Evening', shortLabel: '8PM' },
+];
+
+export function AgentEntryPortal({
+  uid,
+  agencyId,
+  agentId,
+  soundEnabled,
+  onToggleSound,
+  onSignOut,
+  adminPreviewMode = false,
+  onExitAdminPreview,
+  announcement = null,
+}: AgentEntryPortalProps) {
+  const initialBootCache = useMemo(
+    () => readAgentBootCache(agencyId, agentId),
+    [agencyId, agentId]
+  );
+
+  const [activeSession, setActiveSession] = useState<SessionId>('1PM');
+  const [agency, setAgency] = useState<CloudAgencyDoc | null>(() => initialBootCache?.agency ?? null);
+  const [agent, setAgent] = useState<CloudAgentDoc | null>(() => initialBootCache?.agent ?? null);
+  const [sheetExists, setSheetExists] = useState(false);
+  const [sheetHydrated, setSheetHydrated] = useState(false);
+  const [sellerNames, setSellerNames] = useState<string[]>(
+    () => initialBootCache?.sellerNames ?? []
+  );
+  const [itemOptions, setItemOptions] = useState<string[]>(
+    () =>
+      initialBootCache?.itemOptions ?? [
+        'M5', 'M10', 'M15', 'M20',
+        'D5', 'D10', 'D15', 'D20',
+        'E5', 'E10', 'E15', 'E20',
+      ]
+  );
+  const [limitThreshold, setLimitThreshold] = useState<number>(
+    () => initialBootCache?.limitThreshold ?? 10
+  );
+  const [previewDoc, setPreviewDoc] = useState<CloudAgentSyncPreviewDoc | null>(null);
+  const [loading, setLoading] = useState(() => !initialBootCache?.agent);
+  const [revokedReason, setRevokedReason] = useState('');
+  const [portalRetryNonce, setPortalRetryNonce] = useState(0);
+  const [syncState, setSyncState] = useState<'synced' | 'saving' | 'error'>('synced');
+  const [syncErrorMsg, setSyncErrorMsg] = useState<string>('');
+  const [teamPanelOpen, setTeamPanelOpen] = useState(false);
+  const [teamSearch, setTeamSearch] = useState('');
+
+  const [entries, setEntries] = useState<Record<SessionId, TicketEntryRow[]>>(
+    () =>
+      initialBootCache?.entries ?? {
+        '1PM': createBlankRows(1),
+        '6PM': createBlankRows(1),
+        '8PM': createBlankRows(1),
+      }
+  );
+  const [recentlyPastedIds, setRecentlyPastedIds] = useState<Record<SessionId, string[]>>({
+    '1PM': [],
+    '6PM': [],
+    '8PM': [],
+  });
+  const [sessionHistory, setSessionHistory] = useState<
+    Record<SessionId, { undo: TicketEntryRow[][]; redo: TicketEntryRow[][] }>
+  >({
+    '1PM': { undo: [], redo: [] },
+    '6PM': { undo: [], redo: [] },
+    '8PM': { undo: [], redo: [] },
+  });
+
+  const agencyRef = useRef<CloudAgencyDoc | null>(agency);
+  agencyRef.current = agency;
+  const agentRef = useRef<CloudAgentDoc | null>(agent);
+  agentRef.current = agent;
+  const sheetExistsRef = useRef(sheetExists);
+  sheetExistsRef.current = sheetExists;
+  const sellerNamesRef = useRef(sellerNames);
+  sellerNamesRef.current = sellerNames;
+  const itemOptionsRef = useRef(itemOptions);
+  itemOptionsRef.current = itemOptions;
+  const limitThresholdRef = useRef(limitThreshold);
+  limitThresholdRef.current = limitThreshold;
+
+  const dirtyLocalRef = useRef(Boolean(initialBootCache?.hasUnsavedLocal));
+  const lastLocalEditAtRef = useRef<number>(
+    initialBootCache?.hasUnsavedLocal ? initialBootCache.savedAt || Date.now() : 0
+  );
+  const lastSerializedRef = useRef('');
+  const entriesDateRef = useRef<string>(
+    initialBootCache?.date || initialBootCache?.agency?.date || ''
+  );
+  const pendingSaveTimerRef = useRef<number | null>(null);
+  const autoRetryTimerRef = useRef<number | null>(null);
+  const retryAttemptRef = useRef<number>(0);
+  const pendingDirtySessionsRef = useRef<Set<SessionId>>(new Set());
+  const inFlightSaveRef = useRef<boolean>(false);
+  const queuedFlushAfterFlightRef = useRef<boolean>(false);
+  const latestEntriesRef = useRef<Record<SessionId, TicketEntryRow[]>>(entries);
+  latestEntriesRef.current = entries;
+
+  const recordedAppOpenForRef = useRef<string>('');
+  const lastLoadedAgentKeyRef = useRef<string>('');
+
+  // Apply Agency theme cleanly whenever agency doc updates
+  useEffect(() => {
+    applyDocumentTheme(agency?.theme);
+  }, [agency?.theme]);
+
+  // Persist boot cache locally for zero-flash reloads
+  useEffect(() => {
+    if (!agent) return;
+    writeAgentBootCache(agencyId, agentId, {
+      agency,
+      agent,
+      entries,
+      sellerNames,
+      itemOptions,
+      limitThreshold,
+      date: entriesDateRef.current || agency?.date || '',
+      hasUnsavedLocal: dirtyLocalRef.current,
+    });
+  }, [agencyId, agentId, agency, agent, entries, sellerNames, itemOptions, limitThreshold, syncState]);
+
+  // Record live app open once per portal session
+  useEffect(() => {
+    if (adminPreviewMode || !agent || !uid) return;
+    if (agent.assignedUid !== uid) return;
+    const marker = `${agencyId}:${agentId}:${uid}`;
+    if (recordedAppOpenForRef.current === marker) return;
+    recordedAppOpenForRef.current = marker;
+    void recordAgentAppOpen(agencyId, agentId, (agent.openCount || 0) + 1);
+  }, [adminPreviewMode, agencyId, agentId, agent, uid]);
+
+  // Real-time cloud subscriptions
+  useEffect(() => {
+    const agentKey = `${agencyId}:${agentId}`;
+    const isAgentSwitch = lastLoadedAgentKeyRef.current !== agentKey;
+    if (isAgentSwitch) {
+      lastLoadedAgentKeyRef.current = agentKey;
+      const cached = readAgentBootCache(agencyId, agentId);
+      setRevokedReason('');
+      setSheetExists(false);
+      setSheetHydrated(false);
+      setActiveSession('1PM');
+      if (cached?.agent) {
+        setAgency(cached.agency);
+        setAgent(cached.agent);
+        setEntries(cached.entries);
+        setSellerNames(cached.sellerNames);
+        setItemOptions(cached.itemOptions);
+        setLimitThreshold(cached.limitThreshold);
+        latestEntriesRef.current = cached.entries;
+        entriesDateRef.current = cached.date || cached.agency?.date || '';
+        setLoading(false);
+        dirtyLocalRef.current = Boolean(cached.hasUnsavedLocal);
+        lastLocalEditAtRef.current = cached.hasUnsavedLocal ? cached.savedAt || Date.now() : 0;
+        if (cached.hasUnsavedLocal) {
+          setSyncState('error');
+          setSyncErrorMsg('Pichhli entries phone me safe hain — cloud par bhejne ke liye Retry dabayein.');
+        }
+      } else {
+        const blank = {
+          '1PM': createBlankRows(1),
+          '6PM': createBlankRows(1),
+          '8PM': createBlankRows(1),
+        };
+        setAgent(null);
+        setEntries(blank);
+        latestEntriesRef.current = blank;
+        entriesDateRef.current = '';
+        setLoading(true);
+        dirtyLocalRef.current = false;
+        lastLocalEditAtRef.current = 0;
+      }
+      setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
+      setSessionHistory({
+        '1PM': { undo: [], redo: [] },
+        '6PM': { undo: [], redo: [] },
+        '8PM': { undo: [], redo: [] },
+      });
+      lastSerializedRef.current = '';
+      pendingDirtySessionsRef.current.clear();
+    }
+
+    if (!uid) return;
+
+    let cancelled = false;
+    let receivedAgent = false;
+
+    const handleAgencyDoc = (docData: CloudAgencyDoc | null) => {
+      if (!docData) {
+        setAgency(null);
+        return;
+      }
+      setAgency(docData);
+      if (Array.isArray(docData.itemOptions) && docData.itemOptions.length > 0) {
+        setItemOptions(docData.itemOptions);
+      }
+      if (typeof docData.limitThreshold === 'number' && docData.limitThreshold >= 1) {
+        setLimitThreshold(docData.limitThreshold);
+      }
+    };
+
+    const handleAgentDoc = (agentDoc: CloudAgentDoc | null) => {
+      receivedAgent = true;
+      setAgent(agentDoc);
+      if (agentDoc) {
+        setRevokedReason('');
+      }
+      setLoading(false);
+    };
+
+    const handleSheetDoc = (sheetDoc: CloudAgentSheetDoc | null) => {
+      setSheetExists(Boolean(sheetDoc));
+      setSheetHydrated(true);
+      if (!sheetDoc) return;
+
+      if (Array.isArray(sheetDoc.sellerNames)) {
+        setSellerNames(sheetDoc.sellerNames);
+      }
+      if (Array.isArray(sheetDoc.itemOptions) && sheetDoc.itemOptions.length > 0) {
+        setItemOptions(sheetDoc.itemOptions);
+      }
+      if (typeof sheetDoc.limitThreshold === 'number' && sheetDoc.limitThreshold >= 1) {
+        setLimitThreshold(sheetDoc.limitThreshold);
+      }
+
+      const next1 = normalizeAgentRows(sheetDoc.entries1PM || []);
+      const next6 = normalizeAgentRows(sheetDoc.entries6PM || []);
+      const next8 = normalizeAgentRows(sheetDoc.entries8PM || []);
+      const sig = serializeSheetEntries(
+        sanitizeSheetEntriesForCloud(next1, undefined, 1000),
+        sanitizeSheetEntriesForCloud(next6, undefined, 1000),
+        sanitizeSheetEntriesForCloud(next8, undefined, 1000)
+      );
+      const emptySig = serializeSheetEntries([], [], []);
+      const isRemoteEmpty = sig === emptySig;
+      const localEntriesDate = entriesDateRef.current || agencyRef.current?.date || '';
+      const sheetUpdatedMs = getFirestoreTimestampMs(sheetDoc.updatedAt);
+      const agentEditedAfterClear =
+        dirtyLocalRef.current &&
+        lastLocalEditAtRef.current > 0 &&
+        (!sheetUpdatedMs || lastLocalEditAtRef.current > sheetUpdatedMs);
+
+      const isClearedNewDayByAdmin =
+        sheetDoc.updatedByUid !== uid &&
+        isRemoteEmpty &&
+        !agentEditedAfterClear &&
+        Boolean(localEntriesDate && sheetDoc.date && sheetDoc.date > localEntriesDate);
+
+      if (isClearedNewDayByAdmin) {
+        if (pendingSaveTimerRef.current !== null) {
+          window.clearTimeout(pendingSaveTimerRef.current);
+          pendingSaveTimerRef.current = null;
+        }
+        if (autoRetryTimerRef.current !== null) {
+          window.clearTimeout(autoRetryTimerRef.current);
+          autoRetryTimerRef.current = null;
+        }
+        pendingDirtySessionsRef.current.clear();
+        dirtyLocalRef.current = false;
+        lastLocalEditAtRef.current = 0;
+        queuedFlushAfterFlightRef.current = false;
+        lastSerializedRef.current = sig;
+        entriesDateRef.current = sheetDoc.date;
+        const blankNext: Record<SessionId, TicketEntryRow[]> = {
+          '1PM': next1,
+          '6PM': next6,
+          '8PM': next8,
+        };
+        latestEntriesRef.current = blankNext;
+        setEntries(blankNext);
+        setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
+        setSessionHistory({
+          '1PM': { undo: [], redo: [] },
+          '6PM': { undo: [], redo: [] },
+          '8PM': { undo: [], redo: [] },
+        });
+        setSyncState('synced');
+        setSyncErrorMsg('');
+        return;
+      }
+
+      // Skip clobbering unsaved local edits while flush completes
+      if (dirtyLocalRef.current) return;
+      if (sig === lastSerializedRef.current && sheetDoc.date === entriesDateRef.current) return;
+
+      lastSerializedRef.current = sig;
+      if (sheetDoc.date) {
+        entriesDateRef.current = sheetDoc.date;
+      }
+      const nextEntries: Record<SessionId, TicketEntryRow[]> = {
+        '1PM': next1,
+        '6PM': next6,
+        '8PM': next8,
+      };
+      latestEntriesRef.current = nextEntries;
+      setEntries(nextEntries);
+    };
+
+    const unsub = subscribeAgentPortal(agencyId, agentId, {
+      onAgency: handleAgencyDoc,
+      onAgent: handleAgentDoc,
+      onSheet: handleSheetDoc,
+      onPreview: (prev) => setPreviewDoc(prev),
+      onAccessRevoked: (reason) => {
+        setRevokedReason(reason);
+        setLoading(false);
+      },
+    });
+
+    const fallbackTimer = window.setTimeout(() => {
+      if (cancelled || receivedAgent) return;
+      void fetchAgentAccountOnce(agencyId, agentId).then((fetched) => {
+        if (cancelled || receivedAgent || !fetched) return;
+        if (!fetched.active) {
+          setRevokedReason('Admin ne aapka Entry Agent link abhi pause kiya hua hai.');
+          setLoading(false);
+          return;
+        }
+        handleAgentDoc(fetched);
+      });
+    }, 3500);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(fallbackTimer);
+      unsub();
+    };
+  }, [agencyId, agentId, uid, portalRetryNonce]);
+
+  const flushCloudSave = useCallback(
+    async (nextEntries: Record<SessionId, TicketEntryRow[]>, targetSessionId?: SessionId) => {
+      const currentAgency = agencyRef.current;
+      const currentAgent = agentRef.current;
+      if (!currentAgency || !currentAgent) return;
+
+      if (targetSessionId) {
+        pendingDirtySessionsRef.current.add(targetSessionId);
+      }
+
+      if (inFlightSaveRef.current) {
+        queuedFlushAfterFlightRef.current = true;
+        return;
+      }
+
+      const dirtySessions: SessionId[] =
+        pendingDirtySessionsRef.current.size > 0
+          ? Array.from(pendingDirtySessionsRef.current)
+          : (['1PM', '6PM', '8PM'] as SessionId[]);
+
+      const clean1 = sanitizeSheetEntriesForCloud(nextEntries['1PM'], undefined, 1000);
+      const clean6 = sanitizeSheetEntriesForCloud(nextEntries['6PM'], undefined, 1000);
+      const clean8 = sanitizeSheetEntriesForCloud(nextEntries['8PM'], undefined, 1000);
+      const sig = serializeSheetEntries(clean1, clean6, clean8);
+      if (sig === lastSerializedRef.current && pendingDirtySessionsRef.current.size === 0) {
+        dirtyLocalRef.current = false;
+        setSyncState('synced');
+        return;
+      }
+
+      if (isFirestoreQuotaCooldownActive()) {
+        setSyncState('error');
+        setSyncErrorMsg('Firebase daily limit aaj ke liye full hai — entries phone me safe hain.');
+        return;
+      }
+
+      inFlightSaveRef.current = true;
+      setSyncState('saving');
+      setSyncErrorMsg('');
+
+      try {
+        await saveAgentOwnSheet(
+          uid,
+          agencyId,
+          currentAgent,
+          entriesDateRef.current || currentAgency.date,
+          sellerNamesRef.current,
+          itemOptionsRef.current,
+          limitThresholdRef.current,
+          clean1,
+          clean6,
+          clean8,
+          sheetExistsRef.current,
+          dirtySessions
+        );
+
+        lastSerializedRef.current = sig;
+        sheetExistsRef.current = true;
+        setSheetExists(true);
+        for (const s of dirtySessions) {
+          pendingDirtySessionsRef.current.delete(s);
+        }
+        const remainingDirty = pendingDirtySessionsRef.current.size > 0;
+        dirtyLocalRef.current = remainingDirty;
+        retryAttemptRef.current = 0;
+
+        if (!remainingDirty && !queuedFlushAfterFlightRef.current) {
+          setSyncState('synced');
+          writeAgentBootCache(agencyId, agentId, {
+            agency: agencyRef.current,
+            agent: agentRef.current,
+            entries: latestEntriesRef.current,
+            sellerNames: sellerNamesRef.current,
+            itemOptions: itemOptionsRef.current,
+            limitThreshold: limitThresholdRef.current,
+            date: entriesDateRef.current || currentAgency.date,
+            hasUnsavedLocal: false,
+          });
+        }
+      } catch (err) {
+        if (isFirestoreQuotaExceededError(err)) {
+          markFirestoreQuotaExceeded();
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        setSyncState('error');
+        setSyncErrorMsg(
+          msg.includes('permission') || msg.includes('PERMISSION_DENIED')
+            ? 'Save permission ruki hui hai — Admin se link active check karein.'
+            : 'Network slow hai — auto retry ho raha hai.'
+        );
+        const attempt = Math.min(4, retryAttemptRef.current + 1);
+        retryAttemptRef.current = attempt;
+        const delayMs = attempt * 2500;
+        if (autoRetryTimerRef.current !== null) {
+          window.clearTimeout(autoRetryTimerRef.current);
+        }
+        autoRetryTimerRef.current = window.setTimeout(() => {
+          autoRetryTimerRef.current = null;
+          if (dirtyLocalRef.current && !isFirestoreQuotaCooldownActive()) {
+            void flushCloudSave(latestEntriesRef.current);
+          }
+        }, delayMs);
+      } finally {
+        inFlightSaveRef.current = false;
+        if (queuedFlushAfterFlightRef.current) {
+          queuedFlushAfterFlightRef.current = false;
+          void flushCloudSave(latestEntriesRef.current);
+        }
+      }
+    },
+    [agencyId, agentId, uid]
+  );
+
+  const scheduleCloudSave = useCallback(
+    (nextEntries: Record<SessionId, TicketEntryRow[]>, changedSessionId: SessionId, instantDiscrete = false) => {
+      if (!agentRef.current || !agencyRef.current) return;
+      const clean1 = sanitizeSheetEntriesForCloud(nextEntries['1PM'], undefined, 1000);
+      const clean6 = sanitizeSheetEntriesForCloud(nextEntries['6PM'], undefined, 1000);
+      const clean8 = sanitizeSheetEntriesForCloud(nextEntries['8PM'], undefined, 1000);
+      const sig = serializeSheetEntries(clean1, clean6, clean8);
+      if (sig === lastSerializedRef.current && pendingDirtySessionsRef.current.size === 0) return;
+
+      dirtyLocalRef.current = true;
+      retryAttemptRef.current = 0;
+      pendingDirtySessionsRef.current.add(changedSessionId);
+
+      if (autoRetryTimerRef.current !== null) {
+        window.clearTimeout(autoRetryTimerRef.current);
+        autoRetryTimerRef.current = null;
+      }
+      if (pendingSaveTimerRef.current !== null) {
+        window.clearTimeout(pendingSaveTimerRef.current);
+        pendingSaveTimerRef.current = null;
+      }
+
+      if (isFirestoreQuotaCooldownActive()) {
+        setSyncErrorMsg('Firebase limit full hai — entries phone me safe hain.');
+        setSyncState('error');
+        return;
+      }
+
+      setSyncState('saving');
+      const totalRows = clean1.length + clean6.length + clean8.length;
+      const debounceMs = instantDiscrete ? 220 : totalRows > 150 ? 1200 : 550;
+      pendingSaveTimerRef.current = window.setTimeout(() => {
+        pendingSaveTimerRef.current = null;
+        void flushCloudSave(latestEntriesRef.current, changedSessionId);
+      }, debounceMs);
+    },
+    [flushCloudSave]
+  );
+
+  // Auto-flush recovered unsaved cache after hydration
+  useEffect(() => {
+    if (!agency || !agent || !sheetHydrated || !dirtyLocalRef.current) return;
+    if (pendingSaveTimerRef.current !== null) return;
+    if (isFirestoreQuotaCooldownActive()) return;
+    const timer = window.setTimeout(() => {
+      if (dirtyLocalRef.current && pendingSaveTimerRef.current === null && !isFirestoreQuotaCooldownActive()) {
+        void flushCloudSave(latestEntriesRef.current);
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [agency, agent, sheetHydrated, flushCloudSave]);
+
+  // Flush pending edits when app is minimized/backgrounded
+  useEffect(() => {
+    const flushPendingBeforeLeave = () => {
+      if (agentRef.current) {
+        writeAgentBootCache(agencyId, agentId, {
+          agency: agencyRef.current,
+          agent: agentRef.current,
+          entries: latestEntriesRef.current,
+          sellerNames: sellerNamesRef.current,
+          itemOptions: itemOptionsRef.current,
+          limitThreshold: limitThresholdRef.current,
+          date: entriesDateRef.current || agencyRef.current?.date || '',
+          hasUnsavedLocal: dirtyLocalRef.current,
+        });
+      }
+      if (!dirtyLocalRef.current || isFirestoreQuotaCooldownActive()) return;
+      if (pendingSaveTimerRef.current !== null) {
+        window.clearTimeout(pendingSaveTimerRef.current);
+        pendingSaveTimerRef.current = null;
+      }
+      void flushCloudSave(latestEntriesRef.current);
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') flushPendingBeforeLeave();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', flushPendingBeforeLeave);
+    window.addEventListener('beforeunload', flushPendingBeforeLeave);
+    window.addEventListener('blur', flushPendingBeforeLeave);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', flushPendingBeforeLeave);
+      window.removeEventListener('beforeunload', flushPendingBeforeLeave);
+      window.removeEventListener('blur', flushPendingBeforeLeave);
+    };
+  }, [agencyId, agentId, flushCloudSave]);
+
+  const handleManualRetrySync = useCallback(() => {
+    AppSounds.tap();
+    clearFirestoreQuotaCooldown();
+    retryAttemptRef.current = 0;
+    if (autoRetryTimerRef.current !== null) {
+      window.clearTimeout(autoRetryTimerRef.current);
+      autoRetryTimerRef.current = null;
+    }
+    if (pendingSaveTimerRef.current !== null) {
+      window.clearTimeout(pendingSaveTimerRef.current);
+      pendingSaveTimerRef.current = null;
+    }
+    void flushCloudSave(latestEntriesRef.current, activeSession);
+  }, [activeSession, flushCloudSave]);
+
+  const pushUndoSnapshot = (sessionId: SessionId, rows: TicketEntryRow[]) => {
+    setSessionHistory((prev) => ({
+      ...prev,
+      [sessionId]: {
+        undo: [...prev[sessionId].undo.slice(-24), rows.map((r) => ({ ...r }))],
+        redo: [],
+      },
+    }));
+  };
+
+  const commitSessionRows = (
+    sessionId: SessionId,
+    rawNextRows: TicketEntryRow[],
+    instantDiscrete = false
+  ) => {
+    const normalized = normalizeAgentRows(rawNextRows);
+    const activeBillingDate = agencyRef.current?.date || entriesDateRef.current;
+    entriesDateRef.current = activeBillingDate;
+    const prev = latestEntriesRef.current;
+    const next = { ...prev, [sessionId]: normalized };
+    latestEntriesRef.current = next;
+    lastLocalEditAtRef.current = Date.now();
+    if (agentRef.current) {
+      writeAgentBootCache(agencyId, agentId, {
+        agency: agencyRef.current,
+        agent: agentRef.current,
+        entries: next,
+        sellerNames: sellerNamesRef.current,
+        itemOptions: itemOptionsRef.current,
+        limitThreshold: limitThresholdRef.current,
+        date: activeBillingDate,
+        hasUnsavedLocal: true,
+      });
+    }
+    scheduleCloudSave(next, sessionId, instantDiscrete);
+    setEntries(next);
+  };
+
+  const handleUpdateSessionRow = (
+    sessionId: SessionId,
+    rowId: string,
+    patch: Partial<TicketEntryRow>
+  ) => {
+    const prevRows = entries[sessionId];
+    const updated = prevRows.map((r) => (r.id === rowId ? { ...r, ...patch } : r));
+    commitSessionRows(sessionId, updated, false);
+  };
+
+  const handleDeleteSessionRow = (sessionId: SessionId, rowId: string) => {
+    const prevRows = entries[sessionId];
+    pushUndoSnapshot(sessionId, prevRows);
+    commitSessionRows(
+      sessionId,
+      prevRows.filter((r) => r.id !== rowId),
+      true
+    );
+  };
+
+  const handleDeleteSessionRows = (sessionId: SessionId, rowIds: string[]) => {
+    if (rowIds.length === 0) return;
+    const idSet = new Set(rowIds);
+    const prevRows = entries[sessionId];
+    pushUndoSnapshot(sessionId, prevRows);
+    commitSessionRows(
+      sessionId,
+      prevRows.filter((r) => !idSet.has(r.id)),
+      true
+    );
+  };
+
+  const handleClearSessionCells = (
+    sessionId: SessionId,
+    targets: Array<{
+      rowId: string;
+      fields: Array<'name' | 'item' | 'start' | 'end' | 'qtyOverride'>;
+    }>
+  ) => {
+    if (targets.length === 0) return;
+    const map = new Map(targets.map((t) => [t.rowId, new Set(t.fields)]));
+    const prevRows = entries[sessionId];
+    pushUndoSnapshot(sessionId, prevRows);
+    const updated = prevRows.map((row) => {
+      const fields = map.get(row.id);
+      if (!fields) return row;
+      const next = { ...row };
+      if (fields.has('name')) next.name = '';
+      if (fields.has('item')) next.item = '';
+      if (fields.has('start')) next.start = '';
+      if (fields.has('end')) next.end = '';
+      if (fields.has('qtyOverride')) next.qtyOverride = '';
+      if (fields.has('item') || fields.has('start') || fields.has('end')) {
+        next.qtyOverride = '';
+        next.rangeOverride = '';
+      }
+      return next;
+    });
+    commitSessionRows(sessionId, updated, true);
+  };
+
+  const handleBatchPatchSessionRows = (
+    sessionId: SessionId,
+    patches: Array<{ rowId: string; patch: Partial<TicketEntryRow> }>
+  ) => {
+    if (patches.length === 0) return;
+    const map = new Map(patches.map((p) => [p.rowId, p.patch]));
+    const prevRows = entries[sessionId];
+    pushUndoSnapshot(sessionId, prevRows);
+    const updated = prevRows.map((row) => {
+      const p = map.get(row.id);
+      if (!p) return row;
+      return { ...row, ...p };
+    });
+    commitSessionRows(sessionId, updated, false);
+  };
+
+  const handleAddRows = (sessionId: SessionId, count: number) => {
+    const prevRows = entries[sessionId];
+    commitSessionRows(sessionId, [...prevRows, ...createBlankRows(count)], false);
+  };
+
+  const handleQuickAddEntry = (
+    sessionId: SessionId,
+    entry: Omit<TicketEntryRow, 'id'>
+  ) => {
+    const prevRows = entries[sessionId];
+    pushUndoSnapshot(sessionId, prevRows);
+    const newRow: TicketEntryRow = {
+      ...entry,
+      id: createEmptyRow().id,
+    };
+    commitSessionRows(sessionId, [...prevRows, newRow], true);
+  };
+
+  const handleBulkAddEntries = (
+    sessionId: SessionId,
+    newEntries: Array<Omit<TicketEntryRow, 'id'>>,
+    targetRowId?: string
+  ) => {
+    if (newEntries.length === 0) return;
+    const prevRows = entries[sessionId];
+    pushUndoSnapshot(sessionId, prevRows);
+    const createdRows: TicketEntryRow[] = newEntries.map((entry) => ({
+      ...entry,
+      id: createEmptyRow().id,
+    }));
+
+    const existingFilled = prevRows.filter((r) => !isRowBlank(r));
+    let merged: TicketEntryRow[];
+    if (targetRowId) {
+      const targetIdx = existingFilled.findIndex((r) => r.id === targetRowId);
+      if (targetIdx >= 0) {
+        merged = [
+          ...existingFilled.slice(0, targetIdx + 1),
+          ...createdRows,
+          ...existingFilled.slice(targetIdx + 1),
+        ];
+      } else {
+        merged = [...existingFilled, ...createdRows];
+      }
+    } else {
+      merged = [...existingFilled, ...createdRows];
+    }
+
+    setRecentlyPastedIds((prev) => ({
+      ...prev,
+      [sessionId]: createdRows.map((r) => r.id),
+    }));
+    commitSessionRows(sessionId, merged, true);
+  };
+
+  const handleClearSession = (sessionId: SessionId) => {
+    const prevRows = entries[sessionId];
+    pushUndoSnapshot(sessionId, prevRows);
+    setRecentlyPastedIds((prev) => ({ ...prev, [sessionId]: [] }));
+    commitSessionRows(sessionId, createBlankRows(1), true);
+  };
+
+  const handleUndo = (sessionId: SessionId) => {
+    const hist = sessionHistory[sessionId];
+    if (hist.undo.length === 0) return;
+    const prevSnap = hist.undo[hist.undo.length - 1];
+    const currRows = entries[sessionId];
+    setSessionHistory((prev) => ({
+      ...prev,
+      [sessionId]: {
+        undo: prev[sessionId].undo.slice(0, -1),
+        redo: [...prev[sessionId].redo.slice(-24), currRows.map((r) => ({ ...r }))],
+      },
+    }));
+    commitSessionRows(sessionId, prevSnap, true);
+  };
+
+  const handleRedo = (sessionId: SessionId) => {
+    const hist = sessionHistory[sessionId];
+    if (hist.redo.length === 0) return;
+    const nextSnap = hist.redo[hist.redo.length - 1];
+    const currRows = entries[sessionId];
+    setSessionHistory((prev) => ({
+      ...prev,
+      [sessionId]: {
+        undo: [...prev[sessionId].undo.slice(-24), currRows.map((r) => ({ ...r }))],
+        redo: prev[sessionId].redo.slice(0, -1),
+      },
+    }));
+    commitSessionRows(sessionId, nextSnap, true);
+  };
+
+  const effectiveConfig = useMemo<AgencyConfig>(() => {
+    const base = createEmptyAppState().config;
+    return {
+      ...base,
+      limitThreshold,
+      itemOptions: itemOptions.length > 0 ? itemOptions : base.itemOptions,
+      excludedPrizeNames: agency?.excludedPrizeNames || base.excludedPrizeNames,
+    };
+  }, [limitThreshold, itemOptions, agency?.excludedPrizeNames]);
+
+  const activeComputation = useMemo<SessionComputation>(
+    () => processSessionRows(entries[activeSession], activeSession, effectiveConfig),
+    [entries, activeSession, effectiveConfig]
+  );
+
+  const sessionCounts = useMemo(
+    () => ({
+      '1PM': entries['1PM'].filter((r) => !isRowBlank(r)).length,
+      '6PM': entries['6PM'].filter((r) => !isRowBlank(r)).length,
+      '8PM': entries['8PM'].filter((r) => !isRowBlank(r)).length,
+    }),
+    [entries]
+  );
+
+  // Team preview rows (Main Admin + Sellers + Other Agents) — excludes this agent's own rows
+  const teamPreviewRows = useMemo<AgentTeamPreviewRow[]>(() => {
+    if (!previewDoc) return [];
+    const activeBillingDate = entriesDateRef.current || agency?.date || '';
+    if (previewDoc.date && activeBillingDate && previewDoc.date !== activeBillingDate) {
+      return [];
+    }
+    const packed =
+      activeSession === '1PM'
+        ? previewDoc.packed1PM
+        : activeSession === '6PM'
+          ? previewDoc.packed6PM
+          : previewDoc.packed8PM;
+    return unpackAgentPreviewString(packed, agentId);
+  }, [previewDoc, activeSession, agentId, agency?.date]);
+
+  const teamTotalQty = useMemo(
+    () => teamPreviewRows.reduce((acc, r) => acc + (r.qty || 0), 0),
+    [teamPreviewRows]
+  );
+
+  const filteredTeamRows = useMemo(() => {
+    const q = teamSearch.trim().toUpperCase();
+    if (!q) return teamPreviewRows;
+    return teamPreviewRows.filter(
+      (r) =>
+        r.name.toUpperCase().includes(q) ||
+        r.item.toUpperCase().includes(q) ||
+        r.start.includes(q) ||
+        r.end.includes(q)
+    );
+  }, [teamPreviewRows, teamSearch]);
+
+  const billingDate = agency?.date || entriesDateRef.current || '';
+
+  if (loading) {
+    return (
+      <div className="min-h-screen w-full bg-[var(--kk-canvas)] flex flex-col items-center justify-center p-6 text-center gap-3">
+        <AuroraLiveBackdrop />
+        <Loader2 className="w-8 h-8 animate-spin text-[var(--kk-brand)] relative z-10" />
+        <div className="text-sm font-bold text-slate-700 dark:text-slate-200 relative z-10">
+          Opening Staff Entry Sheet...
+        </div>
+      </div>
+    );
+  }
+
+  if (revokedReason || !agent) {
+    return (
+      <div className="min-h-screen w-full bg-[var(--kk-canvas)] flex flex-col items-center justify-center p-5 text-center">
+        <AuroraLiveBackdrop />
+        <div className="relative z-10 max-w-md w-full kk-surface-card rounded-3xl p-6 border border-rose-200 dark:border-rose-500/35 shadow-xl space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-rose-100 dark:bg-rose-500/20 text-rose-600 dark:text-rose-300 flex items-center justify-center mx-auto">
+            <Lock className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-lg font-extrabold text-slate-950 dark:text-white">
+              Staff Entry Access Unavailable
+            </h2>
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+              {revokedReason || 'Yeh Entry Agent link valid nahi hai ya Admin ne pause kar diya hai.'}
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                AppSounds.tap();
+                setRevokedReason('');
+                setLoading(true);
+                setPortalRetryNonce((n) => n + 1);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-100 dark:bg-white/10 text-slate-800 dark:text-white text-xs font-extrabold cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                AppSounds.tap();
+                void (adminPreviewMode && onExitAdminPreview ? onExitAdminPreview() : onSignOut());
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>{adminPreviewMode ? 'Back to Admin' : 'Sign Out'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative h-full w-full overflow-hidden bg-[var(--kk-canvas)] kk-app-canvas text-slate-950 dark:text-slate-100 flex flex-col">
+      <AuroraLiveBackdrop />
+
+      {/* Top Entry Staff Header — Zero Financial / Admin / Prize UI */}
+      <header className="relative shrink-0 z-30 kk-brand-gradient kk-header-bar text-white border-b border-black/15 dark:border-slate-700/40 pt-[env(safe-area-inset-top)]">
+        <div className="min-h-16 sm:min-h-[68px] py-2 px-3 sm:px-6 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <img
+              src="/kk-logo.png"
+              alt="KK Agency"
+              referrerPolicy="no-referrer"
+              className="w-10 h-10 rounded-xl object-cover shrink-0 shadow-md ring-1 ring-white/25"
+            />
+            <div className="min-w-0 flex flex-col gap-0.5">
+              <div className="flex items-baseline gap-1.5 min-w-0">
+                <span className="text-[16px] sm:text-lg font-extrabold tracking-[-0.015em] text-white leading-tight truncate">
+                  {agent.name}
+                </span>
+                <span className="text-[11px] font-semibold text-teal-200/95 whitespace-nowrap shrink-0">
+                  · Entry Staff
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px] font-sans tabular-nums font-bold tracking-[0.015em]">
+                <span className="inline-flex items-center gap-1 px-1.5 py-[2.5px] rounded-lg bg-white/10 border border-white/18 text-sky-50 whitespace-nowrap leading-none">
+                  <Calendar className="w-3 h-3 text-cyan-300 shrink-0" aria-hidden="true" />
+                  {(() => {
+                    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((billingDate || '').trim());
+                    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+                    if (m && months[Number(m[2]) - 1]) return `${m[3]} ${months[Number(m[2]) - 1]} ${m[1]}`;
+                    return billingDate ? formatDateDDMMYYYY(billingDate) : 'Today';
+                  })()}
+                </span>
+
+                {syncState === 'error' ? (
+                  <button
+                    type="button"
+                    onClick={handleManualRetrySync}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-300/40 text-rose-100 hover:bg-rose-500/40 text-[11px] cursor-pointer"
+                  >
+                    <RefreshCw className="w-2.5 h-2.5" />
+                    <span>Retry</span>
+                  </button>
+                ) : syncState === 'saving' ? (
+                  <button
+                    type="button"
+                    onClick={handleManualRetrySync}
+                    className="text-amber-200 hover:text-amber-100 text-[11px] font-semibold cursor-pointer"
+                  >
+                    · Saving...
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-0.5 text-emerald-200 text-[11px]">
+                    <Check className="w-3 h-3" />
+                    <span>Synced</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                AppSounds.tap();
+                onToggleSound();
+              }}
+              aria-label={soundEnabled ? 'Mute sound' : 'Enable sound'}
+              className="inline-flex items-center justify-center w-9 h-9 text-white bg-white/14 hover:bg-white/24 border border-white/25 rounded-xl cursor-pointer transition-colors"
+            >
+              {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            </button>
+
+            {adminPreviewMode && onExitAdminPreview ? (
+              <button
+                type="button"
+                onClick={() => {
+                  AppSounds.tap();
+                  onExitAdminPreview();
+                }}
+                className="inline-flex items-center gap-1 h-9 px-3 text-xs font-extrabold text-[var(--kk-brand)] bg-white hover:bg-slate-100 rounded-xl cursor-pointer shadow-xs"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Admin</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  AppSounds.tap();
+                  void onSignOut();
+                }}
+                className="inline-flex items-center gap-1 h-9 px-2.5 text-xs font-bold text-white bg-white/14 hover:bg-white/24 border border-white/25 rounded-xl cursor-pointer transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Sign Out</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Scrollable Entry Body */}
+      <main className="relative z-10 flex-1 overflow-y-auto overflow-x-hidden px-2.5 sm:px-5 pt-2.5 pb-24 space-y-2.5">
+        <div className="max-w-6xl mx-auto space-y-2.5">
+          {announcement && announcement.active && (
+            <AnnouncementBanner announcement={announcement} />
+          )}
+
+          {syncState === 'error' && syncErrorMsg && (
+            <div className="bg-rose-50 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/40 text-rose-900 dark:text-rose-100 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-300 shrink-0" />
+                <span className="font-semibold truncate">{syncErrorMsg}</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleManualRetrySync}
+                className="shrink-0 px-3 py-1 rounded-xl bg-rose-600 text-white font-extrabold text-[11px] cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {/* Desktop / Top 3-Session Tabs (Morning 1PM / Day 6PM / Evening 8PM ONLY) */}
+          <div className="hidden sm:flex items-center gap-2 kk-surface-card rounded-2xl p-1.5 border border-slate-200/80 dark:border-slate-700/70">
+            {AGENT_SESSION_TABS.map((tab) => {
+              const isActive = activeSession === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    setActiveSession(tab.id);
+                  }}
+                  className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                    isActive
+                      ? 'kk-brand-gradient text-white shadow-sm'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>{tab.label}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono-tabular ${
+                      isActive
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-200/80 dark:bg-white/10 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {sessionCounts[tab.id]}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Collapsible Live Team / Main Admin Already Entered Panel (Prevents Double Entry) */}
+          <div className="kk-surface-card rounded-2xl border border-sky-200/90 dark:border-sky-400/30 overflow-hidden shadow-xs">
+            <button
+              type="button"
+              onClick={() => {
+                AppSounds.tap();
+                setTeamPanelOpen((v) => !v);
+              }}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-sky-50/70 dark:hover:bg-white/5 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-7 h-7 rounded-xl bg-sky-100 dark:bg-sky-500/20 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0">
+                  <Users className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold text-slate-950 dark:text-white truncate">
+                    Main Admin / Team Already Entered ({activeSession})
+                  </div>
+                  <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 font-mono-tabular">
+                    {teamPreviewRows.length} rows · {teamTotalQty} qty (Duplicate paste check ON)
+                  </div>
+                </div>
+              </div>
+              <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-100 dark:bg-sky-500/20 text-sky-900 dark:text-sky-100 text-[11px] font-bold">
+                <span>{teamPanelOpen ? 'Hide' : 'View'}</span>
+                {teamPanelOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </span>
+            </button>
+
+            {teamPanelOpen && (
+              <div className="border-t border-slate-200/80 dark:border-slate-700/70 p-3 space-y-2 bg-slate-50/70 dark:bg-[#091326]/70">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={teamSearch}
+                    onChange={(e) => setTeamSearch(e.target.value)}
+                    placeholder="Filter by seller name or ticket number..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs font-semibold bg-white dark:bg-[#0F1D36] text-slate-950 dark:text-white border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                {filteredTeamRows.length === 0 ? (
+                  <div className="text-center py-4 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    {teamPreviewRows.length === 0
+                      ? `Abhi ${activeSession} me Main Admin / dusre staff ki koi aur entry nahi hai.`
+                      : 'Search se koi entry match nahi hui.'}
+                  </div>
+                ) : (
+                  <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-[#0D1A32]">
+                    <table className="w-full text-left border-collapse text-[11px]">
+                      <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 font-extrabold uppercase">
+                        <tr>
+                          <th className="px-2.5 py-1.5">Seller</th>
+                          <th className="px-2 py-1.5">Item</th>
+                          <th className="px-2 py-1.5">Numbers</th>
+                          <th className="px-2 py-1.5 text-right">Qty</th>
+                          <th className="px-2.5 py-1.5 text-right">By</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono-tabular">
+                        {filteredTeamRows.slice(0, 250).map((row, idx) => (
+                          <tr key={`${row.name}-${row.item}-${row.start}-${idx}`} className="hover:bg-slate-50 dark:hover:bg-white/5">
+                            <td className="px-2.5 py-1 font-sans font-bold text-slate-900 dark:text-slate-100">
+                              {row.name || '—'}
+                            </td>
+                            <td className="px-2 py-1 font-bold text-indigo-700 dark:text-teal-300">
+                              {row.item || '—'}
+                            </td>
+                            <td className="px-2 py-1 text-slate-800 dark:text-slate-200">
+                              {row.start}
+                              {row.end && row.end !== row.start ? `-${row.end}` : ''}
+                            </td>
+                            <td className="px-2 py-1 text-right font-bold text-slate-900 dark:text-white">
+                              {row.qty}
+                            </td>
+                            <td className="px-2.5 py-1 text-right font-sans">
+                              <span
+                                className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  row.source === 'sl'
+                                    ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200'
+                                    : row.source.startsWith('ag:')
+                                      ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                                      : 'bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-200'
+                                }`}
+                              >
+                                {row.source === 'sl' ? 'Seller' : row.source.startsWith('ag:') ? 'Staff' : 'Admin'}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <SessionSheetView
+            sessionId={activeSession}
+            computation={activeComputation}
+            rawRows={entries[activeSession]}
+            availableNames={sellerNames}
+            itemOptions={itemOptions}
+            limitThreshold={limitThreshold}
+            highlightedRowIds={recentlyPastedIds[activeSession]}
+            onDismissPasteHighlight={() =>
+              setRecentlyPastedIds((prev) => ({ ...prev, [activeSession]: [] }))
+            }
+            canUndo={sessionHistory[activeSession].undo.length > 0}
+            onUndo={() => handleUndo(activeSession)}
+            canRedo={sessionHistory[activeSession].redo.length > 0}
+            onRedo={() => handleRedo(activeSession)}
+            onUpdateRow={(rowId, patch) => handleUpdateSessionRow(activeSession, rowId, patch)}
+            onDeleteRow={(rowId) => handleDeleteSessionRow(activeSession, rowId)}
+            onDeleteRows={(rowIds) => handleDeleteSessionRows(activeSession, rowIds)}
+            onClearCells={(targets) => handleClearSessionCells(activeSession, targets)}
+            onBatchPatchRows={(patches) => handleBatchPatchSessionRows(activeSession, patches)}
+            onAddRows={(count) => handleAddRows(activeSession, count)}
+            onQuickAddEntry={(entry) => handleQuickAddEntry(activeSession, entry)}
+            onBulkAddEntries={(newEntries, targetRowId) =>
+              handleBulkAddEntries(activeSession, newEntries, targetRowId)
+            }
+            onClearSession={() => handleClearSession(activeSession)}
+            onPreviewMessage={() => {}}
+            hideLimitDispatch={true}
+            teamExistingRows={teamPreviewRows}
+            lockNotice={
+              <div className="bg-emerald-50/90 dark:bg-emerald-500/12 border border-emerald-200 dark:border-emerald-400/35 text-emerald-950 dark:text-emerald-100 rounded-2xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold">
+                  Entry Only ({activeSession}) · Aapki copy/paste ki hui entries direct Main Admin sheet me live add hoti hain.
+                </span>
+                <span className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
+                  Real-Time Sync ON
+                </span>
+              </div>
+            }
+          />
+        </div>
+      </main>
+
+      {/* Bottom 3-Tab Navigation (Strictly 1PM / 6PM / 8PM ONLY) */}
+      <nav className="fixed bottom-0 inset-x-0 z-30 sm:hidden bg-white/95 dark:bg-[#0B162D]/95 backdrop-blur-xl border-t border-slate-200 dark:border-slate-700/70 pb-[env(safe-area-inset-bottom)]">
+        <div className="grid grid-cols-3 gap-1 px-2 py-1.5">
+          {AGENT_SESSION_TABS.map((tab) => {
+            const isActive = activeSession === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  AppSounds.tap();
+                  setActiveSession(tab.id);
+                }}
+                className={`flex flex-col items-center justify-center py-1.5 px-2 rounded-xl transition-all cursor-pointer ${
+                  isActive
+                    ? 'kk-brand-gradient text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10'
+                }`}
+              >
+                <div className="flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span className="text-xs font-extrabold">{tab.shortLabel}</span>
+                  <span
+                    className={`px-1 rounded text-[10px] font-mono-tabular font-bold ${
+                      isActive ? 'bg-white/20 text-white' : 'bg-slate-200/80 dark:bg-white/10'
+                    }`}
+                  >
+                    {sessionCounts[tab.id]}
+                  </span>
+                </div>
+                <span className="text-[10px] font-semibold opacity-90">
+                  {tab.id === '1PM' ? 'Morning' : tab.id === '6PM' ? 'Day' : 'Evening'}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
+}

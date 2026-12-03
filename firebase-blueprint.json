@@ -19,7 +19,7 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "agencyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "partyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "role": { "type": "string", "enum": ["admin", "master", "client"] },
+        "role": { "type": "string", "enum": ["admin", "master", "client", "agent"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "agencyId", "partyId", "role", "updatedAt"]
@@ -33,7 +33,7 @@
         "agencyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "partyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "partyName": { "type": "string", "minLength": 1, "maxLength": 60 },
-        "role": { "type": "string", "enum": ["admin", "master", "client"] },
+        "role": { "type": "string", "enum": ["admin", "master", "client", "agent"] },
         "parentMasterId": { "type": "string", "minLength": 0, "maxLength": 128 },
         "parentMasterUid": { "type": "string", "minLength": 0, "maxLength": 128 },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -125,7 +125,7 @@
         "agencyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "partyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "role": { "type": "string", "enum": ["admin", "master", "client"] },
+        "role": { "type": "string", "enum": ["admin", "master", "client", "agent"] },
         "parentMasterId": { "type": "string", "minLength": 0, "maxLength": 128 },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "accessKey": { "type": "string", "minLength": 16, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -400,6 +400,109 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AgentAccount": {
+      "title": "AgentAccount",
+      "description": "Zero-PII data-entry agent account bound to a shareable direct entry link (1PM/6PM/8PM entry only).",
+      "type": "object",
+      "properties": {
+        "agencyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminUids": { "type": "array", "description": "Bounded list (max 10) of admin UIDs." },
+        "active": { "type": "boolean" },
+        "accessKey": { "type": "string", "minLength": 16, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "lastOpenedAt": { "type": "string", "format": "date-time" },
+        "openCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "agencyId",
+        "agentId",
+        "name",
+        "ownerUid",
+        "adminUids",
+        "active",
+        "accessKey",
+        "assignedUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AgentSheet": {
+      "title": "AgentSheet",
+      "description": "Isolated per-agent 1PM/6PM/8PM data entry sheet merged live into Admin ledger without colliding with other sellers or agents.",
+      "type": "object",
+      "properties": {
+        "agencyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agentName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminUids": { "type": "array", "description": "Bounded list (max 10) of admin UIDs." },
+        "assignedUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "sellerNames": { "type": "array", "description": "Bounded list (max 200) of non-PII seller/party names for dropdown autocomplete." },
+        "itemOptions": { "type": "array", "description": "Bounded list (max 20) of ticket multiplier options." },
+        "limitThreshold": { "type": "number", "description": "Admin ticket limit threshold." },
+        "entries1PM": { "type": "array", "description": "Bounded list (max 1000) of 1PM TicketEntryRow objects." },
+        "entries6PM": { "type": "array", "description": "Bounded list (max 1000) of 6PM TicketEntryRow objects." },
+        "entries8PM": { "type": "array", "description": "Bounded list (max 1000) of 8PM TicketEntryRow objects." },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "agencyId",
+        "agentId",
+        "agentName",
+        "ownerUid",
+        "adminUids",
+        "assignedUid",
+        "date",
+        "sellerNames",
+        "itemOptions",
+        "limitThreshold",
+        "entries1PM",
+        "entries6PM",
+        "entries8PM",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AgentSyncPreview": {
+      "title": "AgentSyncPreview",
+      "description": "Compact read-only packed preview of Admin and team entries so Entry Agents see live already-entered rows and avoid duplicate entry.",
+      "type": "object",
+      "properties": {
+        "agencyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "syncId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminUids": { "type": "array", "description": "Bounded list (max 10) of admin UIDs." },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "packed1PM": { "type": "string", "minLength": 0, "maxLength": 300000 },
+        "packed6PM": { "type": "string", "minLength": 0, "maxLength": 300000 },
+        "packed8PM": { "type": "string", "minLength": 0, "maxLength": 300000 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "agencyId",
+        "syncId",
+        "ownerUid",
+        "adminUids",
+        "date",
+        "packed1PM",
+        "packed6PM",
+        "packed8PM",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -454,6 +557,18 @@
     "/agencies/{agencyId}/adminLedgerChunks/{chunkId}": {
       "schema": { "$ref": "#/entities/AdminLedgerChunk" },
       "description": "Admin-only permanent chunked cloud backup of all 1PM, 6PM, and 8PM ledger rows."
+    },
+    "/agencies/{agencyId}/agents/{agentId}": {
+      "schema": { "$ref": "#/entities/AgentAccount" },
+      "description": "Shareable Entry Agent accounts restricted to 1PM/6PM/8PM entry only."
+    },
+    "/agencies/{agencyId}/agentSheets/{agentId}": {
+      "schema": { "$ref": "#/entities/AgentSheet" },
+      "description": "Per-agent live 1PM/6PM/8PM entry sheets."
+    },
+    "/agencies/{agencyId}/agentSync/{syncId}": {
+      "schema": { "$ref": "#/entities/AgentSyncPreview" },
+      "description": "Compact read-only packed preview of Admin and team entries for Entry Agents."
     }
   }
 }

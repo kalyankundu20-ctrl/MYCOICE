@@ -12,9 +12,12 @@ import {
   Lock,
   LogIn,
   LogOut,
+  Pause,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
+  Share2,
   ShieldCheck,
   Smartphone,
   Trash2,
@@ -33,10 +36,14 @@ import {
   isUnauthorizedDomainError,
 } from '../firebase';
 import {
+  buildAgentInviteWhatsAppUrl,
+  buildAgentPortalUrl,
   buildSellerInviteWhatsAppUrl,
   buildSellerPortalUrl,
+  CloudAgentDoc,
   CloudPartyDoc,
   CloudPartyPrivateDoc,
+  getFirestoreTimestampMs,
 } from '../services/cloudSync';
 import { Seller } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
@@ -72,6 +79,12 @@ interface SellerIdManagerModalProps {
   onAddSeller: (seller: Omit<Seller, 'id'>) => void;
   onPreviewSeller: (party: CloudPartyDoc) => void;
   onOpenSellerLoginMode: () => void;
+  cloudAgents?: CloudAgentDoc[];
+  onCreateAgent?: (name: string) => Promise<void>;
+  onToggleAgentActive?: (agent: CloudAgentDoc, nextActive: boolean) => Promise<void>;
+  onResetAgentKey?: (agent: CloudAgentDoc) => Promise<void>;
+  onDeleteAgent?: (agent: CloudAgentDoc) => Promise<void>;
+  onPreviewAgent?: (agent: CloudAgentDoc) => void;
 }
 
 export function SellerIdManagerModal({
@@ -98,6 +111,12 @@ export function SellerIdManagerModal({
   onAddSeller,
   onPreviewSeller,
   onOpenSellerLoginMode,
+  cloudAgents = [],
+  onCreateAgent,
+  onToggleAgentActive,
+  onResetAgentKey,
+  onDeleteAgent,
+  onPreviewAgent,
 }: SellerIdManagerModalProps) {
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [busyPartyId, setBusyPartyId] = useState<string>('');
@@ -119,6 +138,10 @@ export function SellerIdManagerModal({
   const [copiedDomain, setCopiedDomain] = useState(false);
   const [syncingNow, setSyncingNow] = useState(false);
   const [justSynced, setJustSynced] = useState(false);
+  const [showAgentForm, setShowAgentForm] = useState(false);
+  const [newAgentName, setNewAgentName] = useState('');
+  const [creatingAgent, setCreatingAgent] = useState(false);
+  const [busyAgentId, setBusyAgentId] = useState('');
 
   const handleInstantSyncAll = async () => {
     if (syncingNow || cloudBusy) return;
@@ -602,6 +625,220 @@ export function SellerIdManagerModal({
                       )}
                     </div>
                   </div>
+
+                  {/* Share Entry Agent Links (1PM / 6PM / 8PM Entry Only — Zero Financial Access) */}
+                  {onCreateAgent && (
+                    <div className="bg-white dark:bg-[#0F1D36] border border-teal-200/90 dark:border-teal-500/35 rounded-2xl p-3.5 shadow-xs space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-slate-950 dark:text-white flex items-center gap-1.5 flex-wrap">
+                            <Share2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-300 shrink-0" />
+                            <span>Share Entry Agent Links ({cloudAgents.length})</span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-300">
+                            Staff / Agent sirf 1PM, 6PM, 8PM data entry &amp; copy-paste kar payega (No Bill/Due/Prize)
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            AppSounds.tap();
+                            setShowAgentForm((v) => !v);
+                          }}
+                          className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-xs cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{showAgentForm ? 'Close' : 'Add Agent'}</span>
+                        </button>
+                      </div>
+
+                      {showAgentForm && (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            const clean = newAgentName.trim().toUpperCase();
+                            if (!clean || creatingAgent) return;
+                            setCreatingAgent(true);
+                            try {
+                              await onCreateAgent(clean);
+                              AppSounds.success();
+                              setNewAgentName('');
+                              setShowAgentForm(false);
+                            } finally {
+                              setCreatingAgent(false);
+                            }
+                          }}
+                          className="pt-2 border-t border-slate-100 dark:border-slate-700/70 flex flex-wrap sm:flex-nowrap gap-2"
+                        >
+                          <input
+                            type="text"
+                            value={newAgentName}
+                            onChange={(e) => setNewAgentName(e.target.value)}
+                            placeholder="Agent / Staff Name (e.g. STAFF 1)"
+                            required
+                            className="flex-1 min-w-[160px] px-3 py-2 text-xs font-bold uppercase text-slate-950 dark:text-white placeholder:text-slate-400 bg-slate-50 dark:bg-[#091326] border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-teal-500"
+                          />
+                          <button
+                            type="submit"
+                            disabled={creatingAgent}
+                            className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                          >
+                            {creatingAgent ? 'Creating...' : 'Create Share Link'}
+                          </button>
+                        </form>
+                      )}
+
+                      {cloudAgents.length > 0 && (
+                        <div className="space-y-2 pt-1">
+                          {cloudAgents.map((agent) => {
+                            const agentUrl = buildAgentPortalUrl(agent.accessKey);
+                            const { waUrl } = buildAgentInviteWhatsAppUrl(agent.name, agent.accessKey);
+                            const isBusy = busyAgentId === agent.agentId;
+                            const isBound = Boolean(agent.assignedUid);
+                            const openedMs = getFirestoreTimestampMs(agent.lastOpenedAt);
+                            const openedText = openedMs
+                              ? new Date(openedMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                              : '';
+
+                            return (
+                              <div
+                                key={agent.agentId}
+                                className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/75 dark:bg-[#091326]/70 p-2.5 space-y-2"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                                    <span className="text-xs font-black text-slate-950 dark:text-white">
+                                      {agent.name}
+                                    </span>
+                                    <span
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                                        agent.active
+                                          ? isBound
+                                            ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200'
+                                            : 'bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-200'
+                                          : 'bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-200'
+                                      }`}
+                                    >
+                                      {!agent.active
+                                        ? 'Paused'
+                                        : isBound
+                                          ? openedText
+                                            ? `Active · Opened ${openedText}`
+                                            : 'Phone Connected'
+                                          : 'Ready to Share'}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex items-center gap-1 flex-wrap">
+                                    <button
+                                      type="button"
+                                      onClick={() => void copyText(agentUrl, `agent-url-${agent.agentId}`)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 text-[11px] font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-100 cursor-pointer"
+                                    >
+                                      {copiedKey === `agent-url-${agent.agentId}` ? (
+                                        <Check className="w-3 h-3 text-emerald-600" />
+                                      ) : (
+                                        <Copy className="w-3 h-3" />
+                                      )}
+                                      <span>{copiedKey === `agent-url-${agent.agentId}` ? 'Copied' : 'Copy Link'}</span>
+                                    </button>
+
+                                    <a
+                                      href={waUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={() => AppSounds.tap()}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold cursor-pointer"
+                                    >
+                                      <ExternalLink className="w-3 h-3" />
+                                      <span>WhatsApp</span>
+                                    </a>
+
+                                    {onPreviewAgent && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          AppSounds.tap();
+                                          onPreviewAgent(agent);
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200 dark:border-indigo-400/35 text-[11px] font-bold text-indigo-800 dark:text-indigo-200 cursor-pointer"
+                                        title="Preview Entry Agent Screen"
+                                      >
+                                        <Eye className="w-3 h-3" />
+                                        <span>Preview</span>
+                                      </button>
+                                    )}
+
+                                    {onToggleAgentActive && (
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={async () => {
+                                          AppSounds.tap();
+                                          setBusyAgentId(agent.agentId);
+                                          try {
+                                            await onToggleAgentActive(agent, !agent.active);
+                                          } finally {
+                                            setBusyAgentId('');
+                                          }
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 text-[11px] font-bold text-amber-800 dark:text-amber-200 cursor-pointer disabled:opacity-50"
+                                      >
+                                        {agent.active ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                                        <span>{agent.active ? 'Pause' : 'Resume'}</span>
+                                      </button>
+                                    )}
+
+                                    {onResetAgentKey && (
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={async () => {
+                                          AppSounds.tap();
+                                          setBusyAgentId(agent.agentId);
+                                          try {
+                                            await onResetAgentKey(agent);
+                                          } finally {
+                                            setBusyAgentId('');
+                                          }
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                                        title="Generate fresh link & disconnect old device"
+                                      >
+                                        <RefreshCw className={`w-3 h-3 ${isBusy ? 'animate-spin' : ''}`} />
+                                        <span>New Link</span>
+                                      </button>
+                                    )}
+
+                                    {onDeleteAgent && (
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={async () => {
+                                          AppSounds.tap();
+                                          setBusyAgentId(agent.agentId);
+                                          try {
+                                            await onDeleteAgent(agent);
+                                          } finally {
+                                            setBusyAgentId('');
+                                          }
+                                        }}
+                                        className="inline-flex items-center justify-center p-1.5 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 cursor-pointer disabled:opacity-50"
+                                        aria-label={`Delete ${agent.name}`}
+                                        title="Delete Agent"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Quick Add New Seller Bar */}
                   <div className="bg-white dark:bg-[#0F1D36] border border-slate-200/90 dark:border-slate-700/75 rounded-2xl p-3.5 shadow-xs space-y-3">

@@ -47,7 +47,7 @@ service cloud.firestore {
     }
 
     function isValidRole(r) {
-      return r is string && (r == 'admin' || r == 'master' || r == 'client');
+      return r is string && (r == 'admin' || r == 'master' || r == 'client' || r == 'agent');
     }
 
     function isValidStringList(arr, maxLen) {
@@ -63,6 +63,10 @@ service cloud.firestore {
     }
 
     function isValidChunkEntryList(arr) {
+      return arr is list && arr.size() <= 1000 && (arr.size() == 0 || arr[0] is map);
+    }
+
+    function isValidAgentEntryList(arr) {
       return arr is list && arr.size() <= 1000 && (arr.size() == 0 || arr[0] is map);
     }
 
@@ -105,6 +109,10 @@ service cloud.firestore {
       return isActiveAgencyMember(agencyId) && getMemberDoc(agencyId).role == 'master';
     }
 
+    function isActiveAgentMember(agencyId) {
+      return isActiveAgencyMember(agencyId) && getMemberDoc(agencyId).role == 'agent';
+    }
+
     function isAgencyAdmin(agencyId) {
       return isBootstrapAdmin() || isAgencyOwner(agencyId) || isActiveAdminMember(agencyId);
     }
@@ -112,6 +120,11 @@ service cloud.firestore {
     function isPartyActive(agencyId, partyId) {
       return exists(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(partyId)) &&
         get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(partyId)).data.active == true;
+    }
+
+    function isAgentActive(agencyId, agentId) {
+      return exists(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)) &&
+        get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.active == true;
     }
 
     // Server-clock IST session cutoff check (1PM -> 12:58=778, 6PM -> 17:58=1078, 8PM -> 19:58=1198)
@@ -448,6 +461,87 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAgentAccount(data) {
+      return data.keys().hasAll([
+          'agencyId', 'agentId', 'name', 'ownerUid', 'adminUids',
+          'active', 'accessKey', 'assignedUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'agencyId', 'agentId', 'name', 'ownerUid', 'adminUids',
+          'active', 'accessKey', 'assignedUid', 'lastOpenedAt', 'openCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.agencyId) &&
+        isValidId(data.agentId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        isValidId(data.ownerUid) &&
+        isValidNonEmptyStringList(data.adminUids, 10) &&
+        data.active is bool &&
+        isValidAccessKey(data.accessKey) &&
+        isValidOptionalId(data.assignedUid) &&
+        (!('lastOpenedAt' in data) || data.lastOpenedAt is timestamp) &&
+        (!('openCount' in data) || (data.openCount is number && data.openCount >= 0 && data.openCount <= 1000000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAgentSheet(data) {
+      return data.keys().hasAll([
+          'agencyId', 'agentId', 'agentName', 'ownerUid', 'adminUids',
+          'assignedUid', 'date', 'sellerNames', 'itemOptions', 'limitThreshold',
+          'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'agencyId', 'agentId', 'agentName', 'ownerUid', 'adminUids',
+          'assignedUid', 'date', 'sellerNames', 'itemOptions', 'limitThreshold',
+          'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.agencyId) &&
+        isValidId(data.agentId) &&
+        data.agentName is string && data.agentName.size() >= 1 && data.agentName.size() <= 60 &&
+        isValidId(data.ownerUid) &&
+        isValidNonEmptyStringList(data.adminUids, 10) &&
+        isValidOptionalId(data.assignedUid) &&
+        isValidIsoDate(data.date) &&
+        isValidStringList(data.sellerNames, 200) &&
+        isValidNonEmptyStringList(data.itemOptions, 20) &&
+        data.limitThreshold is number && data.limitThreshold >= 1 && data.limitThreshold <= 1000 &&
+        isValidAgentEntryList(data.entries1PM) &&
+        isValidAgentEntryList(data.entries6PM) &&
+        isValidAgentEntryList(data.entries8PM) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAgentSyncPreview(data) {
+      return data.keys().hasAll([
+          'agencyId', 'syncId', 'ownerUid', 'adminUids', 'date',
+          'packed1PM', 'packed6PM', 'packed8PM', 'updatedByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'agencyId', 'syncId', 'ownerUid', 'adminUids', 'date',
+          'packed1PM', 'packed6PM', 'packed8PM', 'updatedByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.agencyId) &&
+        isValidId(data.syncId) &&
+        isValidId(data.ownerUid) &&
+        isValidNonEmptyStringList(data.adminUids, 10) &&
+        isValidIsoDate(data.date) &&
+        data.packed1PM is string && data.packed1PM.size() <= 300000 &&
+        data.packed6PM is string && data.packed6PM.size() <= 300000 &&
+        data.packed8PM is string && data.packed8PM.size() <= 300000 &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // COLLECTION RULES
     // =========================================================================
@@ -510,7 +604,16 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         exists(/databases/$(database)/documents/agencies/$(incoming().agencyId)) &&
-        existsAfter(/databases/$(database)/documents/agencies/$(incoming().agencyId)/parties/$(incoming().partyId)) &&
+        (
+          (
+            incoming().role == 'agent' &&
+            existsAfter(/databases/$(database)/documents/agencies/$(incoming().agencyId)/agents/$(incoming().partyId))
+          ) ||
+          (
+            incoming().role != 'agent' &&
+            existsAfter(/databases/$(database)/documents/agencies/$(incoming().agencyId)/parties/$(incoming().partyId))
+          )
+        ) &&
         (
           isAgencyAdmin(incoming().agencyId) ||
           (
@@ -683,7 +786,16 @@ service cloud.firestore {
               get(/databases/$(database)/documents/partyInvites/$(incoming().accessKey)).data.role == incoming().role &&
               get(/databases/$(database)/documents/partyInvites/$(incoming().accessKey)).data.parentMasterId == incoming().parentMasterId &&
               get(/databases/$(database)/documents/partyInvites/$(incoming().accessKey)).data.ownerUid == incoming().ownerUid &&
-              getAfter(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(incoming().partyId)).data.assignedUid == request.auth.uid
+              (
+                (
+                  incoming().role == 'agent' &&
+                  getAfter(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(incoming().partyId)).data.assignedUid == request.auth.uid
+                ) ||
+                (
+                  incoming().role != 'agent' &&
+                  getAfter(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(incoming().partyId)).data.assignedUid == request.auth.uid
+                )
+              )
             )
           );
         allow update: if isSignedIn() && isValidId(agencyId) && isValidId(memberUid) &&
@@ -719,7 +831,16 @@ service cloud.firestore {
               get(/databases/$(database)/documents/partyInvites/$(incoming().accessKey)).data.partyId == incoming().partyId &&
               get(/databases/$(database)/documents/partyInvites/$(incoming().accessKey)).data.role == incoming().role &&
               get(/databases/$(database)/documents/partyInvites/$(incoming().accessKey)).data.parentMasterId == incoming().parentMasterId &&
-              getAfter(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(incoming().partyId)).data.assignedUid == request.auth.uid &&
+              (
+                (
+                  incoming().role == 'agent' &&
+                  getAfter(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(incoming().partyId)).data.assignedUid == request.auth.uid
+                ) ||
+                (
+                  incoming().role != 'agent' &&
+                  getAfter(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(incoming().partyId)).data.assignedUid == request.auth.uid
+                )
+              ) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'partyId', 'role', 'parentMasterId', 'accessKey', 'active', 'updatedAt'
               ])
@@ -1197,6 +1318,172 @@ service cloud.firestore {
             'adminUids', 'rows', 'updatedByUid', 'updatedAt'
           ]);
         allow delete: if isVerifiedUser() && isValidId(agencyId) && isValidId(chunkId) &&
+          isAgencyAdmin(agencyId);
+      }
+
+      // 4i. /agencies/{agencyId}/agents/{agentId} (Shareable Entry Agents — 1PM/6PM/8PM entry only)
+      match /agents/{agentId} {
+        allow get: if isSignedIn() && isValidId(agencyId) && isValidId(agentId) && (
+          isAgencyAdmin(agencyId) ||
+          (
+            existing().assignedUid == request.auth.uid &&
+            existing().active == true &&
+            isActiveAgentMember(agencyId) &&
+            getMemberDoc(agencyId).partyId == agentId
+          )
+        );
+        allow list: if isVerifiedUser() && (
+          isBootstrapAdminEmail() ||
+          resource.data.ownerUid == request.auth.uid ||
+          request.auth.uid in resource.data.adminUids
+        );
+        allow create: if isVerifiedUser() && isValidId(agencyId) && isValidId(agentId) &&
+          isValidAgentAccount(incoming()) &&
+          incoming().agencyId == agencyId &&
+          incoming().agentId == agentId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/agencies/$(agencyId)) &&
+          isAgencyAdmin(agencyId);
+        allow update: if isSignedIn() && isValidId(agencyId) && isValidId(agentId) &&
+          isValidAgentAccount(incoming()) &&
+          incoming().agencyId == existing().agencyId &&
+          incoming().agentId == existing().agentId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (
+              isAgencyAdmin(agencyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'adminUids', 'active', 'accessKey', 'assignedUid', 'updatedAt'
+              ])
+            ) ||
+            (
+              existing().active == true &&
+              incoming().assignedUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['assignedUid', 'updatedAt']) &&
+              getAfter(/databases/$(database)/documents/agencies/$(agencyId)/members/$(request.auth.uid)).data.accessKey == existing().accessKey &&
+              getAfter(/databases/$(database)/documents/agencies/$(agencyId)/members/$(request.auth.uid)).data.partyId == agentId &&
+              getAfter(/databases/$(database)/documents/agencies/$(agencyId)/members/$(request.auth.uid)).data.role == 'agent' &&
+              getAfter(/databases/$(database)/documents/agencies/$(agencyId)/members/$(request.auth.uid)).data.active == true
+            ) ||
+            (
+              existing().active == true &&
+              existing().assignedUid == request.auth.uid &&
+              isActiveAgentMember(agencyId) &&
+              getMemberDoc(agencyId).partyId == agentId &&
+              incoming().lastOpenedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['lastOpenedAt', 'openCount', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser() && isValidId(agencyId) && isValidId(agentId) &&
+          isAgencyAdmin(agencyId);
+      }
+
+      // 4j. /agencies/{agencyId}/agentSheets/{agentId} (Per-Agent Isolated Live 1PM/6PM/8PM Sheet)
+      match /agentSheets/{agentId} {
+        allow get: if isSignedIn() && isValidId(agencyId) && isValidId(agentId) && (
+          isAgencyAdmin(agencyId) ||
+          (
+            isActiveAgentMember(agencyId) &&
+            getMemberDoc(agencyId).partyId == agentId &&
+            isAgentActive(agencyId, agentId) &&
+            get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.assignedUid == request.auth.uid
+          )
+        );
+        allow list: if isVerifiedUser() && (
+          isBootstrapAdminEmail() ||
+          resource.data.ownerUid == request.auth.uid ||
+          request.auth.uid in resource.data.adminUids
+        );
+        allow create: if isSignedIn() && isValidId(agencyId) && isValidId(agentId) &&
+          isValidAgentSheet(incoming()) &&
+          incoming().agencyId == agencyId &&
+          incoming().agentId == agentId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/agencies/$(agencyId)) &&
+          (
+            isAgencyAdmin(agencyId) ||
+            (
+              isActiveAgentMember(agencyId) &&
+              getMemberDoc(agencyId).partyId == agentId &&
+              isAgentActive(agencyId, agentId) &&
+              get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.assignedUid == request.auth.uid &&
+              incoming().assignedUid == request.auth.uid &&
+              incoming().ownerUid == get(/databases/$(database)/documents/agencies/$(agencyId)).data.ownerUid &&
+              incoming().date == get(/databases/$(database)/documents/agencies/$(agencyId)).data.date
+            )
+          );
+        allow update: if isSignedIn() && isValidId(agencyId) && isValidId(agentId) &&
+          isValidAgentSheet(incoming()) &&
+          incoming().agencyId == existing().agencyId &&
+          incoming().agentId == existing().agentId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (
+              isAgencyAdmin(agencyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'agentName', 'adminUids', 'assignedUid', 'date',
+                'sellerNames', 'itemOptions', 'limitThreshold',
+                'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid', 'updatedAt'
+              ])
+            ) ||
+            (
+              isActiveAgentMember(agencyId) &&
+              getMemberDoc(agencyId).partyId == agentId &&
+              isAgentActive(agencyId, agentId) &&
+              get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.assignedUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'assignedUid', 'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid', 'updatedAt'
+              ]) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['assignedUid']) || incoming().assignedUid == request.auth.uid)
+            ) ||
+            (
+              incoming().assignedUid == request.auth.uid &&
+              getAfter(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.assignedUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['assignedUid', 'updatedByUid', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser() && isValidId(agencyId) && isValidId(agentId) &&
+          isAgencyAdmin(agencyId);
+      }
+
+      // 4k. /agencies/{agencyId}/agentSync/{syncId} (Read-Only Team/Admin Entry Preview for Agents)
+      match /agentSync/{syncId} {
+        allow get: if isSignedIn() && isValidId(agencyId) && isValidId(syncId) && (
+          isAgencyAdmin(agencyId) ||
+          (
+            syncId == 'preview' &&
+            isActiveAgentMember(agencyId) &&
+            isAgentActive(agencyId, getMemberDoc(agencyId).partyId) &&
+            get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(getMemberDoc(agencyId).partyId)).data.assignedUid == request.auth.uid
+          )
+        );
+        allow list: if false;
+        allow create: if isVerifiedUser() && isValidId(agencyId) && isValidId(syncId) &&
+          isValidAgentSyncPreview(incoming()) &&
+          incoming().agencyId == agencyId &&
+          incoming().syncId == syncId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/agencies/$(agencyId)) &&
+          isAgencyAdmin(agencyId);
+        allow update: if isVerifiedUser() && isValidId(agencyId) && isValidId(syncId) &&
+          isValidAgentSyncPreview(incoming()) &&
+          incoming().agencyId == existing().agencyId &&
+          incoming().syncId == existing().syncId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isAgencyAdmin(agencyId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'adminUids', 'date', 'packed1PM', 'packed6PM', 'packed8PM', 'updatedByUid', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser() && isValidId(agencyId) && isValidId(syncId) &&
           isAgencyAdmin(agencyId);
       }
     }
