@@ -143,6 +143,7 @@ export function SellerLoginView({
     e.preventDefault();
     if (!loginIdInput.trim() || !passwordInput.trim() || busy) return;
     AppSounds.tap();
+    AppSounds.prepareWelcomeVoice();
     void onLoginWithIdPassword(loginIdInput.trim(), passwordInput.trim());
   };
 

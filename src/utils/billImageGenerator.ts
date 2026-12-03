@@ -164,7 +164,7 @@ export async function renderBillReceiptPngBlob(payload: BillReceiptPayload): Pro
   ctx.scale(scale, scale);
 
   const fontSans = '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  const fontMono = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+  const fontMono = fontSans;
 
   // Soft outer backdrop
   ctx.fillStyle = '#E8EEF8';

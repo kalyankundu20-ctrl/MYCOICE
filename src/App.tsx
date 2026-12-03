@@ -621,7 +621,7 @@ export default function App() {
       hasLocalMutatedSinceBootRef.current = true;
       latestStateRef.current = next;
       lastSavedAtRef.current = now;
-      if (next.sellers.length > 0) {
+      if (next.sellers.length > 0 && !isAdminRestoredViewRef.current) {
         writePermanentSellers(next.sellers, now);
       }
       if (flushImmediately) {
@@ -660,7 +660,7 @@ export default function App() {
         const now = Math.max(Date.now(), lastSavedAtRef.current + 1);
         latestStateRef.current = next;
         lastSavedAtRef.current = now;
-        if (next.sellers !== prev.sellers && next.sellers.length > 0) {
+        if (next.sellers !== prev.sellers && next.sellers.length > 0 && !isAdminRestoredViewRef.current) {
           writePermanentSellers(next.sellers, now);
         }
         const totalRows =
@@ -819,6 +819,7 @@ export default function App() {
   const adminArchiveSigsRef = useRef<Record<string, string>>({});
   const adminArchiveDocIdsRef = useRef<Set<string>>(new Set());
   const wasFreshLocalBootRef = useRef<boolean>(false);
+  const hasLocalSellerMutationRef = useRef<boolean>(false);
   const adminVaultHydratedRef = useRef<boolean>(false);
   const lastCloudSheetSigRef = useRef<Record<string, string>>({});
   const lastAdminPushSigRef = useRef<Record<string, string>>({});
@@ -1914,11 +1915,22 @@ export default function App() {
                 hasValidVaultMeta = true;
                 if (!hasPendingTombstoneCleanup && localSnapshotCount >= cachedMetaArchiveCount) {
                   // Reuse the already-loaded cloudAgencyRef.current timestamp (0 extra Firestore reads!)
+                  const remoteAgency = cloudAgencyRef.current;
                   const remoteAgencyUpdatedAtMs = getFirestoreTimestampMs(
-                    (cloudAgencyRef.current as (CloudAgencyDoc & { updatedAt?: unknown }) | null)?.updatedAt
+                    (remoteAgency as (CloudAgencyDoc & { updatedAt?: unknown }) | null)?.updatedAt
                   );
+                  const sameAgencyDate = !remoteAgency?.date || remoteAgency.date === local.date;
+                  const sameAgencyWinning =
+                    !remoteAgency ||
+                    ((remoteAgency.winning1PM || '') === (local.winningRaw['1PM'] || '') &&
+                      (remoteAgency.winning6PM || '') === (local.winningRaw['6PM'] || '') &&
+                      (remoteAgency.winning8PM || '') === (local.winningRaw['8PM'] || ''));
                   const localWatermark = Math.max(meta.syncedAtMs, localUpdatedAt);
-                  if (remoteAgencyUpdatedAtMs === 0 || remoteAgencyUpdatedAtMs <= localWatermark + 120_000) {
+                  if (
+                    sameAgencyDate &&
+                    sameAgencyWinning &&
+                    (remoteAgencyUpdatedAtMs === 0 || remoteAgencyUpdatedAtMs <= localWatermark + 5_000)
+                  ) {
                     adminChunkSigsRef.current = { ...(meta.chunkSigs || {}) };
                     adminChunkIdsRef.current = new Set(Array.isArray(meta.chunkIds) ? meta.chunkIds : []);
                     adminArchiveSigsRef.current = { ...cachedMetaArchiveSigs };
@@ -2045,11 +2057,14 @@ export default function App() {
 
         // NEVER automatically discard Admin's cloud-loaded entries on date mismatch;
         // NEVER overwrite live edits made after boot or during cloud vault hydration!
+        const agencyDateAdvanced = Boolean(
+          vault.agency?.date && liveLocal.date && vault.agency.date > liveLocal.date
+        );
         const cloudIsStrictlyNewer =
           !hasLocalMutatedSinceBootRef.current &&
           liveLocalUpdatedAt <= localUpdatedAt &&
           vault.ledgerRevisionMs > liveLocalUpdatedAt + 2500 &&
-          (cloudFilledCount > 0 || cloudHasWinning);
+          (cloudFilledCount > 0 || cloudHasWinning || agencyDateAdvanced);
 
         const unionSnapshots = (primary: DaySnapshot[], secondary: DaySnapshot[]): DaySnapshot[] => {
           const byId = new Map<string, DaySnapshot>();
@@ -3003,23 +3018,40 @@ export default function App() {
     [cloudSession, authUser, showToast]
   );
 
-  // Cloud -> Local Hydration: restore direct sellers already saved in Firestore (e.g. after app delete / fresh phone)
+  // Cloud -> Local Hydration: restore direct sellers & carry-forward balances already saved in Firestore
   useEffect(() => {
     if (
       cloudSession.kind !== 'admin' ||
       !cloudHydrated ||
       !adminVaultHydrated ||
+      isAdminRestoredView ||
       cloudParties.length === 0
     ) {
       return;
     }
 
     const isFreshBoot = wasFreshLocalBootRef.current;
+    const directParties = cloudParties.filter((p) => p.role !== 'admin' && !p.parentMasterId);
+    if (directParties.length === 0) return;
+
+    let maxPartyUpdatedAtMs = 0;
+    for (const p of directParties) {
+      const ms = getFirestoreTimestampMs((p as CloudPartyDoc & { updatedAt?: unknown }).updatedAt);
+      if (ms > maxPartyUpdatedAtMs) maxPartyUpdatedAtMs = ms;
+    }
+    const remoteAgency = cloudAgencyRef.current;
+    const remoteAgencyUpdatedAtMs = getFirestoreTimestampMs(
+      (remoteAgency as (CloudAgencyDoc & { updatedAt?: unknown }) | null)?.updatedAt
+    );
+    const localSavedAt = lastSavedAtRef.current;
+    const canHydrateExistingFromCloud =
+      isFreshBoot ||
+      (!hasLocalSellerMutationRef.current &&
+        (remoteAgencyUpdatedAtMs > localSavedAt + 1500 ||
+          maxPartyUpdatedAtMs > localSavedAt + 1500 ||
+          Boolean(remoteAgency?.date && remoteAgency.date > latestStateRef.current.date)));
 
     setState((prev) => {
-      const directParties = cloudParties.filter((p) => p.role !== 'admin' && !p.parentMasterId);
-      if (directParties.length === 0) return prev;
-
       const privByPartyId = new Map<string, CloudPartyPrivateDoc>();
       for (const pr of cloudPrivates) {
         privByPartyId.set(pr.partyId, pr);
@@ -3027,7 +3059,7 @@ export default function App() {
 
       let changed = false;
       const nextSellers: Seller[] = prev.sellers.map((s) => {
-        if (!isFreshBoot) return s;
+        if (!canHydrateExistingFromCloud) return s;
         const up = s.name.trim().toUpperCase();
         const match =
           directParties.find((p) => p.partyId === s.id) ||
@@ -3085,7 +3117,15 @@ export default function App() {
         sellers: [...nextSellers, ...restoredFromCloud],
       };
     });
-  }, [cloudSession, cloudHydrated, adminVaultHydrated, cloudParties, cloudPrivates, setState]);
+  }, [
+    cloudSession,
+    cloudHydrated,
+    adminVaultHydrated,
+    isAdminRestoredView,
+    cloudParties,
+    cloudPrivates,
+    setState,
+  ]);
 
   useEffect(() => {
     if (
@@ -3094,12 +3134,28 @@ export default function App() {
       !cloudAgency ||
       !cloudHydrated ||
       !adminVaultHydrated ||
-      isAdminRestoredView
+      isAdminRestoredView ||
+      dayCloseSyncingRef.current
     ) {
       return;
     }
+    // Never let an unedited second-device PWA boot overwrite newer Firestore cloudParties balances
+    const directParties = cloudPartiesRef.current.filter((p) => !p.parentMasterId && p.role !== 'admin');
+    const knownIds = new Set(directParties.map((p) => p.partyId));
+    const knownNames = new Set(directParties.map((p) => p.name.trim().toUpperCase()));
+    const hasUnsyncedNewSeller = state.sellers.some(
+      (s) =>
+        !isMyChoiceName(s.name) &&
+        !knownIds.has(makePartyIdFromSeller(s)) &&
+        !knownNames.has(s.name.trim().toUpperCase())
+    );
+    if (!hasLocalSellerMutationRef.current && !hasUnsyncedNewSeller) {
+      return;
+    }
     const timer = window.setTimeout(() => {
-      if (isAdminRestoredViewRef.current || !adminVaultHydratedRef.current) return;
+      if (isAdminRestoredViewRef.current || !adminVaultHydratedRef.current || dayCloseSyncingRef.current) {
+        return;
+      }
       void syncAllSellersToCloud(false);
     }, 750);
     return () => window.clearTimeout(timer);
@@ -3600,6 +3656,7 @@ export default function App() {
       setCloudSheets([]);
       setAdminVaultHydrated(false);
       wasFreshLocalBootRef.current = false;
+      hasLocalSellerMutationRef.current = false;
       adminChunkSigsRef.current = {};
       adminChunkIdsRef.current = new Set();
       adminArchiveSigsRef.current = {};
@@ -3689,7 +3746,7 @@ export default function App() {
       });
       setActiveSellerResume(null);
       setSellerLoginMode(false);
-      AppSounds.success();
+      AppSounds.welcomeMaster();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('NETWORK_TIMEOUT') || msg.toLowerCase().includes('offline')) {
@@ -4018,7 +4075,6 @@ export default function App() {
 
         if (missingHistory.length > 0 || missingBin.length > 0 || sellersAdded) {
           const ts = Math.max(
-            Date.now(),
             lastSavedAtRef.current,
             newestVault?.updatedAt || 0,
             idbEnv?.updatedAt || 0
@@ -4061,7 +4117,7 @@ export default function App() {
       const ts = lastSavedAtRef.current > 0 ? lastSavedAtRef.current : Date.now();
       lastSavedAtRef.current = ts;
       flushPersistNow();
-      if (latestStateRef.current.sellers.length > 0) {
+      if (latestStateRef.current.sellers.length > 0 && !isAdminRestoredViewRef.current) {
         writePermanentSellers(latestStateRef.current.sellers, ts);
       }
     };
@@ -4240,51 +4296,7 @@ export default function App() {
     [applyImmediateState]
   );
 
-  // Archive & Rollover Handlers
-  const buildCurrentSnapshot = (trigger: DaySnapshot['trigger']): DaySnapshot => {
-    const totalSold = round2(sellerBills.reduce((a, b) => a + b.sold, 0));
-    const totalBill = round2(sellerBills.reduce((a, b) => a + b.bill, 0));
-    const totalPrize = round2(sellerBills.reduce((a, b) => a + b.prizeTotal, 0));
-    const totalNetPayable = round2(sellerBills.reduce((a, b) => a + b.total, 0));
-
-    return {
-      id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      date: state.date,
-      savedAt: new Date().toISOString(),
-      trigger,
-      totalSold,
-      totalBill,
-      totalPrize,
-      totalNetPayable,
-      limitGrandTotal,
-      overLimitTotals: {
-        '1PM': sessionComputations['1PM'].overLimitTotal,
-        '6PM': sessionComputations['6PM'].overLimitTotal,
-        '8PM': sessionComputations['8PM'].overLimitTotal,
-      },
-      sellerSummaries: sellerBills.map((b) => ({
-        name: b.name,
-        mor: b.mor,
-        day: b.day,
-        eve: b.eve,
-        sold: b.sold,
-        amt1pm: b.amt1pm,
-        amt6pm: b.amt6pm,
-        amt8pm: b.amt8pm,
-        bill: b.bill,
-        prizeTotal: b.prizeTotal,
-        fresh: b.fresh,
-        joma: b.joma,
-        due: b.due,
-        total: b.total,
-      })),
-      prizeList,
-      limitPrizeGroups,
-      sellers: state.sellers,
-      entries: state.entries,
-      winningRaw: state.winningRaw,
-    };
-  };
+  // Archive & Rollover Helpers
 
   const getNextIsoDate = (isoDate: string): string => {
     const parts = isoDate.split('-').map(Number);
@@ -4297,19 +4309,6 @@ export default function App() {
     }
     return getTodayIsoDate();
   };
-
-  const carryForwardSellerBalances = (): Seller[] =>
-    sellerBills.map((b) => {
-      const net = round2(b.total);
-      return {
-        id: b.id,
-        name: b.name,
-        mobile: b.mobile,
-        rate: b.rate,
-        due: net > 0 ? net : 0,
-        joma: net < 0 ? round2(Math.abs(net)) : 0,
-      };
-    });
 
   const applyCarryForwardDelta = useCallback(
     (
@@ -4356,7 +4355,8 @@ export default function App() {
       };
       const winMap = parseWinningNumbers(curState.winningRaw);
       const pData = generatePrizeAndLimitData(comps, winMap, curState.config);
-      const bills = computeSellerBills(curState.sellers, comps, pData.prizeList, curState.date);
+      const visibleSnapSellers = (curState.sellers || []).filter((s) => !isMyChoiceName(s.name));
+      const bills = computeSellerBills(visibleSnapSellers, comps, pData.prizeList, curState.date);
       const totalSold = round2(bills.reduce((a, b) => a + b.sold, 0));
       const totalBill = round2(bills.reduce((a, b) => a + b.bill, 0));
       const totalPrize = round2(bills.reduce((a, b) => a + b.prizeTotal, 0));
@@ -4626,7 +4626,7 @@ export default function App() {
 
         if (hadFailure) {
           setRestoredSyncState('error');
-          showToast('Cloud sync issue — please tap Sync Now to retry', 4200);
+          showToast('Cloud sync retry pending — network check karein', 4200);
         } else {
           setRestoredSyncState('synced');
           if (syncedPartyDocs > 0) {
@@ -5008,22 +5008,23 @@ export default function App() {
     subSheetMergedSigRef.current = {};
     sheetsHydratedOnceRef.current = false;
 
-    setState((prev) => {
-      const preservedCurrentSellers = prev.sellers.map((s) => ({
-        ...s,
-        due: 0,
-        joma: 0,
-      }));
-      const mergedLiveSellers = mergeWithPermanentSellers(
-        updatedLiveSellers,
-        preservedCurrentSellers
-      );
-
-      return {
-        ...prev,
+    const prevCur = latestStateRef.current;
+    const preservedCurrentSellers = prevCur.sellers.map((s) => ({
+      ...s,
+      due: 0,
+      joma: 0,
+    }));
+    const mergedLiveSellers = mergeWithPermanentSellers(
+      updatedLiveSellers,
+      preservedCurrentSellers
+    );
+    hasLocalSellerMutationRef.current = true;
+    applyImmediateState(
+      {
+        ...prevCur,
         date: liveDate,
         config: {
-          ...prev.config,
+          ...prevCur.config,
           pausedAutoArchiveDate: liveDate < today ? liveDate : undefined,
         },
         sellers: mergedLiveSellers,
@@ -5034,8 +5035,9 @@ export default function App() {
         },
         winningRaw: liveBackup.winningRaw,
         history: nextHistory,
-      };
-    });
+      },
+      true
+    );
 
     // Always reconcile & sync the restored date (and any cascaded dates/live Due-Joma)
     // to all Master/Sub-Master/Seller partyArchives (skips unchanged docs cleanly with 0 wasted writes).
@@ -5073,19 +5075,82 @@ export default function App() {
       return;
     }
 
-    const closedDate = state.date;
-    const closedEntries = state.entries;
+    // Always compute snapshot & carry-forward balances synchronously from latestStateRef.current
+    // (never rely on deferredSessionComputations or stale React closure state!)
+    const curr = latestStateRef.current;
+    const closedDate = curr.date;
+    const closedEntries = curr.entries;
     const closedWinningRaw = {
-      '1PM': state.winningRaw['1PM'] || '',
-      '6PM': state.winningRaw['6PM'] || '',
-      '8PM': state.winningRaw['8PM'] || '',
+      '1PM': curr.winningRaw['1PM'] || '',
+      '6PM': curr.winningRaw['6PM'] || '',
+      '8PM': curr.winningRaw['8PM'] || '',
     };
-    const closedConfig = state.config;
-    const closedSellerBills = sellerBills;
-    const closedPrizeList = prizeList;
-    const closedParsedWinning = parsedWinning;
+    const closedConfig = curr.config;
+    const closedComps: Record<SessionId, SessionComputation> = {
+      '1PM': processSessionRows(closedEntries['1PM'] || [], '1PM', closedConfig),
+      '6PM': processSessionRows(closedEntries['6PM'] || [], '6PM', closedConfig),
+      '8PM': processSessionRows(closedEntries['8PM'] || [], '8PM', closedConfig),
+    };
+    const closedParsedWinning = parseWinningNumbers(closedWinningRaw);
+    const closedHasWinning =
+      closedParsedWinning['1PM'].length > 0 ||
+      closedParsedWinning['6PM'].length > 0 ||
+      closedParsedWinning['8PM'].length > 0;
+    const closedPrizeData = closedHasWinning
+      ? generatePrizeAndLimitData(closedComps, closedParsedWinning, closedConfig)
+      : { prizeList: [], limitPrizeGroups: [], limitGrandTotal: 0 };
+    const closedPrizeList = closedPrizeData.prizeList;
+    const closedVisibleSellers = curr.sellers.filter((s) => !isMyChoiceName(s.name));
+    const closedSellerBills = computeSellerBills(
+      closedVisibleSellers,
+      closedComps,
+      closedPrizeList,
+      closedDate
+    );
 
-    const snapshot = buildCurrentSnapshot(trigger);
+    const closedTotalSold = round2(closedSellerBills.reduce((a, b) => a + b.sold, 0));
+    const closedTotalBill = round2(closedSellerBills.reduce((a, b) => a + b.bill, 0));
+    const closedTotalPrize = round2(closedSellerBills.reduce((a, b) => a + b.prizeTotal, 0));
+    const closedTotalNetPayable = round2(closedSellerBills.reduce((a, b) => a + b.total, 0));
+
+    const snapshot: DaySnapshot = {
+      id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      date: closedDate,
+      savedAt: new Date().toISOString(),
+      trigger,
+      totalSold: closedTotalSold,
+      totalBill: closedTotalBill,
+      totalPrize: closedTotalPrize,
+      totalNetPayable: closedTotalNetPayable,
+      limitGrandTotal: closedPrizeData.limitGrandTotal,
+      overLimitTotals: {
+        '1PM': closedComps['1PM'].overLimitTotal,
+        '6PM': closedComps['6PM'].overLimitTotal,
+        '8PM': closedComps['8PM'].overLimitTotal,
+      },
+      sellerSummaries: closedSellerBills.map((b) => ({
+        name: b.name,
+        mor: b.mor,
+        day: b.day,
+        eve: b.eve,
+        sold: b.sold,
+        amt1pm: b.amt1pm,
+        amt6pm: b.amt6pm,
+        amt8pm: b.amt8pm,
+        bill: b.bill,
+        prizeTotal: b.prizeTotal,
+        fresh: b.fresh,
+        joma: b.joma,
+        due: b.due,
+        total: b.total,
+      })),
+      prizeList: closedPrizeList,
+      limitPrizeGroups: closedPrizeData.limitPrizeGroups,
+      sellers: curr.sellers,
+      entries: closedEntries,
+      winningRaw: closedWinningRaw,
+    };
+
     const nextDate = explicitNextDate || getNextIsoDate(closedDate);
 
     skipAutoRolloverDateRef.current = null;
@@ -5096,12 +5161,23 @@ export default function App() {
       '8PM': { undo: [], redo: [] },
     });
 
-    const nextSellers = carryForwardSellerBalances();
+    const nextSellers: Seller[] = closedSellerBills.map((b) => {
+      const net = round2(b.total);
+      return {
+        id: b.id,
+        name: b.name,
+        mobile: b.mobile,
+        rate: b.rate,
+        due: net > 0 ? net : 0,
+        joma: net < 0 ? round2(Math.abs(net)) : 0,
+      };
+    });
+    hasLocalSellerMutationRef.current = true;
     const nextAgencyState: AppState = {
-      ...state,
+      ...curr,
       date: nextDate,
       config: {
-        ...state.config,
+        ...curr.config,
         pausedAutoArchiveDate: undefined,
       },
       sellers: nextSellers,
@@ -5111,7 +5187,7 @@ export default function App() {
         '8PM': createBlankRows(1),
       },
       winningRaw: { '1PM': '', '6PM': '', '8PM': '' },
-      history: preserveSavedSnapshots([snapshot, ...state.history]).slice(0, 180),
+      history: preserveSavedSnapshots([snapshot, ...curr.history]).slice(0, 180),
     };
 
     const activeActorUid = authUser?.uid || auth.currentUser?.uid || '';
@@ -5122,7 +5198,7 @@ export default function App() {
     const emptySig = serializeFullSheetCanonical([], [], []);
 
     if (cloudSession.kind === 'admin' && activeActorUid) {
-      // Lock Reactive Live Merge & pending Admin->Seller push timers BEFORE setState(nextDate)
+      // Lock Reactive Live Merge & pending Admin->Seller push timers BEFORE flushing nextDate
       // so yesterday's Master/Sub-Master entries in cloudSheets can NEVER bounce back onto nextDate!
       dayCloseSyncingRef.current = true;
       Object.values(partyPushTimersRef.current).forEach((t) => window.clearTimeout(t));
@@ -5163,22 +5239,8 @@ export default function App() {
       };
     }
 
-    setState((prev) => ({
-      ...prev,
-      date: nextDate,
-      config: {
-        ...prev.config,
-        pausedAutoArchiveDate: undefined,
-      },
-      sellers: nextSellers,
-      entries: {
-        '1PM': createBlankRows(1),
-        '6PM': createBlankRows(1),
-        '8PM': createBlankRows(1),
-      },
-      winningRaw: { '1PM': '', '6PM': '', '8PM': '' },
-      history: preserveSavedSnapshots([snapshot, ...prev.history]).slice(0, 180),
-    }));
+    // Flush immediately & atomically to localStorage + IndexedDB + Permanent Sellers Vault
+    applyImmediateState(nextAgencyState, true);
 
     if (cloudSession.kind === 'admin' && activeActorUid) {
       const adminUid = activeActorUid;
@@ -5902,8 +5964,33 @@ export default function App() {
           }
         })();
 
+        const carryDirectBalancesTask = (async () => {
+          const directParties = allParties.filter((p) => !p.parentMasterId && p.role !== 'admin');
+          const usedLoginIds = new Set<string>();
+          for (const pr of cloudPrivatesRef.current) {
+            const lid = (pr.loginId || '').trim().toUpperCase();
+            if (lid) usedLoginIds.add(lid);
+          }
+          try {
+            await syncAllSellerPartiesBatch(
+              adminUid,
+              ownerUid,
+              adminUids,
+              nextSellers,
+              directParties,
+              cloudPrivatesRef.current,
+              nextDate,
+              {},
+              usedLoginIds
+            );
+          } catch (err) {
+            console.error('[KK Agency] Direct seller balance carry-forward failed:', err);
+          }
+        })();
+
         await Promise.all([
           agencyRolloverTask,
+          carryDirectBalancesTask,
           carrySubBalancesTask,
           clearSheetsTask,
           adminLedgerClearPromise,
@@ -6109,6 +6196,7 @@ export default function App() {
 
   // Seller CRUD Handlers
   const handleUpdateSeller = (sellerId: string, patch: Partial<Seller>) => {
+    hasLocalSellerMutationRef.current = true;
     setState((prev) => ({
       ...prev,
       sellers: prev.sellers.map((s) => (s.id === sellerId ? { ...s, ...patch } : s)),
@@ -6129,6 +6217,7 @@ export default function App() {
       showToast(`${trimmedName} saved for 1PM / 6PM / 8PM sheets (hidden on Bill)`);
       return;
     }
+    hasLocalSellerMutationRef.current = true;
     const id = `seller-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setState((prev) => ({
       ...prev,
@@ -6137,6 +6226,7 @@ export default function App() {
   };
 
   const handleDeleteSeller = (sellerId: string) => {
+    hasLocalSellerMutationRef.current = true;
     const cloudParty = partiesBySellerId[sellerId];
     if (cloudSession.kind === 'admin' && cloudParty) {
       void deleteSellerPartyCloud(cloudParty).catch(() => {});
@@ -6715,28 +6805,9 @@ export default function App() {
                   All Synced ✓
                 </span>
               )}
-              {restoredSyncState === 'error' && (
-                <span className="ml-2 text-[11px] font-bold text-rose-700 dark:text-rose-400">
-                  Sync Retry Needed
-                </span>
-              )}
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              disabled={restoredSyncState === 'syncing'}
-              onClick={() => {
-                AppSounds.tap();
-                void flushRestoredArchiveEditNow();
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${restoredSyncState === 'syncing' ? 'animate-spin' : ''}`}
-              />
-              <span>{restoredSyncState === 'error' ? 'Retry Sync' : 'Sync Now'}</span>
-            </button>
             <button
               type="button"
               onClick={handleExitAdminRestoredMode}

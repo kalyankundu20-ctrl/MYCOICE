@@ -420,6 +420,56 @@ let clockTickMonitorTimer: number | null = null;
 // Tiny 2-sample silent WAV data URI used once on first gesture to keep iOS HTML5 audio awake
 const SILENT_WAV_DATA_URI =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+const WELCOME_VOICE_URL = '/assets/welcome-kk-agency.wav';
+
+let welcomeAudioEl: HTMLAudioElement | null = null;
+let welcomeAudioPrepared = false;
+let lastWelcomePlayedMs = 0;
+
+function ensureWelcomeAudioElement(): HTMLAudioElement | null {
+  if (typeof Audio === 'undefined') return null;
+  if (!welcomeAudioEl) {
+    try {
+      const el = new Audio(WELCOME_VOICE_URL);
+      el.preload = 'auto';
+      el.volume = 1.0;
+      el.setAttribute('playsinline', 'true');
+      try {
+        el.load();
+      } catch {
+        // Ignore eager load error
+      }
+      welcomeAudioEl = el;
+    } catch {
+      return null;
+    }
+  }
+  return welcomeAudioEl;
+}
+
+function speakWelcomeFallback() {
+  try {
+    if (typeof window === 'undefined' || typeof window.speechSynthesis === 'undefined') return;
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const utter = new SpeechSynthesisUtterance('Welcome to KK Agency');
+    utter.lang = 'en-IN';
+    utter.rate = 0.96;
+    utter.pitch = 1.05;
+    utter.volume = 1.0;
+    const voices = synth.getVoices();
+    const preferredFemale =
+      voices.find((v) =>
+        /samantha|karen|victoria|moira|tessa|aria|jenny|zira|susan|veena|raveena|heera|female|google us english|google uk english female/i.test(
+          `${v.name} ${v.voiceURI}`
+        )
+      ) || voices.find((v) => /^en/i.test(v.lang));
+    if (preferredFemale) utter.voice = preferredFemale;
+    synth.speak(utter);
+  } catch {
+    // Ignore unsupported browsers
+  }
+}
 
 function configureAudioSession() {
   try {
@@ -936,8 +986,9 @@ export function initSoundEngine() {
   window.addEventListener('pageshow', handleForegroundReturn);
   window.addEventListener('focus', handleForegroundReturn);
 
-  // Pre-warm speechSynthesis voice catalog so Bengali (bn-IN) voice is ready immediately on tap
+  // Pre-warm speechSynthesis & welcome voice asset so login greeting plays instantly
   try {
+    ensureWelcomeAudioElement();
     if (typeof window.speechSynthesis !== 'undefined') {
       window.speechSynthesis.getVoices();
     }
@@ -1057,5 +1108,78 @@ export const AppSounds = {
     lastSoundName = null;
     playSound('maaTara');
     pulseHaptic([12, 35, 16]);
+  },
+
+  /** Call synchronously inside Login button tap so iOS Safari unlocks async post-login voice playback */
+  prepareWelcomeVoice() {
+    if (!soundEnabled) return;
+    wakeSoundEngine();
+    const el = ensureWelcomeAudioElement();
+    if (!el || welcomeAudioPrepared) return;
+    try {
+      el.muted = true;
+      el.volume = 0;
+      const p = el.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          // Only reset if welcomeMaster() hasn't just unmuted and started playing it
+          if (el.muted) {
+            el.pause();
+            try {
+              el.currentTime = 0;
+            } catch {
+              // ignore
+            }
+            el.muted = false;
+            el.volume = 1.0;
+          }
+          welcomeAudioPrepared = true;
+        }).catch(() => {
+          if (el.muted) {
+            el.muted = false;
+            el.volume = 1.0;
+          }
+        });
+      }
+    } catch {
+      el.muted = false;
+      el.volume = 1.0;
+    }
+  },
+
+  /** Plays studio AI female welcome greeting on Master / Sub-Master login */
+  welcomeMaster() {
+    if (!soundEnabled) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - lastWelcomePlayedMs < 1800) return;
+    lastWelcomePlayedMs = now;
+
+    initSoundEngine();
+    configureAudioSession();
+    pulseHaptic([10, 24, 14]);
+
+    const el = ensureWelcomeAudioElement();
+    if (!el) {
+      speakWelcomeFallback();
+      return;
+    }
+    try {
+      el.pause();
+      el.muted = false;
+      el.volume = 1.0;
+      try {
+        el.currentTime = 0;
+      } catch {
+        // Ignore if duration metadata not ready yet
+      }
+      const p = el.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          speakWelcomeFallback();
+        });
+      }
+    } catch {
+      speakWelcomeFallback();
+    }
   },
 };

@@ -12,7 +12,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         useCredentials: true,
-        includeAssets: ['assets/shri-krishna.jpeg'],
+        includeAssets: ['assets/shri-krishna.jpeg', 'assets/welcome-kk-agency.wav'],
         manifest: {
           id: '/',
           name: 'KK Agency — Billing & Limit Ledger',
@@ -56,7 +56,7 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,ico,png,svg,wav,woff,woff2}'],
           globIgnores: ['assets/aistudio/**', 'index.html'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           navigateFallback: null,
