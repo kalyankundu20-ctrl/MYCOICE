@@ -491,11 +491,50 @@ function removeBinnedArchiveIds(ids: string[]): void {
 
 function preserveSavedSnapshots(history: DaySnapshot[]): DaySnapshot[] {
   if (!Array.isArray(history) || history.length === 0) return [];
-  const nowMs = Date.now();
   const tombstones = readDeletedArchiveTombstones();
-  return history.filter(
-    (snap) => !isArchiveSnapshotExpired(snap, nowMs) && !isSnapshotTombstoned(snap, tombstones)
-  );
+  return history.filter((snap) => snap && snap.id && !isSnapshotTombstoned(snap, tombstones));
+}
+
+function partitionArchiveSnapshots(
+  rawHistory: DaySnapshot[] | undefined,
+  rawRecycleBin: DaySnapshot[] | undefined,
+  nowMs = Date.now()
+): { history: DaySnapshot[]; recycleBin: DaySnapshot[] } {
+  const tombstones = readDeletedArchiveTombstones();
+  const binnedIds = readBinnedArchiveIdSet();
+  const binMap = new Map<string, DaySnapshot>();
+  const historyList: DaySnapshot[] = [];
+
+  for (const b of rawRecycleBin || []) {
+    if (!b || !b.id || isSnapshotTombstoned(b, tombstones)) continue;
+    binMap.set(b.id, b);
+  }
+
+  for (const h of rawHistory || []) {
+    if (!h || !h.id || isSnapshotTombstoned(h, tombstones)) continue;
+    if (binMap.has(h.id) || binnedIds.has(h.id) || isArchiveSnapshotExpired(h, nowMs)) {
+      addBinnedArchiveId(h.id);
+      if (!binMap.has(h.id)) {
+        binMap.set(h.id, {
+          ...h,
+          deletedAt: h.deletedAt || new Date(nowMs).toISOString(),
+        });
+      }
+      continue;
+    }
+    historyList.push(h);
+  }
+
+  const sortNewest = (a: DaySnapshot, b: DaySnapshot) =>
+    String(b.savedAt || '').localeCompare(String(a.savedAt || ''));
+  return {
+    history: historyList.sort(sortNewest).slice(0, 180),
+    recycleBin: Array.from(binMap.values())
+      .sort((a, b) =>
+        String(b.deletedAt || b.savedAt || '').localeCompare(String(a.deletedAt || a.savedAt || ''))
+      )
+      .slice(0, 120),
+  };
 }
 
 function normalizeLoadedState(parsed: Partial<AppState> | null | undefined): AppState {
@@ -561,12 +600,16 @@ function normalizeLoadedState(parsed: Partial<AppState> | null | undefined): App
       ...emptyBase.winningRaw,
       ...(parsed.winningRaw || {}),
     },
-    history: preserveSavedSnapshots(
-      Array.isArray(parsed.history) ? parsed.history : []
-    ),
-    recycleBin: preserveSavedSnapshots(
-      Array.isArray(parsed.recycleBin) ? parsed.recycleBin : []
-    ),
+    ...(() => {
+      const partitioned = partitionArchiveSnapshots(
+        Array.isArray(parsed.history) ? parsed.history : [],
+        Array.isArray(parsed.recycleBin) ? parsed.recycleBin : []
+      );
+      return {
+        history: partitioned.history,
+        recycleBin: partitioned.recycleBin,
+      };
+    })(),
   };
 }
 
@@ -2388,13 +2431,18 @@ export default function App() {
         const cleanVaultHistory: DaySnapshot[] = [];
         const cleanVaultRecycleBin: DaySnapshot[] = [];
 
+        const vaultNowMs = Date.now();
         for (const h of vault.history) {
           if (isSnapshotTombstoned(h, activeTombstones)) {
             zombieIdsToDelete.push(h.id);
             continue;
           }
-          if (activeBinnedIds.has(h.id)) {
-            cleanVaultRecycleBin.push({ ...h, deletedAt: h.deletedAt || new Date().toISOString() });
+          if (activeBinnedIds.has(h.id) || isArchiveSnapshotExpired(h, vaultNowMs)) {
+            addBinnedArchiveId(h.id);
+            cleanVaultRecycleBin.push({
+              ...h,
+              deletedAt: h.deletedAt || new Date(vaultNowMs).toISOString(),
+            });
             continue;
           }
           cleanVaultHistory.push(h);
@@ -3058,7 +3106,7 @@ export default function App() {
     persistAdminVaultMetaLocal,
   ]);
 
-  // Automatic 7-day Archive & Recycle Bin expiration (runs on boot & hourly while open)
+  // Automatic 7-day Daily Archive -> Recycle Bin move (runs on boot & hourly while open)
   useEffect(() => {
     if (!localIdbReady) return;
 
@@ -3066,24 +3114,43 @@ export default function App() {
       if (isAdminRestoredViewRef.current) return;
       const nowMs = Date.now();
       const curr = latestStateRef.current;
-      const expiredIds: string[] = [];
-      for (const s of curr.history) {
-        if (isArchiveSnapshotExpired(s, nowMs)) expiredIds.push(s.id);
-      }
-      for (const b of curr.recycleBin || []) {
-        if (isArchiveSnapshotExpired(b, nowMs)) expiredIds.push(b.id);
-      }
-      if (expiredIds.length > 0) {
-        setState((prev) => ({
-          ...prev,
-          history: prev.history.filter((s) => !isArchiveSnapshotExpired(s, nowMs)),
-          recycleBin: (prev.recycleBin || []).filter((b) => !isArchiveSnapshotExpired(b, nowMs)),
+      const expiredFromHistory = curr.history.filter((s) => isArchiveSnapshotExpired(s, nowMs));
+      if (expiredFromHistory.length > 0) {
+        const deletedIso = new Date(nowMs).toISOString();
+        const expiredIdSet = new Set(expiredFromHistory.map((s) => s.id));
+        expiredFromHistory.forEach((s) => addBinnedArchiveId(s.id));
+        const movedSnaps: DaySnapshot[] = expiredFromHistory.map((s) => ({
+          ...s,
+          deletedAt: s.deletedAt || deletedIso,
         }));
-        if (cloudSession.kind === 'admin' && adminVaultHydratedRef.current) {
+        const nextHistory = curr.history.filter((s) => !expiredIdSet.has(s.id));
+        const existingBin = Array.isArray(curr.recycleBin) ? curr.recycleBin : [];
+        const nextRecycleBin = [
+          ...movedSnaps,
+          ...existingBin.filter((b) => !expiredIdSet.has(b.id)),
+        ].slice(0, 120);
+        const nextState: AppState = {
+          ...curr,
+          history: nextHistory,
+          recycleBin: nextRecycleBin,
+        };
+        const ts = Math.max(Date.now(), lastSavedAtRef.current + 1);
+        latestStateRef.current = nextState;
+        lastSavedAtRef.current = ts;
+        setRawState(nextState);
+        flushPersistNow();
+        if (
+          cloudSession.kind === 'admin' &&
+          adminVaultHydratedRef.current &&
+          cloudAgencyRef.current
+        ) {
           const agencyId = cloudSession.agencyId;
           const ownerUid = cloudSession.ownerUid;
-          void deleteAdminArchivesByIdCloud(
-            expiredIds,
+          void syncAdminArchivesCloud(
+            ownerUid,
+            cloudAgencyRef.current.adminUids,
+            nextHistory,
+            nextRecycleBin,
             adminArchiveSigsRef.current,
             adminArchiveDocIdsRef.current,
             agencyId
@@ -4867,12 +4934,12 @@ export default function App() {
         const byId = new Map<string, DaySnapshot>();
         for (const s of primary || []) {
           if (!s || !s.id) continue;
-          if (isArchiveSnapshotExpired(s, bootNowMs) || isSnapshotTombstoned(s, bootTombstones)) continue;
+          if (isSnapshotTombstoned(s, bootTombstones)) continue;
           byId.set(s.id, s);
         }
         for (const s of secondary || []) {
           if (!s || !s.id || byId.has(s.id)) continue;
-          if (isArchiveSnapshotExpired(s, bootNowMs) || isSnapshotTombstoned(s, bootTombstones)) continue;
+          if (isSnapshotTombstoned(s, bootTombstones)) continue;
           byId.set(s.id, s);
         }
         return Array.from(byId.values()).sort((a, b) =>
@@ -4941,11 +5008,16 @@ export default function App() {
         const rawMergedBin = idbEnv
           ? unionSnapsById(normalized.recycleBin, idbEnv.state.recycleBin)
           : unionSnapsById(normalized.recycleBin, []);
-        // Respect any local Recycle Bin moves that happened right before app close
+        // Move 7-day-old or locally binned history records into Recycle Bin cleanly
         const movedToBin = rawMergedHistory
-          .filter((h) => bootBinnedIds.has(h.id))
-          .map((h) => ({ ...h, deletedAt: h.deletedAt || new Date().toISOString() }));
-        const mergedHistory = rawMergedHistory.filter((h) => !bootBinnedIds.has(h.id));
+          .filter((h) => bootBinnedIds.has(h.id) || isArchiveSnapshotExpired(h, bootNowMs))
+          .map((h) => {
+            addBinnedArchiveId(h.id);
+            return { ...h, deletedAt: h.deletedAt || new Date(bootNowMs).toISOString() };
+          });
+        const mergedHistory = rawMergedHistory.filter(
+          (h) => !bootBinnedIds.has(h.id) && !isArchiveSnapshotExpired(h, bootNowMs)
+        );
         const mergedRecycleBin = unionSnapsById(rawMergedBin, movedToBin);
         const nextNormalized: AppState = {
           ...normalized,
@@ -4981,13 +5053,20 @@ export default function App() {
         const missingBin = [
           ...idbBin,
           ...idbHistory
-            .filter((ih) => ih && ih.id && bootBinnedIds.has(ih.id))
-            .map((ih) => ({ ...ih, deletedAt: ih.deletedAt || new Date().toISOString() })),
+            .filter(
+              (ih) =>
+                ih &&
+                ih.id &&
+                (bootBinnedIds.has(ih.id) || isArchiveSnapshotExpired(ih, bootNowMs))
+            )
+            .map((ih) => {
+              addBinnedArchiveId(ih.id);
+              return { ...ih, deletedAt: ih.deletedAt || new Date(bootNowMs).toISOString() };
+            }),
         ].filter(
           (ib) =>
             ib &&
             ib.id &&
-            !isArchiveSnapshotExpired(ib, bootNowMs) &&
             !isSnapshotTombstoned(ib, bootTombstones) &&
             !(curr.recycleBin || []).some((cb) => cb.id === ib.id) &&
             !curr.history.some((ch) => ch.id === ib.id)
@@ -8151,7 +8230,11 @@ export default function App() {
             if (!target) return;
             removeBinnedArchiveIds([snapshotId]);
             removeDeletedArchiveIds([snapshotId]);
-            const { deletedAt: _removed, ...cleanSnap } = target;
+            const { deletedAt: _removed, ...withoutDeleted } = target;
+            const cleanSnap: DaySnapshot = {
+              ...withoutDeleted,
+              recoveredAt: new Date().toISOString(),
+            };
             const nextHistory = preserveSavedSnapshots([
               cleanSnap,
               ...cur.history.filter((h) => h.id !== cleanSnap.id),

@@ -435,34 +435,54 @@ export function SellerPortalApp({
 
   useEffect(() => {
     setRestoredSnapshot(null);
+    let parsedArchives: DaySnapshot[] = [];
+    let parsedBin: DaySnapshot[] = [];
     try {
       const raw = window.localStorage.getItem(archiveStorageKey);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          const valid = parsed.filter((item: DaySnapshot) => !isArchiveSnapshotExpired(item));
-          setPartyArchives(valid);
-        }
-      } else {
-        setPartyArchives([]);
+        if (Array.isArray(parsed)) parsedArchives = parsed;
       }
     } catch {
-      setPartyArchives([]);
+      parsedArchives = [];
     }
 
     try {
       const rawBin = window.localStorage.getItem(recycleBinStorageKey);
       if (rawBin) {
-        const parsedBin = JSON.parse(rawBin);
-        if (Array.isArray(parsedBin)) {
-          const validBin = parsedBin.filter((item: DaySnapshot) => !isArchiveSnapshotExpired(item));
-          setPartyRecycleBin(validBin);
-        }
-      } else {
-        setPartyRecycleBin([]);
+        const parsed = JSON.parse(rawBin);
+        if (Array.isArray(parsed)) parsedBin = parsed;
       }
     } catch {
-      setPartyRecycleBin([]);
+      parsedBin = [];
+    }
+
+    const nowMs = Date.now();
+    const expiredToBin = parsedArchives
+      .filter((item) => item && item.id && isArchiveSnapshotExpired(item, nowMs))
+      .map((item) => ({
+        ...item,
+        deletedAt: item.deletedAt || new Date(nowMs).toISOString(),
+      }));
+    const validArchives = parsedArchives.filter(
+      (item) => item && item.id && !isArchiveSnapshotExpired(item, nowMs)
+    );
+    const binById = new Map<string, DaySnapshot>();
+    for (const item of [...expiredToBin, ...parsedBin]) {
+      if (item && item.id && !binById.has(item.id)) {
+        binById.set(item.id, item);
+      }
+    }
+    const nextBin = Array.from(binById.values()).slice(0, 60);
+    setPartyArchives(validArchives);
+    setPartyRecycleBin(nextBin);
+    if (expiredToBin.length > 0) {
+      try {
+        savePartyArchiveCacheSafe(archiveStorageKey, validArchives);
+        window.localStorage.setItem(recycleBinStorageKey, JSON.stringify(nextBin.slice(0, 8)));
+      } catch {
+        // Ignore storage errors
+      }
     }
   }, [archiveStorageKey, recycleBinStorageKey]);
 
@@ -2429,7 +2449,11 @@ export function SellerPortalApp({
   const handleRecoverPartyArchiveFromBin = async (snapshotId: string) => {
     const target = partyRecycleBin.find((s) => s.id === snapshotId);
     if (!target) return;
-    const { deletedAt: _removed, ...cleanSnap } = target;
+    const { deletedAt: _removed, ...withoutDeleted } = target;
+    const cleanSnap: DaySnapshot = {
+      ...withoutDeleted,
+      recoveredAt: new Date().toISOString(),
+    };
     persistPartyRecycleBin(partyRecycleBin.filter((s) => s.id !== snapshotId));
     persistLocalPartyArchives(
       [cleanSnap, ...partyArchives.filter((s) => s.id !== cleanSnap.id)].slice(0, 60)
@@ -3191,8 +3215,8 @@ export function SellerPortalApp({
                   partyOwnerName={party.name}
                   subtitle={
                     isMasterSeller && subParties.length > 0
-                      ? 'Close Day par har din ka Bill, 1PM/6PM/8PM Sheet, Sub-Sellers aur Prize snapshot 7 din tak safe rehta hai (7 days baad auto-delete). Restore dabakar purane din ka details dekh sakte hain.'
-                      : 'Close Day par aapka roz ka Bill, 1PM/6PM/8PM Sheet aur Prize record 7 din tak safe rehta hai (7 days baad auto-delete). Restore dabakar purane din ka details dekh sakte hain.'
+                      ? 'Close Day par har din ka Bill, 1PM/6PM/8PM Sheet, Sub-Sellers aur Prize snapshot 7 din tak yahan rehta hai (7 days baad Recycle Bin me move ho jata hai). Restore dabakar purane din ka details dekh sakte hain.'
+                      : 'Close Day par aapka roz ka Bill, 1PM/6PM/8PM Sheet aur Prize record 7 din tak yahan rehta hai (7 days baad Recycle Bin me move ho jata hai). Restore dabakar purane din ka details dekh sakte hain.'
                   }
                   archiveButtonLabel={archiveBusy ? 'Saving...' : 'Save Archive'}
                   secondaryActionLabel={

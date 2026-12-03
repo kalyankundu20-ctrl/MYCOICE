@@ -3722,15 +3722,16 @@ export const ARCHIVE_RETENTION_DAYS = 7;
 export const ARCHIVE_RETENTION_MS = ARCHIVE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
 /**
- * Returns true strictly when an archive snapshot is at least 7 full days old
- * (measured from savedAt/deletedAt, or end of snapshot date if timestamp missing).
+ * Returns true strictly when an active Daily Archive snapshot is at least 7 full days old
+ * (measured from recoveredAt or savedAt, or end of snapshot date if timestamp missing).
+ * Once moved to Recycle Bin, records stay safely in Recycle Bin until manually removed.
  */
 export function isArchiveSnapshotExpired(
-  snap: Pick<DaySnapshot, 'date' | 'savedAt' | 'deletedAt'> | null | undefined,
+  snap: Pick<DaySnapshot, 'date' | 'savedAt' | 'deletedAt' | 'recoveredAt'> | null | undefined,
   nowMs = Date.now()
 ): boolean {
   if (!snap) return true;
-  const rawTs = snap.deletedAt || snap.savedAt || '';
+  const rawTs = snap.recoveredAt || snap.savedAt || '';
   const parsedTs = Date.parse(rawTs);
   if (Number.isFinite(parsedTs)) {
     return nowMs - parsedTs >= ARCHIVE_RETENTION_MS;
@@ -6069,6 +6070,7 @@ function computeArchiveSignature(snap: DaySnapshot, inRecycleBin: boolean): stri
     sanitizeIsoDate(snap.date),
     String(snap.savedAt || '').slice(0, 64),
     snap.deletedAt || '',
+    snap.recoveredAt || '',
     sanitizeArchiveTrigger(snap.trigger),
     inRecycleBin ? 1 : 0,
     Number(snap.totalSold) || 0,
@@ -6094,6 +6096,7 @@ function parseArchiveSnapshotFromDoc(
     date: typeof p.date === 'string' && p.date ? p.date : String(data.date || ''),
     savedAt: typeof p.savedAt === 'string' && p.savedAt ? p.savedAt : String(data.savedAt || ''),
     ...(typeof p.deletedAt === 'string' && p.deletedAt ? { deletedAt: p.deletedAt } : {}),
+    ...(typeof p.recoveredAt === 'string' && p.recoveredAt ? { recoveredAt: p.recoveredAt } : {}),
     trigger: sanitizeArchiveTrigger(p.trigger ?? data.trigger),
     totalSold: Number(p.totalSold) || 0,
     totalBill: Number(p.totalBill) || 0,
@@ -6260,15 +6263,22 @@ export async function loadAdminCloudVault(
   const recycleBin: DaySnapshot[] = [];
   const archiveSigs: Record<string, string> = {};
   const archiveDocIds: string[] = [];
-  const expiredCloudArchiveDocIds: string[] = [];
+  const autoBinnedCloudArchives: Array<{ docId: string; snap: DaySnapshot }> = [];
   const nowMs = Date.now();
 
   if (archivesSnap) {
     archivesSnap.forEach((docSnap) => {
       const parsed = parseArchiveSnapshotFromDoc(docSnap.id, docSnap.data() as Record<string, unknown>);
       if (!parsed) return;
-      if (isArchiveSnapshotExpired(parsed.snapshot, nowMs)) {
-        expiredCloudArchiveDocIds.push(docSnap.id);
+      if (!parsed.inRecycleBin && isArchiveSnapshotExpired(parsed.snapshot, nowMs)) {
+        const binnedSnap: DaySnapshot = {
+          ...parsed.snapshot,
+          deletedAt: parsed.snapshot.deletedAt || new Date(nowMs).toISOString(),
+        };
+        archiveDocIds.push(docSnap.id);
+        archiveSigs[docSnap.id] = computeArchiveSignature(binnedSnap, true);
+        recycleBin.push(binnedSnap);
+        autoBinnedCloudArchives.push({ docId: docSnap.id, snap: binnedSnap });
         return;
       }
       archiveDocIds.push(docSnap.id);
@@ -6281,14 +6291,17 @@ export async function loadAdminCloudVault(
     });
   }
 
-  // Automatically remove Admin archives older than 7 days from Firestore in the background
-  if (expiredCloudArchiveDocIds.length > 0) {
+  // Automatically mark 7-day-old Admin archives as moved into Recycle Bin in Firestore in the background
+  if (autoBinnedCloudArchives.length > 0 && !isFirestoreQuotaCooldownActive()) {
     void Promise.all(
-      expiredCloudArchiveDocIds.map(async (expiredId) => {
+      autoBinnedCloudArchives.map(async ({ docId, snap }) => {
         try {
-          await deleteDoc(doc(db, 'agencies', cleanAgencyId, 'archives', expiredId));
+          await updateDoc(doc(db, 'agencies', cleanAgencyId, 'archives', docId), {
+            payload: buildSafeArchivePayload(snap, true),
+            updatedAt: serverTimestamp(),
+          });
         } catch {
-          // Non-fatal background cleanup
+          // Non-fatal background migration
         }
       })
     );
@@ -6543,13 +6556,23 @@ export async function syncAdminArchivesCloud(
   >();
 
   const nowMs = Date.now();
-  const expiredExplicitIds = new Set<string>();
 
   for (const snap of history) {
     if (!snap || !snap.id) continue;
     const docId = makeAdminArchiveDocId(snap.id);
     if (isArchiveSnapshotExpired(snap, nowMs)) {
-      if (knownArchiveDocIds.has(docId)) expiredExplicitIds.add(docId);
+      if (!desiredMap.has(docId)) {
+        const binnedSnap: DaySnapshot = {
+          ...snap,
+          deletedAt: snap.deletedAt || new Date(nowMs).toISOString(),
+        };
+        desiredMap.set(docId, {
+          docId,
+          snap: binnedSnap,
+          inRecycleBin: true,
+          sig: computeArchiveSignature(binnedSnap, true),
+        });
+      }
       continue;
     }
     desiredMap.set(docId, {
@@ -6562,10 +6585,6 @@ export async function syncAdminArchivesCloud(
   for (const snap of recycleBin) {
     if (!snap || !snap.id) continue;
     const docId = makeAdminArchiveDocId(snap.id);
-    if (isArchiveSnapshotExpired(snap, nowMs)) {
-      if (knownArchiveDocIds.has(docId)) expiredExplicitIds.add(docId);
-      continue;
-    }
     if (desiredMap.has(docId)) continue;
     desiredMap.set(docId, {
       docId,
@@ -6578,12 +6597,11 @@ export async function syncAdminArchivesCloud(
   const toWrite = Array.from(desiredMap.values()).filter(
     (item) => !knownArchiveDocIds.has(item.docId) || knownArchiveSigs[item.docId] !== item.sig
   );
-  // SAFETY: Never auto-delete non-expired cloud archives during routine background sync (prevents
-  // truncated localStorage or stale sessions from wiping saved Close Day records in Firestore).
-  // Expired (>7 days) archives are always auto-deleted cleanly.
+  // SAFETY: Never auto-delete cloud archives during routine background sync (7-day archives
+  // move into Recycle Bin and stay there safely until user deletes permanently / empties bin).
   const toDelete = allowDeletions
     ? Array.from(knownArchiveDocIds).filter((id) => !desiredMap.has(id))
-    : Array.from(expiredExplicitIds);
+    : [];
 
   if (toWrite.length === 0 && toDelete.length === 0) return;
 

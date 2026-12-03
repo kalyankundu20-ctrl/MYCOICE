@@ -501,7 +501,7 @@ export function ArchiveView({
             </h2>
             <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-0.5">
               {subtitle ||
-                "Only Close Day saves today's snapshot, carries +Total → Due & -Total → Joma to the new date, and auto-deletes records after 7 days."}
+                "Only Close Day saves today's snapshot, carries +Total → Due & -Total → Joma to the new date, and moves records to Recycle Bin after 7 days."}
             </p>
           </div>
 
@@ -1786,7 +1786,7 @@ export function ArchiveView({
                   Recycle Bin ({recycleBin.length})
                 </div>
                 <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                  Delete ki gayi archive dates yahan safe rehti hain — jab chahein Recover karein
+                  Delete ki gayi aur 7 din purani archive dates yahan safe rehti hain — jab chahein Recover karein
                 </div>
               </div>
             </button>
