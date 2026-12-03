@@ -620,10 +620,10 @@ export const SellerBillView = memo(function SellerBillView({
                   <th className="min-w-[68px] px-2.5 py-1.5 sm:py-3 text-right border-r border-white/10 whitespace-nowrap">1PM ₹</th>
                   <th className="min-w-[68px] px-2.5 py-1.5 sm:py-3 text-right border-r border-white/10 whitespace-nowrap">6PM ₹</th>
                   <th className="min-w-[68px] px-2.5 py-1.5 sm:py-3 text-right border-r border-white/10 whitespace-nowrap">8PM ₹</th>
-                  <th className="min-w-[84px] sm:min-w-[96px] px-2 sm:px-2.5 py-1.5 sm:py-3 text-right border-r border-white/10 whitespace-nowrap">
+                  <th className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] px-1.5 sm:px-2.5 py-1.5 sm:py-3 text-right border-r border-white/10 whitespace-nowrap">
                     JOMA<span className="hidden sm:inline"> (-)</span>
                   </th>
-                  <th className="min-w-[84px] sm:min-w-[96px] px-2 sm:px-2.5 py-1.5 sm:py-3 text-right border-r border-white/10 whitespace-nowrap">
+                  <th className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] px-1.5 sm:px-2.5 py-1.5 sm:py-3 text-right border-r border-white/10 whitespace-nowrap">
                     DUE<span className="hidden sm:inline"> (+)</span>
                   </th>
                   <th className="min-w-[88px] px-2.5 sm:px-3 py-1.5 sm:py-3 text-right border-r border-white/10 whitespace-nowrap">TOTAL</th>
@@ -690,7 +690,7 @@ export const SellerBillView = memo(function SellerBillView({
                       <td className={`min-w-[68px] px-2.5 py-1.5 sm:py-3 text-right text-[13px] sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${row.amt8pm > 0 ? 'font-extrabold text-emerald-700 dark:text-emerald-300' : 'font-bold text-slate-600 dark:text-slate-300'}`}>
                         {formatINR(row.amt8pm)}
                       </td>
-                      <td className="min-w-[84px] sm:min-w-[96px] py-0.5 px-1 sm:p-1.5 border-r border-slate-200/70 dark:border-slate-700/45">
+                      <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] py-0.5 px-1 sm:p-1.5 border-r border-slate-200/70 dark:border-slate-700/45">
                         <FormulaNumberInput
                           id={`bill-joma-${row.id}`}
                           label={`${row.name} · JOMA`}
@@ -706,7 +706,7 @@ export const SellerBillView = memo(function SellerBillView({
                           }`}
                         />
                       </td>
-                      <td className="min-w-[84px] sm:min-w-[96px] py-0.5 px-1 sm:p-1.5 border-r border-slate-200/70 dark:border-slate-700/45">
+                      <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] py-0.5 px-1 sm:p-1.5 border-r border-slate-200/70 dark:border-slate-700/45">
                         <FormulaNumberInput
                           id={`bill-due-${row.id}`}
                           label={`${row.name} · DUE`}
@@ -827,8 +827,8 @@ export const SellerBillView = memo(function SellerBillView({
                     <td className="min-w-[68px] px-2.5 py-2 sm:py-3 text-right text-[13px] sm:text-[14.5px] text-emerald-300 border-r border-white/10 whitespace-nowrap">{formatINR(totals.amt1pm)}</td>
                     <td className="min-w-[68px] px-2.5 py-2 sm:py-3 text-right text-[13px] sm:text-[14.5px] text-emerald-300 border-r border-white/10 whitespace-nowrap">{formatINR(totals.amt6pm)}</td>
                     <td className="min-w-[68px] px-2.5 py-2 sm:py-3 text-right text-[13px] sm:text-[14.5px] text-emerald-300 border-r border-white/10 whitespace-nowrap">{formatINR(totals.amt8pm)}</td>
-                    <td className="min-w-[84px] sm:min-w-[96px] px-2 sm:px-2.5 py-2 sm:py-3 text-right text-[13px] sm:text-[14.5px] border-r border-white/10 whitespace-nowrap">{formatINR(totals.joma)}</td>
-                    <td className="min-w-[84px] sm:min-w-[96px] px-2 sm:px-2.5 py-2 sm:py-3 text-right text-[13px] sm:text-[14.5px] border-r border-white/10 whitespace-nowrap">{formatINR(totals.due)}</td>
+                    <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] px-1.5 sm:px-2.5 py-2 sm:py-3 text-right text-[12.5px] sm:text-[14.5px] border-r border-white/10 whitespace-nowrap">{formatINR(totals.joma)}</td>
+                    <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] px-1.5 sm:px-2.5 py-2 sm:py-3 text-right text-[12.5px] sm:text-[14.5px] border-r border-white/10 whitespace-nowrap">{formatINR(totals.due)}</td>
                     <td
                       className={`min-w-[88px] px-2.5 sm:px-3 py-2 sm:py-3 text-right text-[14px] sm:text-[15.5px] border-r border-white/10 whitespace-nowrap ${
                         totals.total > 0
