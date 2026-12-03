@@ -1114,6 +1114,43 @@ a[role="button"]:active {
   will-change: transform, opacity;
 }
 
+.kk-mantra-fall {
+  animation-name: kkMantraFall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  animation-fill-mode: both;
+  will-change: transform, opacity;
+}
+
+.kk-mantra-fall-text {
+  display: inline-block;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  color: #FEF08A;
+  text-shadow:
+    0 1px 3px rgba(69, 10, 26, 0.92),
+    0 0 10px rgba(251, 191, 36, 0.85),
+    0 0 20px rgba(225, 29, 72, 0.55);
+}
+
+.kk-mantra-fall-text-rose {
+  color: #FFE4E6;
+  text-shadow:
+    0 1px 3px rgba(76, 5, 25, 0.95),
+    0 0 10px rgba(251, 113, 133, 0.9),
+    0 0 20px rgba(251, 191, 36, 0.58);
+}
+
+.kk-mantra-fall-text-saffron {
+  color: #FDE68A;
+  text-shadow:
+    0 1px 3px rgba(67, 20, 7, 0.95),
+    0 0 11px rgba(249, 115, 22, 0.88),
+    0 0 22px rgba(253, 224, 71, 0.6);
+}
+
 .kk-hibiscus-burst {
   animation: kkHibiscusBurst 3.4s cubic-bezier(0.16, 1, 0.3, 1) infinite both;
   will-change: transform, opacity;
@@ -1186,6 +1223,33 @@ a[role="button"]:active {
   }
 }
 
+@keyframes kkMantraFall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) rotate(var(--mt-tilt, 0deg)) scale(0.82);
+  }
+  9% {
+    opacity: var(--mt-opacity, 0.95);
+    transform: translate3d(calc(var(--mt-sway, 18px) * 0.35), 11vh, 0)
+      rotate(calc(var(--mt-tilt, 0deg) * -0.6)) scale(1);
+  }
+  50% {
+    opacity: var(--mt-opacity, 0.95);
+    transform: translate3d(var(--mt-sway, 18px), 58vh, 0)
+      rotate(var(--mt-tilt, 0deg)) scale(1.04);
+  }
+  88% {
+    opacity: calc(var(--mt-opacity, 0.95) * 0.9);
+    transform: translate3d(calc(var(--mt-sway, 18px) * -0.4), 102vh, 0)
+      rotate(calc(var(--mt-tilt, 0deg) * -0.5)) scale(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(calc(var(--mt-sway, 18px) * -0.15), 118vh, 0)
+      rotate(var(--mt-tilt, 0deg)) scale(0.86);
+  }
+}
+
 @keyframes kkHibiscusBurst {
   0% {
     opacity: 0;
@@ -1244,6 +1308,7 @@ a[role="button"]:active {
   .kk-joy-ma-tara,
   .kk-joy-ma-tara-text,
   .kk-joy-ma-tara-dot,
+  .kk-mantra-fall,
   html[data-kk-theme="aurora-live"] .kk-kpi-net::after {
     animation: none !important;
     transition: none !important;

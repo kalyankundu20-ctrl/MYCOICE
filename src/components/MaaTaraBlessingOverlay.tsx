@@ -206,6 +206,18 @@ interface FallingFlowerSpec {
   rotEnd: number;
 }
 
+interface FallingMantraSpec {
+  id: number;
+  leftPct: number;
+  fontSize: number;
+  delayMs: number;
+  durationMs: number;
+  swayPx: number;
+  tiltDeg: number;
+  opacity: number;
+  variant: 'gold' | 'rose' | 'saffron';
+}
+
 interface BurstFlowerSpec {
   id: number;
   tx: number;
@@ -525,6 +537,35 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
     return list;
   }, []);
 
+  // Deterministic sacred "মা তারা" Bengali text shower alongside the hibiscus flower rain
+  const fallingMantras = useMemo<FallingMantraSpec[]>(() => {
+    const variants: Array<FallingMantraSpec['variant']> = ['gold', 'rose', 'saffron'];
+    const list: FallingMantraSpec[] = [];
+    const count = 22;
+    for (let i = 0; i < count; i++) {
+      const seed = (i * 43 + 19) % 100;
+      const leftPct = 2 + (((i / count) * 82 + (seed % 9) * 0.8) % 82);
+      const fontSize = 15 + ((i * 5) % 10);
+      const durationMs = 4300 + ((i * 233) % 2200);
+      const delayMs = i < 4 ? i * 260 : (i * 271) % durationMs;
+      const swayPx = (i % 2 === 0 ? 1 : -1) * (14 + (seed % 22));
+      const tiltDeg = (i % 2 === 0 ? 1 : -1) * (3 + (seed % 8));
+      const opacity = fontSize >= 20 ? 0.98 : 0.86;
+      list.push({
+        id: i,
+        leftPct,
+        fontSize,
+        delayMs,
+        durationMs,
+        swayPx,
+        tiltDeg,
+        opacity,
+        variant: variants[i % variants.length],
+      });
+    }
+    return list;
+  }, []);
+
   const burstFlowers = useMemo<BurstFlowerSpec[]>(() => {
     const list: BurstFlowerSpec[] = [];
     const count = 14;
@@ -652,6 +693,37 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
               }
             >
               <HibiscusSvg size={fl.size} />
+            </div>
+          ))}
+
+          {/* Full-screen continuously cascading sacred "মা তারা" text shower */}
+          {fallingMantras.map((mt) => (
+            <div
+              key={`mt-${mt.id}`}
+              className="kk-mantra-fall absolute -top-14"
+              style={
+                {
+                  left: `${mt.leftPct}%`,
+                  animationDelay: `${mt.delayMs}ms`,
+                  animationDuration: `${mt.durationMs}ms`,
+                  '--mt-sway': `${mt.swayPx}px`,
+                  '--mt-tilt': `${mt.tiltDeg}deg`,
+                  '--mt-opacity': mt.opacity,
+                } as React.CSSProperties
+              }
+            >
+              <span
+                className={
+                  mt.variant === 'rose'
+                    ? 'kk-mantra-fall-text kk-mantra-fall-text-rose'
+                    : mt.variant === 'saffron'
+                      ? 'kk-mantra-fall-text kk-mantra-fall-text-saffron'
+                      : 'kk-mantra-fall-text'
+                }
+                style={{ fontSize: `${mt.fontSize}px` }}
+              >
+                মা তারা
+              </span>
             </div>
           ))}
 
