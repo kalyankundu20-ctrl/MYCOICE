@@ -279,7 +279,6 @@ export function FormulaNumberInput({
   };
 
   const displayValue = isFocused ? draft : numberToDraftString(value);
-  const sizerText = displayValue.length > 0 ? `${displayValue}   ` : '000000';
 
   const inputEl = (
     <input
@@ -303,17 +302,7 @@ export function FormulaNumberInput({
   );
 
   if (compactBillWrapper) {
-    return (
-      <div className="inline-grid items-center w-full min-w-[84px] sm:min-w-[96px]">
-        <span
-          aria-hidden="true"
-          className="col-start-1 row-start-1 invisible px-2.5 text-right text-[14px] font-bold font-mono-tabular whitespace-pre select-none pointer-events-none"
-        >
-          {sizerText}
-        </span>
-        <div className="col-start-1 row-start-1 ios-compact-wrap-bill">{inputEl}</div>
-      </div>
-    );
+    return <div className="ios-compact-wrap-bill w-full">{inputEl}</div>;
   }
 
   return inputEl;

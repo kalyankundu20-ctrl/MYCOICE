@@ -643,10 +643,10 @@ export function MasterChainTab({
                   <th className="px-2 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">1PM ₹</th>
                   <th className="px-2 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">6PM ₹</th>
                   <th className="px-2 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">8PM ₹</th>
-                  <th className="px-2 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">
+                  <th className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] px-1.5 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">
                     JOMA<span className="hidden sm:inline"> (-)</span>
                   </th>
-                  <th className="px-2 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">
+                  <th className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] px-1.5 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">
                     DUE<span className="hidden sm:inline"> (+)</span>
                   </th>
                   <th className="px-2.5 sm:px-3 py-3 text-right border-r border-white/10 whitespace-nowrap">TOTAL</th>
@@ -741,9 +741,9 @@ export function MasterChainTab({
                         >
                           {formatINR(bill.amt8pm)}
                         </td>
-                        <td className="p-1 sm:p-1.5 border-r border-slate-200/70">
+                        <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] p-1 sm:p-1.5 border-r border-slate-200/70">
                           {adminPreviewMode ? (
-                            <span className="block px-2 py-1.5 text-right text-[13.5px] font-bold">
+                            <span className="block px-1.5 py-1.5 text-right text-[13.5px] font-bold">
                               {formatINR(bill.joma)}
                             </span>
                           ) : (
@@ -763,9 +763,9 @@ export function MasterChainTab({
                             />
                           )}
                         </td>
-                        <td className="p-1 sm:p-1.5 border-r border-slate-200/70">
+                        <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] p-1 sm:p-1.5 border-r border-slate-200/70">
                           {adminPreviewMode ? (
-                            <span className="block px-2 py-1.5 text-right text-[13.5px] font-bold">
+                            <span className="block px-1.5 py-1.5 text-right text-[13.5px] font-bold">
                               {formatINR(bill.due)}
                             </span>
                           ) : (
@@ -925,10 +925,10 @@ export function MasterChainTab({
                     <td className="px-2 sm:px-2.5 py-3 text-right text-emerald-300 border-r border-white/10 whitespace-nowrap">
                       {formatINR(totals.amt8pm)}
                     </td>
-                    <td className="px-2 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">
+                    <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] px-1.5 sm:px-2.5 py-3 text-right text-[12.5px] sm:text-[14px] border-r border-white/10 whitespace-nowrap">
                       {formatINR(totals.joma)}
                     </td>
-                    <td className="px-2 sm:px-2.5 py-3 text-right border-r border-white/10 whitespace-nowrap">
+                    <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] px-1.5 sm:px-2.5 py-3 text-right text-[12.5px] sm:text-[14px] border-r border-white/10 whitespace-nowrap">
                       {formatINR(totals.due)}
                     </td>
                     <td
