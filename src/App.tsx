@@ -2213,6 +2213,7 @@ export default function App() {
             (r) =>
               !adminExplicitlyDeletedAgentRowsRef.current.has(`${sheet.agentId}::${sid}::${r.id}`)
           );
+          const agentResolved = computeResolvedNames(sanitizedIncoming);
 
           const kept: TicketEntryRow[] = [];
           for (let i = 0; i < current.length; i++) {
@@ -2223,8 +2224,9 @@ export default function App() {
             }
           }
 
-          const taggedIncoming = sanitizedIncoming.map((r) => ({
+          const taggedIncoming = sanitizedIncoming.map((r, idx) => ({
             ...r,
+            name: r.name.trim() ? r.name : agentResolved[idx] || '',
             id: r.id.startsWith(agentPrefix) ? r.id : `${agentPrefix}${r.id}`,
           }));
 
@@ -6024,6 +6026,9 @@ export default function App() {
     lastAdminPushSigRef.current = {};
     subSheetMergedSigRef.current = {};
     sheetsHydratedOnceRef.current = false;
+    lastCloudAgentSheetSigRef.current = {};
+    lastAdminAgentPushSigRef.current = {};
+    agentSheetsHydratedOnceRef.current = false;
 
     const prevCur = latestStateRef.current;
     const preservedCurrentSellers = prevCur.sellers.map((s) => ({
@@ -6096,7 +6101,57 @@ export default function App() {
     // (never rely on deferredSessionComputations or stale React closure state!)
     const curr = latestStateRef.current;
     const closedDate = curr.date;
-    const closedEntries = curr.entries;
+    // Guarantee any Share Admin rows present in cloudAgentSheets for this closedDate (or earlier)
+    // that haven't finished merging into curr.entries are preserved inside Main Admin's Archive
+    // before clearAgentSheetsTask resets Share Admin's live sheet.
+    const closedEntries: Record<SessionId, TicketEntryRow[]> = {
+      '1PM': [...(curr.entries['1PM'] || [])],
+      '6PM': [...(curr.entries['6PM'] || [])],
+      '8PM': [...(curr.entries['8PM'] || [])],
+    };
+    if (cloudSession.kind === 'admin' && cloudAgentSheetsRef.current.length > 0) {
+      for (const ash of cloudAgentSheetsRef.current) {
+        if (ash.date && closedDate && ash.date > closedDate) continue;
+        const agentPrefix = `agent::${ash.agentId}::`;
+        for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
+          const rawList =
+            sid === '1PM' ? ash.entries1PM : sid === '6PM' ? ash.entries6PM : ash.entries8PM;
+          const sanitized = sanitizeSheetEntriesForCloud(rawList || [], undefined, 1000).filter(
+            (r) =>
+              !adminExplicitlyDeletedAgentRowsRef.current.has(`${ash.agentId}::${sid}::${r.id}`)
+          );
+          if (sanitized.length === 0) continue;
+          const resolvedAgentNames = computeResolvedNames(sanitized);
+          const existingIds = new Set(
+            closedEntries[sid]
+              .filter((r) => !isRowBlank(r))
+              .map((r) => r.id)
+          );
+          const missingRows: TicketEntryRow[] = [];
+          for (let i = 0; i < sanitized.length; i += 1) {
+            const r = sanitized[i];
+            const prefixedId = r.id.startsWith(agentPrefix) ? r.id : `${agentPrefix}${r.id}`;
+            if (!existingIds.has(prefixedId) && !existingIds.has(r.id)) {
+              missingRows.push({
+                ...r,
+                id: prefixedId,
+                name: r.name.trim() ? r.name : resolvedAgentNames[i] || '',
+              });
+            }
+          }
+          if (missingRows.length > 0) {
+            const currentResolved = computeResolvedNames(closedEntries[sid]);
+            const preservedCurrent = closedEntries[sid]
+              .filter((r) => !isRowBlank(r))
+              .map((r, idx) => (r.name.trim() ? r : { ...r, name: currentResolved[idx] || '' }));
+            closedEntries[sid] = normalizeRowsKeepOneTrailing([
+              ...preservedCurrent,
+              ...missingRows,
+            ]);
+          }
+        }
+      }
+    }
     const closedWinningRaw = {
       '1PM': curr.winningRaw['1PM'] || '',
       '6PM': curr.winningRaw['6PM'] || '',
@@ -7074,6 +7129,7 @@ export default function App() {
             agentsToClear.map(async (agent) => {
               lastCloudAgentSheetSigRef.current[agent.agentId] = emptySig;
               lastAdminAgentPushSigRef.current[agent.agentId] = emptySig;
+              const hasExisting = existingAgentSheetIds.has(agent.agentId);
               try {
                 await pushAdminAgentSheetSyncCloud(
                   adminUid,
@@ -7087,12 +7143,31 @@ export default function App() {
                   [],
                   [],
                   [],
-                  existingAgentSheetIds.has(agent.agentId),
+                  hasExisting,
                   ['1PM', '6PM', '8PM']
                 );
                 clearedAgentIds.add(agent.agentId);
-              } catch (err) {
-                console.error('[KK Agency] Could not clear Agent sheet on Day Close:', agent.name, err);
+              } catch {
+                try {
+                  await pushAdminAgentSheetSyncCloud(
+                    adminUid,
+                    ownerUid,
+                    adminUids,
+                    agent,
+                    nextDate,
+                    nextSellerNames,
+                    closedConfig.itemOptions,
+                    closedConfig.limitThreshold,
+                    [],
+                    [],
+                    [],
+                    hasExisting,
+                    ['1PM', '6PM', '8PM']
+                  );
+                  clearedAgentIds.add(agent.agentId);
+                } catch (retryErr) {
+                  console.error('[KK Agency] Could not clear Agent sheet on Day Close:', agent.name, retryErr);
+                }
               }
             })
           );
@@ -7137,6 +7212,7 @@ export default function App() {
           adminLedgerClearPromise,
           adminArchiveSavePromise,
         ]);
+        persistAdminVaultMetaLocal(agencyId, ownerUid);
 
         if (failedCount === 0) {
           // Record this closedDate as already synced to all active parties so background reconcile

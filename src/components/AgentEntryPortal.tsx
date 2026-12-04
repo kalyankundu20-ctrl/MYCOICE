@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  LayoutGrid,
   Loader2,
   Lock,
   LogOut,
@@ -19,7 +20,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createBlankRows, createEmptyAppState, createEmptyRow } from '../data/initialState';
 import {
   formatDateDDMMYYYY,
+  formatINR,
+  isMyChoiceName,
   processSessionRows,
+  round2,
 } from '../engine/calculations';
 import {
   clearFirestoreQuotaCooldown,
@@ -45,6 +49,7 @@ import {
 } from '../services/cloudSync';
 import {
   AgencyConfig,
+  ComputedTicketRow,
   SessionComputation,
   SessionId,
   TicketEntryRow,
@@ -154,6 +159,8 @@ interface AgentEntryPortalProps {
   announcement?: CloudPublicAnnouncement | null;
 }
 
+export type AgentPortalTab = 'Dashboard' | SessionId;
+
 const AGENT_SESSION_TABS: Array<{ id: SessionId; label: string; shortLabel: string }> = [
   { id: '1PM', label: '1PM Morning', shortLabel: '1PM' },
   { id: '6PM', label: '6PM Day', shortLabel: '6PM' },
@@ -176,7 +183,14 @@ export function AgentEntryPortal({
     [agencyId, agentId]
   );
 
+  const [activeTab, setActiveTab] = useState<AgentPortalTab>('Dashboard');
   const [activeSession, setActiveSession] = useState<SessionId>('1PM');
+  const selectPortalTab = useCallback((tab: AgentPortalTab) => {
+    setActiveTab(tab);
+    if (tab !== 'Dashboard') {
+      setActiveSession(tab);
+    }
+  }, []);
   const [agency, setAgency] = useState<CloudAgencyDoc | null>(() => initialBootCache?.agency ?? null);
   const [agent, setAgent] = useState<CloudAgentDoc | null>(() => initialBootCache?.agent ?? null);
   const [sheetExists, setSheetExists] = useState(false);
@@ -243,6 +257,8 @@ export function AgentEntryPortal({
     initialBootCache?.hasUnsavedLocal ? initialBootCache.savedAt || Date.now() : 0
   );
   const lastSerializedRef = useRef('');
+  const prevRemoteSigRef = useRef('');
+  const prevRemoteDateRef = useRef('');
   const entriesDateRef = useRef<string>(
     initialBootCache?.date || initialBootCache?.agency?.date || ''
   );
@@ -336,6 +352,8 @@ export function AgentEntryPortal({
         '8PM': { undo: [], redo: [] },
       });
       lastSerializedRef.current = '';
+      prevRemoteSigRef.current = '';
+      prevRemoteDateRef.current = '';
       pendingDirtySessionsRef.current.clear();
     }
 
@@ -392,20 +410,40 @@ export function AgentEntryPortal({
       );
       const emptySig = serializeSheetEntries([], [], []);
       const isRemoteEmpty = sig === emptySig;
-      const localEntriesDate = entriesDateRef.current || agencyRef.current?.date || '';
-      const sheetUpdatedMs = getFirestoreTimestampMs(sheetDoc.updatedAt);
-      const agentEditedAfterClear =
-        dirtyLocalRef.current &&
-        lastLocalEditAtRef.current > 0 &&
-        (!sheetUpdatedMs || lastLocalEditAtRef.current > sheetUpdatedMs);
+      const prevRemoteSig = prevRemoteSigRef.current;
+      const prevRemoteDate = prevRemoteDateRef.current;
+      prevRemoteSigRef.current = sig;
+      if (sheetDoc.date) {
+        prevRemoteDateRef.current = sheetDoc.date;
+      }
 
-      const isClearedNewDayByAdmin =
-        sheetDoc.updatedByUid !== uid &&
+      const localEntriesDate = entriesDateRef.current;
+      const sheetUpdatedMs = getFirestoreTimestampMs(sheetDoc.updatedAt);
+      const hasAnyLocalFilled = (['1PM', '6PM', '8PM'] as SessionId[]).some((sid) =>
+        (latestEntriesRef.current[sid] || []).some((r) => !isRowBlank(r))
+      );
+
+      // Admin Close Day rolled date forward and cleared agentSheet -> always wipe yesterday's 1PM/6PM/8PM rows
+      const isAdminDateRolloverClear =
         isRemoteEmpty &&
-        !agentEditedAfterClear &&
         Boolean(localEntriesDate && sheetDoc.date && sheetDoc.date > localEntriesDate);
 
-      if (isClearedNewDayByAdmin) {
+      // Admin cleared agentSheet on the same date (or right after a non-empty snapshot)
+      const agentEditedStrictlyAfterSameDateClear =
+        dirtyLocalRef.current &&
+        lastLocalEditAtRef.current > 0 &&
+        sheetUpdatedMs > 0 &&
+        lastLocalEditAtRef.current > sheetUpdatedMs + 5000;
+
+      const isAdminClearedNow =
+        isRemoteEmpty &&
+        !agentEditedStrictlyAfterSameDateClear &&
+        (sheetDoc.updatedByUid !== uid || adminPreviewMode) &&
+        ((prevRemoteSig !== '' && prevRemoteSig !== emptySig) ||
+          (prevRemoteDate !== '' && sheetDoc.date !== '' && sheetDoc.date > prevRemoteDate) ||
+          (!dirtyLocalRef.current && hasAnyLocalFilled));
+
+      if (isAdminDateRolloverClear || isAdminClearedNow) {
         if (pendingSaveTimerRef.current !== null) {
           window.clearTimeout(pendingSaveTimerRef.current);
           pendingSaveTimerRef.current = null;
@@ -419,7 +457,9 @@ export function AgentEntryPortal({
         lastLocalEditAtRef.current = 0;
         queuedFlushAfterFlightRef.current = false;
         lastSerializedRef.current = sig;
-        entriesDateRef.current = sheetDoc.date;
+        if (sheetDoc.date) {
+          entriesDateRef.current = sheetDoc.date;
+        }
         const blankNext: Record<SessionId, TicketEntryRow[]> = {
           '1PM': next1,
           '6PM': next6,
@@ -435,12 +475,34 @@ export function AgentEntryPortal({
         });
         setSyncState('synced');
         setSyncErrorMsg('');
+        if (agentRef.current) {
+          writeAgentBootCache(agencyId, agentId, {
+            agency: agencyRef.current,
+            agent: agentRef.current,
+            entries: blankNext,
+            sellerNames: Array.isArray(sheetDoc.sellerNames)
+              ? sheetDoc.sellerNames
+              : sellerNamesRef.current,
+            itemOptions:
+              Array.isArray(sheetDoc.itemOptions) && sheetDoc.itemOptions.length > 0
+                ? sheetDoc.itemOptions
+                : itemOptionsRef.current,
+            limitThreshold:
+              typeof sheetDoc.limitThreshold === 'number' && sheetDoc.limitThreshold >= 1
+                ? sheetDoc.limitThreshold
+                : limitThresholdRef.current,
+            date: sheetDoc.date || agencyRef.current?.date || '',
+            hasUnsavedLocal: false,
+          });
+        }
         return;
       }
 
       // Skip clobbering unsaved local edits while flush completes
       if (dirtyLocalRef.current) return;
-      if (sig === lastSerializedRef.current && sheetDoc.date === entriesDateRef.current) return;
+      if (sig === lastSerializedRef.current && sheetDoc.date === entriesDateRef.current && (!isRemoteEmpty || !hasAnyLocalFilled)) {
+        return;
+      }
 
       lastSerializedRef.current = sig;
       if (sheetDoc.date) {
@@ -921,10 +983,16 @@ export function AgentEntryPortal({
     };
   }, [limitThreshold, itemOptions, agency?.excludedPrizeNames]);
 
-  const activeComputation = useMemo<SessionComputation>(
-    () => processSessionRows(entries[activeSession], activeSession, effectiveConfig),
-    [entries, activeSession, effectiveConfig]
+  const computationsBySession = useMemo<Record<SessionId, SessionComputation>>(
+    () => ({
+      '1PM': processSessionRows(entries['1PM'], '1PM', effectiveConfig),
+      '6PM': processSessionRows(entries['6PM'], '6PM', effectiveConfig),
+      '8PM': processSessionRows(entries['8PM'], '8PM', effectiveConfig),
+    }),
+    [entries, effectiveConfig]
   );
+
+  const activeComputation = computationsBySession[activeSession];
 
   const sessionCounts = useMemo(
     () => ({
@@ -934,6 +1002,66 @@ export function AgentEntryPortal({
     }),
     [entries]
   );
+
+  // Share Admin Seller Dashboard: strictly computed from THIS agent's own 1PM/6PM/8PM entries only
+  const agentSellerDashboard = useMemo(() => {
+    const buildQtyMap = (rows: ComputedTicketRow[]): Map<string, number> => {
+      const map = new Map<string, number>();
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (!r || r.statusType === 'empty') continue;
+        const cleanName = r.resolvedName.trim().toUpperCase();
+        if (!cleanName || isMyChoiceName(cleanName)) continue;
+        map.set(cleanName, round2((map.get(cleanName) || 0) + (r.qty || 0)));
+      }
+      return map;
+    };
+
+    const map1 = buildQtyMap(computationsBySession['1PM'].rows);
+    const map6 = buildQtyMap(computationsBySession['6PM'].rows);
+    const map8 = buildQtyMap(computationsBySession['8PM'].rows);
+
+    const orderedNames: string[] = [];
+    const seen = new Set<string>();
+    const addName = (raw: string) => {
+      const up = raw.trim().toUpperCase();
+      if (!up || isMyChoiceName(up) || seen.has(up)) return;
+      seen.add(up);
+      orderedNames.push(up);
+    };
+
+    for (const sName of sellerNames) addName(sName);
+    for (const key of map1.keys()) addName(key);
+    for (const key of map6.keys()) addName(key);
+    for (const key of map8.keys()) addName(key);
+
+    let totalMor = 0;
+    let totalDay = 0;
+    let totalEve = 0;
+    let totalSold = 0;
+
+    const rows = orderedNames.map((name) => {
+      const mor = round2(map1.get(name) || 0);
+      const day = round2(map6.get(name) || 0);
+      const eve = round2(map8.get(name) || 0);
+      const sold = round2(mor + day + eve);
+      totalMor = round2(totalMor + mor);
+      totalDay = round2(totalDay + day);
+      totalEve = round2(totalEve + eve);
+      totalSold = round2(totalSold + sold);
+      return { name, mor, day, eve, sold };
+    });
+
+    return {
+      rows,
+      totals: {
+        mor: totalMor,
+        day: totalDay,
+        eve: totalEve,
+        sold: totalSold,
+      },
+    };
+  }, [computationsBySession, sellerNames]);
 
   // Team preview rows (Main Admin + Sellers + Other Agents) — excludes this agent's own rows
   const teamPreviewRows = useMemo<AgentTeamPreviewRow[]>(() => {
@@ -1155,17 +1283,41 @@ export function AgentEntryPortal({
             </div>
           )}
 
-          {/* Desktop / Top 3-Session Tabs (Morning 1PM / Day 6PM / Evening 8PM ONLY) */}
+          {/* Desktop / Top Navigation (Seller Dashboard + 1PM Morning / 6PM Day / 8PM Evening) */}
           <div className="hidden sm:flex items-center gap-2 kk-surface-card rounded-2xl p-1.5 border border-slate-200/80 dark:border-slate-700/70">
+            <button
+              type="button"
+              onClick={() => {
+                AppSounds.tap();
+                selectPortalTab('Dashboard');
+              }}
+              className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                activeTab === 'Dashboard'
+                  ? 'kk-brand-gradient text-white shadow-sm'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span>Seller Dashboard</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono-tabular ${
+                  activeTab === 'Dashboard'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-slate-200/80 dark:bg-white/10 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {formatINR(agentSellerDashboard.totals.sold)}
+              </span>
+            </button>
             {AGENT_SESSION_TABS.map((tab) => {
-              const isActive = activeSession === tab.id;
+              const isActive = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => {
                     AppSounds.tap();
-                    setActiveSession(tab.id);
+                    selectPortalTab(tab.id);
                   }}
                   className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
                     isActive
@@ -1189,162 +1341,334 @@ export function AgentEntryPortal({
             })}
           </div>
 
-          {/* Collapsible Live Team / Main Admin Already Entered Panel (Prevents Double Entry) */}
-          <div className="kk-surface-card rounded-2xl border border-sky-200/90 dark:border-sky-400/30 overflow-hidden shadow-xs">
-            <button
-              type="button"
-              onClick={() => {
-                AppSounds.tap();
-                setTeamPanelOpen((v) => !v);
-              }}
-              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-sky-50/70 dark:hover:bg-white/5 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="w-7 h-7 rounded-xl bg-sky-100 dark:bg-sky-500/20 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0">
-                  <Users className="w-4 h-4" />
-                </span>
-                <div className="min-w-0">
-                  <div className="text-xs font-extrabold text-slate-950 dark:text-white truncate">
-                    Main Admin / Team Already Entered ({activeSession})
+          {activeTab === 'Dashboard' ? (
+            <div className="space-y-3">
+              {/* Share Admin Own Session Qty Cards (Zero Financial / Rupee Data) */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="kk-surface-card rounded-2xl px-3.5 py-2.5 border border-sky-200/80 dark:border-sky-400/25">
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-300">
+                    My Total Tickets
                   </div>
-                  <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 font-mono-tabular">
-                    {teamPreviewRows.length} rows · {teamTotalQty} qty (Duplicate paste check ON)
+                  <div className="text-xl font-extrabold text-sky-700 dark:text-sky-300 font-mono-tabular mt-0.5">
+                    {formatINR(agentSellerDashboard.totals.sold)}
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    selectPortalTab('1PM');
+                  }}
+                  className="text-left kk-surface-card rounded-2xl px-3.5 py-2.5 border border-amber-200/80 dark:border-amber-400/25 hover:border-amber-400/60 transition-colors cursor-pointer"
+                >
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-300">
+                    Morning (1PM)
+                  </div>
+                  <div className="text-xl font-extrabold text-amber-600 dark:text-amber-400 font-mono-tabular mt-0.5">
+                    {formatINR(agentSellerDashboard.totals.mor)}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    selectPortalTab('6PM');
+                  }}
+                  className="text-left kk-surface-card rounded-2xl px-3.5 py-2.5 border border-slate-200/80 dark:border-slate-700/70 hover:border-slate-400/60 transition-colors cursor-pointer"
+                >
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-300">
+                    Day (6PM)
+                  </div>
+                  <div className="text-xl font-extrabold text-slate-900 dark:text-white font-mono-tabular mt-0.5">
+                    {formatINR(agentSellerDashboard.totals.day)}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    selectPortalTab('8PM');
+                  }}
+                  className="text-left kk-surface-card rounded-2xl px-3.5 py-2.5 border border-emerald-200/80 dark:border-emerald-400/25 hover:border-emerald-400/60 transition-colors cursor-pointer"
+                >
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-300">
+                    Evening (8PM)
+                  </div>
+                  <div className="text-xl font-extrabold text-emerald-700 dark:text-emerald-400 font-mono-tabular mt-0.5">
+                    {formatINR(agentSellerDashboard.totals.eve)}
+                  </div>
+                </button>
               </div>
-              <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-100 dark:bg-sky-500/20 text-sky-900 dark:text-sky-100 text-[11px] font-bold">
-                <span>{teamPanelOpen ? 'Hide' : 'View'}</span>
-                {teamPanelOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              </span>
-            </button>
 
-            {teamPanelOpen && (
-              <div className="border-t border-slate-200/80 dark:border-slate-700/70 p-3 space-y-2 bg-slate-50/70 dark:bg-[#091326]/70">
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={teamSearch}
-                    onChange={(e) => setTeamSearch(e.target.value)}
-                    placeholder="Filter by seller name or ticket number..."
-                    className="w-full pl-8 pr-3 py-1.5 text-xs font-semibold bg-white dark:bg-[#0F1D36] text-slate-950 dark:text-white border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-sky-500"
-                  />
+              {/* Seller-Wise Entered Ticket Summary Table (Strictly Share Agent's Own Entries Only) */}
+              <div className="kk-surface-card rounded-2xl border border-slate-200/90 dark:border-slate-700/70 overflow-hidden shadow-xs">
+                <div className="px-3.5 py-2.5 border-b border-slate-200/80 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-extrabold text-slate-950 dark:text-white">
+                      Seller Dashboard — {agent.name}
+                    </h2>
+                    <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      Sirf aapki apni 1PM, 6PM &amp; 8PM entries dikh rahi hain
+                    </p>
+                  </div>
+                  <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-400/30">
+                    My Entries Only
+                  </span>
                 </div>
 
-                {filteredTeamRows.length === 0 ? (
-                  <div className="text-center py-4 text-xs font-medium text-slate-500 dark:text-slate-400">
-                    {teamPreviewRows.length === 0
-                      ? `Abhi ${activeSession} me Main Admin / dusre staff ki koi aur entry nahi hai.`
-                      : 'Search se koi entry match nahi hui.'}
-                  </div>
-                ) : (
-                  <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-[#0D1A32]">
-                    <table className="w-full text-left border-collapse text-[11px]">
-                      <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 font-extrabold uppercase">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                    <thead className="bg-slate-100/90 dark:bg-[#132345] text-slate-700 dark:text-slate-200 text-[11px] sm:text-xs font-extrabold uppercase tracking-wide border-b border-slate-200 dark:border-slate-700/80">
+                      <tr>
+                        <th className="sticky left-0 z-10 bg-slate-100 dark:bg-[#132345] px-3.5 py-2.5">
+                          NAME
+                        </th>
+                        <th className="px-3 py-2.5 text-right">MOR</th>
+                        <th className="px-3 py-2.5 text-right">DAY</th>
+                        <th className="px-3 py-2.5 text-right">EVE</th>
+                        <th className="px-3.5 py-2.5 text-right">SOLD</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200/80 dark:divide-slate-700/50">
+                      {agentSellerDashboard.rows.length === 0 ? (
                         <tr>
-                          <th className="px-2.5 py-1.5">Seller</th>
-                          <th className="px-2 py-1.5">Item</th>
-                          <th className="px-2 py-1.5">Numbers</th>
-                          <th className="px-2 py-1.5 text-right">Qty</th>
-                          <th className="px-2.5 py-1.5 text-right">By</th>
+                          <td
+                            colSpan={5}
+                            className="px-4 py-8 text-center text-xs font-semibold text-slate-500 dark:text-slate-400"
+                          >
+                            Abhi tak aapne koi entry nahi daali hai — 1PM, 6PM ya 8PM tab par entry karein.
+                          </td>
                         </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono-tabular">
-                        {filteredTeamRows.slice(0, 250).map((row, idx) => (
-                          <tr key={`${row.name}-${row.item}-${row.start}-${idx}`} className="hover:bg-slate-50 dark:hover:bg-white/5">
-                            <td className="px-2.5 py-1 font-sans font-bold text-slate-900 dark:text-slate-100">
-                              {row.name || '—'}
+                      ) : (
+                        agentSellerDashboard.rows.map((row) => (
+                          <tr
+                            key={row.name}
+                            className="bg-white/60 dark:bg-[#0B172F]/60 hover:bg-slate-50 dark:hover:bg-white/5 transition-colors"
+                          >
+                            <td className="sticky left-0 z-10 bg-white/95 dark:bg-[#0B172F]/95 px-3.5 py-2.5 font-extrabold text-slate-950 dark:text-white whitespace-nowrap">
+                              {row.name}
                             </td>
-                            <td className="px-2 py-1 font-bold text-indigo-700 dark:text-teal-300">
-                              {row.item || '—'}
+                            <td className="px-3 py-2.5 text-right font-mono-tabular font-bold text-amber-600 dark:text-amber-400">
+                              {formatINR(row.mor)}
                             </td>
-                            <td className="px-2 py-1 text-slate-800 dark:text-slate-200">
-                              {row.start}
-                              {row.end && row.end !== row.start ? `-${row.end}` : ''}
+                            <td className="px-3 py-2.5 text-right font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
+                              {formatINR(row.day)}
                             </td>
-                            <td className="px-2 py-1 text-right font-bold text-slate-900 dark:text-white">
-                              {row.qty}
+                            <td className="px-3 py-2.5 text-right font-mono-tabular font-bold text-emerald-700 dark:text-emerald-400">
+                              {formatINR(row.eve)}
                             </td>
-                            <td className="px-2.5 py-1 text-right font-sans">
-                              <span
-                                className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                  row.source === 'sl'
-                                    ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200'
-                                    : row.source.startsWith('ag:')
-                                      ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200'
-                                      : 'bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-200'
-                                }`}
-                              >
-                                {row.source === 'sl' ? 'Seller' : row.source.startsWith('ag:') ? 'Staff' : 'Admin'}
-                              </span>
+                            <td className="px-3.5 py-2.5 text-right font-mono-tabular font-extrabold text-sky-700 dark:text-sky-300">
+                              {formatINR(row.sold)}
                             </td>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        ))
+                      )}
+                    </tbody>
+                    {agentSellerDashboard.rows.length > 0 && (
+                      <tfoot className="bg-slate-100/95 dark:bg-[#15284D] border-t-2 border-slate-300 dark:border-slate-600/80 font-extrabold">
+                        <tr>
+                          <td className="sticky left-0 z-10 bg-slate-100 dark:bg-[#15284D] px-3.5 py-2.5 text-slate-950 dark:text-white whitespace-nowrap">
+                            TOTAL ({agentSellerDashboard.rows.length})
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono-tabular text-amber-600 dark:text-amber-400">
+                            {formatINR(agentSellerDashboard.totals.mor)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono-tabular text-slate-950 dark:text-white">
+                            {formatINR(agentSellerDashboard.totals.day)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono-tabular text-emerald-700 dark:text-emerald-400">
+                            {formatINR(agentSellerDashboard.totals.eve)}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right font-mono-tabular text-sky-700 dark:text-sky-300">
+                            {formatINR(agentSellerDashboard.totals.sold)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Collapsible Live Team / Main Admin Already Entered Panel (Prevents Double Entry) */}
+              <div className="kk-surface-card rounded-2xl border border-sky-200/90 dark:border-sky-400/30 overflow-hidden shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    setTeamPanelOpen((v) => !v);
+                  }}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-sky-50/70 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-7 h-7 rounded-xl bg-sky-100 dark:bg-sky-500/20 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0">
+                      <Users className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-slate-950 dark:text-white truncate">
+                        Main Admin / Team Already Entered ({activeSession})
+                      </div>
+                      <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 font-mono-tabular">
+                        {teamPreviewRows.length} rows · {teamTotalQty} qty (Duplicate paste check ON)
+                      </div>
+                    </div>
+                  </div>
+                  <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-100 dark:bg-sky-500/20 text-sky-900 dark:text-sky-100 text-[11px] font-bold">
+                    <span>{teamPanelOpen ? 'Hide' : 'View'}</span>
+                    {teamPanelOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </span>
+                </button>
+
+                {teamPanelOpen && (
+                  <div className="border-t border-slate-200/80 dark:border-slate-700/70 p-3 space-y-2 bg-slate-50/70 dark:bg-[#091326]/70">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={teamSearch}
+                        onChange={(e) => setTeamSearch(e.target.value)}
+                        placeholder="Filter by seller name or ticket number..."
+                        className="w-full pl-8 pr-3 py-1.5 text-xs font-semibold bg-white dark:bg-[#0F1D36] text-slate-950 dark:text-white border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-sky-500"
+                      />
+                    </div>
+
+                    {filteredTeamRows.length === 0 ? (
+                      <div className="text-center py-4 text-xs font-medium text-slate-500 dark:text-slate-400">
+                        {teamPreviewRows.length === 0
+                          ? `Abhi ${activeSession} me Main Admin / dusre staff ki koi aur entry nahi hai.`
+                          : 'Search se koi entry match nahi hui.'}
+                      </div>
+                    ) : (
+                      <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-[#0D1A32]">
+                        <table className="w-full text-left border-collapse text-[11px]">
+                          <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 font-extrabold uppercase">
+                            <tr>
+                              <th className="px-2.5 py-1.5">Seller</th>
+                              <th className="px-2 py-1.5">Item</th>
+                              <th className="px-2 py-1.5">Numbers</th>
+                              <th className="px-2 py-1.5 text-right">Qty</th>
+                              <th className="px-2.5 py-1.5 text-right">By</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono-tabular">
+                            {filteredTeamRows.slice(0, 250).map((row, idx) => (
+                              <tr key={`${row.name}-${row.item}-${row.start}-${idx}`} className="hover:bg-slate-50 dark:hover:bg-white/5">
+                                <td className="px-2.5 py-1 font-sans font-bold text-slate-900 dark:text-slate-100">
+                                  {row.name || '—'}
+                                </td>
+                                <td className="px-2 py-1 font-bold text-indigo-700 dark:text-teal-300">
+                                  {row.item || '—'}
+                                </td>
+                                <td className="px-2 py-1 text-slate-800 dark:text-slate-200">
+                                  {row.start}
+                                  {row.end && row.end !== row.start ? `-${row.end}` : ''}
+                                </td>
+                                <td className="px-2 py-1 text-right font-bold text-slate-900 dark:text-white">
+                                  {row.qty}
+                                </td>
+                                <td className="px-2.5 py-1 text-right font-sans">
+                                  <span
+                                    className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                      row.source === 'sl'
+                                        ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200'
+                                        : row.source.startsWith('ag:')
+                                          ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                                          : 'bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-200'
+                                    }`}
+                                  >
+                                    {row.source === 'sl' ? 'Seller' : row.source.startsWith('ag:') ? 'Staff' : 'Admin'}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
-            )}
-          </div>
 
-          <SessionSheetView
-            sessionId={activeSession}
-            computation={activeComputation}
-            rawRows={entries[activeSession]}
-            availableNames={sellerNames}
-            itemOptions={itemOptions}
-            limitThreshold={limitThreshold}
-            highlightedRowIds={recentlyPastedIds[activeSession]}
-            onDismissPasteHighlight={() =>
-              setRecentlyPastedIds((prev) => ({ ...prev, [activeSession]: [] }))
-            }
-            canUndo={sessionHistory[activeSession].undo.length > 0}
-            onUndo={() => handleUndo(activeSession)}
-            canRedo={sessionHistory[activeSession].redo.length > 0}
-            onRedo={() => handleRedo(activeSession)}
-            onUpdateRow={(rowId, patch) => handleUpdateSessionRow(activeSession, rowId, patch)}
-            onDeleteRow={(rowId) => handleDeleteSessionRow(activeSession, rowId)}
-            onDeleteRows={(rowIds) => handleDeleteSessionRows(activeSession, rowIds)}
-            onClearCells={(targets) => handleClearSessionCells(activeSession, targets)}
-            onBatchPatchRows={(patches) => handleBatchPatchSessionRows(activeSession, patches)}
-            onAddRows={(count) => handleAddRows(activeSession, count)}
-            onQuickAddEntry={(entry) => handleQuickAddEntry(activeSession, entry)}
-            onBulkAddEntries={(newEntries, targetRowId) =>
-              handleBulkAddEntries(activeSession, newEntries, targetRowId)
-            }
-            onClearSession={() => handleClearSession(activeSession)}
-            onPreviewMessage={() => {}}
-            hideLimitDispatch={true}
-            teamExistingRows={teamPreviewRows}
-            lockNotice={
-              <div className="bg-emerald-50/90 dark:bg-emerald-500/12 border border-emerald-200 dark:border-emerald-400/35 text-emerald-950 dark:text-emerald-100 rounded-2xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-bold">
-                  Entry Only ({activeSession}) · Aapki copy/paste ki hui entries direct Main Admin sheet me live add hoti hain.
-                </span>
-                <span className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
-                  Real-Time Sync ON
-                </span>
-              </div>
-            }
-          />
+              <SessionSheetView
+                sessionId={activeSession}
+                computation={activeComputation}
+                rawRows={entries[activeSession]}
+                availableNames={sellerNames}
+                itemOptions={itemOptions}
+                limitThreshold={limitThreshold}
+                highlightedRowIds={recentlyPastedIds[activeSession]}
+                onDismissPasteHighlight={() =>
+                  setRecentlyPastedIds((prev) => ({ ...prev, [activeSession]: [] }))
+                }
+                canUndo={sessionHistory[activeSession].undo.length > 0}
+                onUndo={() => handleUndo(activeSession)}
+                canRedo={sessionHistory[activeSession].redo.length > 0}
+                onRedo={() => handleRedo(activeSession)}
+                onUpdateRow={(rowId, patch) => handleUpdateSessionRow(activeSession, rowId, patch)}
+                onDeleteRow={(rowId) => handleDeleteSessionRow(activeSession, rowId)}
+                onDeleteRows={(rowIds) => handleDeleteSessionRows(activeSession, rowIds)}
+                onClearCells={(targets) => handleClearSessionCells(activeSession, targets)}
+                onBatchPatchRows={(patches) => handleBatchPatchSessionRows(activeSession, patches)}
+                onAddRows={(count) => handleAddRows(activeSession, count)}
+                onQuickAddEntry={(entry) => handleQuickAddEntry(activeSession, entry)}
+                onBulkAddEntries={(newEntries, targetRowId) =>
+                  handleBulkAddEntries(activeSession, newEntries, targetRowId)
+                }
+                onClearSession={() => handleClearSession(activeSession)}
+                onPreviewMessage={() => {}}
+                hideLimitDispatch={true}
+                teamExistingRows={teamPreviewRows}
+                lockNotice={
+                  <div className="bg-emerald-50/90 dark:bg-emerald-500/12 border border-emerald-200 dark:border-emerald-400/35 text-emerald-950 dark:text-emerald-100 rounded-2xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold">
+                      Entry Only ({activeSession}) · Aapki copy/paste ki hui entries direct Main Admin sheet me live add hoti hain.
+                    </span>
+                    <span className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
+                      Real-Time Sync ON
+                    </span>
+                  </div>
+                }
+              />
+            </>
+          )}
         </div>
       </main>
 
-      {/* Bottom 3-Tab Navigation (Strictly 1PM / 6PM / 8PM ONLY) */}
+      {/* Bottom 4-Tab Navigation (Seller Dashboard + 1PM / 6PM / 8PM) */}
       <nav className="fixed bottom-0 inset-x-0 z-30 sm:hidden bg-white/95 dark:bg-[#0B162D]/95 backdrop-blur-xl border-t border-slate-200 dark:border-slate-700/70 pb-[env(safe-area-inset-bottom)]">
-        <div className="grid grid-cols-3 gap-1 px-2 py-1.5">
+        <div className="grid grid-cols-4 gap-1 px-1.5 py-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              AppSounds.tap();
+              selectPortalTab('Dashboard');
+            }}
+            className={`flex flex-col items-center justify-center py-1.5 px-1.5 rounded-xl transition-all cursor-pointer ${
+              activeTab === 'Dashboard'
+                ? 'kk-brand-gradient text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10'
+            }`}
+          >
+            <div className="flex items-center gap-1">
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span className="text-xs font-extrabold">Seller</span>
+            </div>
+            <span className="text-[10px] font-semibold opacity-90">
+              Dashboard
+            </span>
+          </button>
           {AGENT_SESSION_TABS.map((tab) => {
-            const isActive = activeSession === tab.id;
+            const isActive = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => {
                   AppSounds.tap();
-                  setActiveSession(tab.id);
+                  selectPortalTab(tab.id);
                 }}
-                className={`flex flex-col items-center justify-center py-1.5 px-2 rounded-xl transition-all cursor-pointer ${
+                className={`flex flex-col items-center justify-center py-1.5 px-1.5 rounded-xl transition-all cursor-pointer ${
                   isActive
                     ? 'kk-brand-gradient text-white shadow-sm'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10'
