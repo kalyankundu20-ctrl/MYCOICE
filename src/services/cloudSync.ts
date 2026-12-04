@@ -7458,6 +7458,7 @@ export async function saveAgentOwnSheet(
 
   const buildUpdatePatch = (): Record<string, unknown> => {
     const patch: Record<string, unknown> = {
+      date: cleanDate,
       updatedByUid: activeUid,
       updatedAt: serverTimestamp(),
     };

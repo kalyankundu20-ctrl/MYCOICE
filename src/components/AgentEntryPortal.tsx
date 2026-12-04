@@ -253,9 +253,13 @@ export function AgentEntryPortal({
   const limitThresholdRef = useRef(limitThreshold);
   limitThresholdRef.current = limitThreshold;
 
-  const dirtyLocalRef = useRef(Boolean(initialBootCache?.hasUnsavedLocal));
+  const dirtyLocalRef = useRef(
+    !adminPreviewMode && Boolean(initialBootCache?.hasUnsavedLocal)
+  );
   const lastLocalEditAtRef = useRef<number>(
-    initialBootCache?.hasUnsavedLocal ? initialBootCache.savedAt || Date.now() : 0
+    !adminPreviewMode && initialBootCache?.hasUnsavedLocal
+      ? initialBootCache.savedAt || Date.now()
+      : 0
   );
   const lastSerializedRef = useRef('');
   const prevRemoteSigRef = useRef('');
@@ -326,9 +330,10 @@ export function AgentEntryPortal({
         latestEntriesRef.current = cached.entries;
         entriesDateRef.current = cached.date || cached.agency?.date || '';
         setLoading(false);
-        dirtyLocalRef.current = Boolean(cached.hasUnsavedLocal);
-        lastLocalEditAtRef.current = cached.hasUnsavedLocal ? cached.savedAt || Date.now() : 0;
-        if (cached.hasUnsavedLocal) {
+        const allowRecoverUnsaved = !adminPreviewMode && Boolean(cached.hasUnsavedLocal);
+        dirtyLocalRef.current = allowRecoverUnsaved;
+        lastLocalEditAtRef.current = allowRecoverUnsaved ? cached.savedAt || Date.now() : 0;
+        if (allowRecoverUnsaved) {
           setSyncState('error');
           setSyncErrorMsg('Pichhli entries phone me safe hain — cloud par bhejne ke liye Retry dabayein.');
         }
@@ -363,17 +368,99 @@ export function AgentEntryPortal({
     let cancelled = false;
     let receivedAgent = false;
 
+    const resetLocalToCleanEntries = (
+      nextDate: string,
+      next1: TicketEntryRow[],
+      next6: TicketEntryRow[],
+      next8: TicketEntryRow[],
+      nextSig: string,
+      meta?: {
+        sellerNames?: string[];
+        itemOptions?: string[];
+        limitThreshold?: number;
+      }
+    ) => {
+      if (pendingSaveTimerRef.current !== null) {
+        window.clearTimeout(pendingSaveTimerRef.current);
+        pendingSaveTimerRef.current = null;
+      }
+      if (autoRetryTimerRef.current !== null) {
+        window.clearTimeout(autoRetryTimerRef.current);
+        autoRetryTimerRef.current = null;
+      }
+      pendingDirtySessionsRef.current.clear();
+      dirtyLocalRef.current = false;
+      lastLocalEditAtRef.current = 0;
+      queuedFlushAfterFlightRef.current = false;
+      lastSerializedRef.current = nextSig;
+      if (nextDate) {
+        entriesDateRef.current = nextDate;
+      }
+      const nextEntriesObj: Record<SessionId, TicketEntryRow[]> = {
+        '1PM': next1,
+        '6PM': next6,
+        '8PM': next8,
+      };
+      latestEntriesRef.current = nextEntriesObj;
+      setEntries(nextEntriesObj);
+      setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
+      setSessionHistory({
+        '1PM': { undo: [], redo: [] },
+        '6PM': { undo: [], redo: [] },
+        '8PM': { undo: [], redo: [] },
+      });
+      setSyncState('synced');
+      setSyncErrorMsg('');
+      if (agentRef.current) {
+        writeAgentBootCache(agencyId, agentId, {
+          agency: agencyRef.current,
+          agent: agentRef.current,
+          entries: nextEntriesObj,
+          sellerNames: meta?.sellerNames ?? sellerNamesRef.current,
+          itemOptions: meta?.itemOptions ?? itemOptionsRef.current,
+          limitThreshold: meta?.limitThreshold ?? limitThresholdRef.current,
+          date: nextDate || agencyRef.current?.date || '',
+          hasUnsavedLocal: false,
+        });
+      }
+    };
+
     const handleAgencyDoc = (docData: CloudAgencyDoc | null) => {
       if (!docData) {
         setAgency(null);
         return;
       }
+      agencyRef.current = docData;
       setAgency(docData);
       if (Array.isArray(docData.itemOptions) && docData.itemOptions.length > 0) {
         setItemOptions(docData.itemOptions);
       }
       if (typeof docData.limitThreshold === 'number' && docData.limitThreshold >= 1) {
         setLimitThreshold(docData.limitThreshold);
+      }
+      // If Main Admin rolled the Agency date forward (Close Day), immediately wipe
+      // yesterday's local rows & cancel any pending/retry upload so old rows can NEVER
+      // overwrite the new date's cleared sheet!
+      const localDate = entriesDateRef.current;
+      if (docData.date && localDate && docData.date > localDate) {
+        const emptySig = serializeSheetEntries([], [], []);
+        resetLocalToCleanEntries(
+          docData.date,
+          createBlankRows(1),
+          createBlankRows(1),
+          createBlankRows(1),
+          emptySig,
+          {
+            itemOptions:
+              Array.isArray(docData.itemOptions) && docData.itemOptions.length > 0
+                ? docData.itemOptions
+                : itemOptionsRef.current,
+            limitThreshold:
+              typeof docData.limitThreshold === 'number' && docData.limitThreshold >= 1
+                ? docData.limitThreshold
+                : limitThresholdRef.current,
+          }
+        );
       }
     };
 
@@ -401,9 +488,16 @@ export function AgentEntryPortal({
         setLimitThreshold(sheetDoc.limitThreshold);
       }
 
-      const next1 = normalizeAgentRows(sheetDoc.entries1PM || []);
-      const next6 = normalizeAgentRows(sheetDoc.entries6PM || []);
-      const next8 = normalizeAgentRows(sheetDoc.entries8PM || []);
+      const activeAgencyDate = agencyRef.current?.date || '';
+      // If Firestore still has a stale yesterday sheet while Agency already moved to a newer date,
+      // treat it as empty for the new date so yesterday's rows never load onto today!
+      const isStaleOlderSheetDoc = Boolean(
+        sheetDoc.date && activeAgencyDate && sheetDoc.date < activeAgencyDate
+      );
+
+      const next1 = isStaleOlderSheetDoc ? createBlankRows(1) : normalizeAgentRows(sheetDoc.entries1PM || []);
+      const next6 = isStaleOlderSheetDoc ? createBlankRows(1) : normalizeAgentRows(sheetDoc.entries6PM || []);
+      const next8 = isStaleOlderSheetDoc ? createBlankRows(1) : normalizeAgentRows(sheetDoc.entries8PM || []);
       const sig = serializeSheetEntries(
         sanitizeSheetEntriesForCloud(next1, undefined, AGENT_SHEET_MAX_ROWS),
         sanitizeSheetEntriesForCloud(next6, undefined, AGENT_SHEET_MAX_ROWS),
@@ -424,13 +518,15 @@ export function AgentEntryPortal({
         (latestEntriesRef.current[sid] || []).some((r) => !isRowBlank(r))
       );
 
-      // Admin Close Day rolled date forward and cleared agentSheet -> always wipe yesterday's 1PM/6PM/8PM rows
-      const isAdminDateRolloverClear =
-        isRemoteEmpty &&
+      // Admin Close Day rolled date forward -> ALWAYS wipe yesterday's 1PM/6PM/8PM rows
+      const isDateRollover =
+        isStaleOlderSheetDoc ||
         Boolean(localEntriesDate && sheetDoc.date && sheetDoc.date > localEntriesDate);
 
-      // Admin cleared agentSheet on the same date (or right after a non-empty snapshot)
+      // Admin cleared agentSheet on the same date (or right after a non-empty snapshot, or before this device opened)
       const agentEditedStrictlyAfterSameDateClear =
+        !isDateRollover &&
+        !adminPreviewMode &&
         dirtyLocalRef.current &&
         lastLocalEditAtRef.current > 0 &&
         sheetUpdatedMs > 0 &&
@@ -440,62 +536,29 @@ export function AgentEntryPortal({
         isRemoteEmpty &&
         !agentEditedStrictlyAfterSameDateClear &&
         (sheetDoc.updatedByUid !== uid || adminPreviewMode) &&
-        ((prevRemoteSig !== '' && prevRemoteSig !== emptySig) ||
+        (!localEntriesDate ||
+          (prevRemoteSig !== '' && prevRemoteSig !== emptySig) ||
           (prevRemoteDate !== '' && sheetDoc.date !== '' && sheetDoc.date > prevRemoteDate) ||
-          (!dirtyLocalRef.current && hasAnyLocalFilled));
+          hasAnyLocalFilled ||
+          dirtyLocalRef.current);
 
-      if (isAdminDateRolloverClear || isAdminClearedNow) {
-        if (pendingSaveTimerRef.current !== null) {
-          window.clearTimeout(pendingSaveTimerRef.current);
-          pendingSaveTimerRef.current = null;
-        }
-        if (autoRetryTimerRef.current !== null) {
-          window.clearTimeout(autoRetryTimerRef.current);
-          autoRetryTimerRef.current = null;
-        }
-        pendingDirtySessionsRef.current.clear();
-        dirtyLocalRef.current = false;
-        lastLocalEditAtRef.current = 0;
-        queuedFlushAfterFlightRef.current = false;
-        lastSerializedRef.current = sig;
-        if (sheetDoc.date) {
-          entriesDateRef.current = sheetDoc.date;
-        }
-        const blankNext: Record<SessionId, TicketEntryRow[]> = {
-          '1PM': next1,
-          '6PM': next6,
-          '8PM': next8,
-        };
-        latestEntriesRef.current = blankNext;
-        setEntries(blankNext);
-        setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
-        setSessionHistory({
-          '1PM': { undo: [], redo: [] },
-          '6PM': { undo: [], redo: [] },
-          '8PM': { undo: [], redo: [] },
+      if (isDateRollover || isAdminClearedNow) {
+        const effectiveDate = isStaleOlderSheetDoc
+          ? activeAgencyDate
+          : sheetDoc.date || activeAgencyDate;
+        resetLocalToCleanEntries(effectiveDate, next1, next6, next8, sig, {
+          sellerNames: Array.isArray(sheetDoc.sellerNames)
+            ? sheetDoc.sellerNames
+            : sellerNamesRef.current,
+          itemOptions:
+            Array.isArray(sheetDoc.itemOptions) && sheetDoc.itemOptions.length > 0
+              ? sheetDoc.itemOptions
+              : itemOptionsRef.current,
+          limitThreshold:
+            typeof sheetDoc.limitThreshold === 'number' && sheetDoc.limitThreshold >= 1
+              ? sheetDoc.limitThreshold
+              : limitThresholdRef.current,
         });
-        setSyncState('synced');
-        setSyncErrorMsg('');
-        if (agentRef.current) {
-          writeAgentBootCache(agencyId, agentId, {
-            agency: agencyRef.current,
-            agent: agentRef.current,
-            entries: blankNext,
-            sellerNames: Array.isArray(sheetDoc.sellerNames)
-              ? sheetDoc.sellerNames
-              : sellerNamesRef.current,
-            itemOptions:
-              Array.isArray(sheetDoc.itemOptions) && sheetDoc.itemOptions.length > 0
-                ? sheetDoc.itemOptions
-                : itemOptionsRef.current,
-            limitThreshold:
-              typeof sheetDoc.limitThreshold === 'number' && sheetDoc.limitThreshold >= 1
-                ? sheetDoc.limitThreshold
-                : limitThresholdRef.current,
-            date: sheetDoc.date || agencyRef.current?.date || '',
-            hasUnsavedLocal: false,
-          });
-        }
         return;
       }
 
@@ -554,6 +617,27 @@ export function AgentEntryPortal({
       const currentAgency = agencyRef.current;
       const currentAgent = agentRef.current;
       if (!currentAgency || !currentAgent) return;
+
+      // Hard date-rollover guard: NEVER upload yesterday's cached rows onto a newer Agency date!
+      if (
+        entriesDateRef.current &&
+        currentAgency.date &&
+        entriesDateRef.current < currentAgency.date
+      ) {
+        pendingDirtySessionsRef.current.clear();
+        dirtyLocalRef.current = false;
+        queuedFlushAfterFlightRef.current = false;
+        entriesDateRef.current = currentAgency.date;
+        const blank: Record<SessionId, TicketEntryRow[]> = {
+          '1PM': createBlankRows(1),
+          '6PM': createBlankRows(1),
+          '8PM': createBlankRows(1),
+        };
+        latestEntriesRef.current = blank;
+        setEntries(blank);
+        setSyncState('synced');
+        return;
+      }
 
       if (targetSessionId) {
         pendingDirtySessionsRef.current.add(targetSessionId);
@@ -794,10 +878,20 @@ export function AgentEntryPortal({
     rawNextRows: TicketEntryRow[],
     instantDiscrete = false
   ) => {
-    const normalized = normalizeAgentRows(rawNextRows);
-    const activeBillingDate = agencyRef.current?.date || entriesDateRef.current;
+    const agencyDate = agencyRef.current?.date || '';
+    const localDate = entriesDateRef.current;
+    // If Agency already rolled to a new date while old rows were still in state, wipe the other sessions too!
+    const dateAdvanced = Boolean(agencyDate && localDate && agencyDate > localDate);
+    const activeBillingDate = agencyDate || localDate;
     entriesDateRef.current = activeBillingDate;
-    const prev = latestEntriesRef.current;
+    const normalized = normalizeAgentRows(rawNextRows);
+    const prev = dateAdvanced
+      ? {
+          '1PM': createBlankRows(1),
+          '6PM': createBlankRows(1),
+          '8PM': createBlankRows(1),
+        }
+      : latestEntriesRef.current;
     const next = { ...prev, [sessionId]: normalized };
     latestEntriesRef.current = next;
     lastLocalEditAtRef.current = Date.now();

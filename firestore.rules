@@ -1437,8 +1437,10 @@ service cloud.firestore {
               getMemberDoc(agencyId).partyId == agentId &&
               isAgentActive(agencyId, agentId) &&
               get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.assignedUid == request.auth.uid &&
+              incoming().date == existing().date &&
+              incoming().date == get(/databases/$(database)/documents/agencies/$(agencyId)).data.date &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'assignedUid', 'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid', 'updatedAt'
+                'assignedUid', 'date', 'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid', 'updatedAt'
               ]) &&
               (!incoming().diff(existing()).affectedKeys().hasAny(['assignedUid']) || incoming().assignedUid == request.auth.uid)
             ) ||

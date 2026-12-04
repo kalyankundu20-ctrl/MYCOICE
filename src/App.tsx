@@ -2089,7 +2089,15 @@ export default function App() {
 
     const changedAgentSheets: CloudAgentSheetDoc[] = [];
 
+    const liveDate = latestStateRef.current.date;
     for (const sheet of cloudAgentSheets) {
+      // STRICT DATE GUARD: Yesterday's Share Admin sheet MUST NEVER merge onto today's new billing date!
+      // Yesterday's rows are already safely preserved inside Main Admin's Archive for that closed date.
+      if (sheet.date && liveDate && sheet.date < liveDate) {
+        lastCloudAgentSheetSigRef.current[sheet.agentId] = emptySig;
+        continue;
+      }
+
       const sig = serializeFullSheetCanonical(
         sanitizeSheetEntriesForCloud(sheet.entries1PM || [], undefined, AGENT_SHEET_MAX_ROWS),
         sanitizeSheetEntriesForCloud(sheet.entries6PM || [], undefined, AGENT_SHEET_MAX_ROWS),
@@ -2113,7 +2121,7 @@ export default function App() {
         const isStalePreCloseSnapshot =
           (sheet.date && sheet.date <= closeGuard.closedDate) ||
           (sig === closeGuard.preCloseAgentSigs[sheet.agentId] &&
-            (!sheetUpdatedMs || sheetUpdatedMs <= closeGuard.startedAtMs + 5000));
+            (!sheetUpdatedMs || sheetUpdatedMs <= closeGuard.startedAtMs + 15000));
         if (isStalePreCloseSnapshot) {
           continue;
         }
@@ -4360,25 +4368,39 @@ export default function App() {
 
       if (remoteSheet) {
         if (!agentSheetsHydratedOnceRef.current) return;
+        const isRemoteOlderDate = Boolean(
+          remoteSheet.date && liveState.date && remoteSheet.date < liveState.date
+        );
         const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], undefined, AGENT_SHEET_MAX_ROWS);
         const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], undefined, AGENT_SHEET_MAX_ROWS);
         const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], undefined, AGENT_SHEET_MAX_ROWS);
         const remoteSigNow = serializeFullSheetCanonical(rem1, rem6, rem8);
         if (
+          !isRemoteOlderDate &&
           remoteSheet.updatedByUid !== adminUid &&
           lastCloudAgentSheetSigRef.current[agent.agentId] !== remoteSigNow
         ) {
           return;
         }
-        const changedSessions: SessionId[] = [];
-        if (serializeSheetEntriesCanonical(sliced['1PM']) !== serializeSheetEntriesCanonical(rem1)) {
-          changedSessions.push('1PM');
-        }
-        if (serializeSheetEntriesCanonical(sliced['6PM']) !== serializeSheetEntriesCanonical(rem6)) {
-          changedSessions.push('6PM');
-        }
-        if (serializeSheetEntriesCanonical(sliced['8PM']) !== serializeSheetEntriesCanonical(rem8)) {
-          changedSessions.push('8PM');
+        // If Share Admin's sheet is still stuck on yesterday's date (e.g. interrupted Close Day),
+        // self-heal clear ALL 3 sessions immediately onto liveState.date (never carry old rows forward!).
+        const out1 = isRemoteOlderDate ? [] : sliced['1PM'];
+        const out6 = isRemoteOlderDate ? [] : sliced['6PM'];
+        const out8 = isRemoteOlderDate ? [] : sliced['8PM'];
+        const outSig = serializeFullSheetCanonical(out1, out6, out8);
+        const changedSessions: SessionId[] = isRemoteOlderDate
+          ? ['1PM', '6PM', '8PM']
+          : [];
+        if (!isRemoteOlderDate) {
+          if (serializeSheetEntriesCanonical(out1) !== serializeSheetEntriesCanonical(rem1)) {
+            changedSessions.push('1PM');
+          }
+          if (serializeSheetEntriesCanonical(out6) !== serializeSheetEntriesCanonical(rem6)) {
+            changedSessions.push('6PM');
+          }
+          if (serializeSheetEntriesCanonical(out8) !== serializeSheetEntriesCanonical(rem8)) {
+            changedSessions.push('8PM');
+          }
         }
         const metaChanged =
           remoteSheet.date !== liveState.date ||
@@ -4386,12 +4408,12 @@ export default function App() {
           JSON.stringify(remoteSheet.itemOptions || []) !== JSON.stringify(liveState.config.itemOptions) ||
           remoteSheet.limitThreshold !== liveState.config.limitThreshold;
         if (!metaChanged && changedSessions.length === 0) {
-          lastCloudAgentSheetSigRef.current[agent.agentId] = sig;
+          lastCloudAgentSheetSigRef.current[agent.agentId] = outSig;
           delete agentLastQueuedSigRef.current[agent.agentId];
           return;
         }
-        lastCloudAgentSheetSigRef.current[agent.agentId] = sig;
-        lastAdminAgentPushSigRef.current[agent.agentId] = sig;
+        lastCloudAgentSheetSigRef.current[agent.agentId] = outSig;
+        lastAdminAgentPushSigRef.current[agent.agentId] = outSig;
         delete agentLastQueuedSigRef.current[agent.agentId];
         void pushAdminAgentSheetSyncCloud(
           adminUid,
@@ -4402,9 +4424,9 @@ export default function App() {
           liveSellers,
           liveState.config.itemOptions,
           liveState.config.limitThreshold,
-          sliced['1PM'],
-          sliced['6PM'],
-          sliced['8PM'],
+          out1,
+          out6,
+          out8,
           true,
           changedSessions
         )
@@ -4437,10 +4459,15 @@ export default function App() {
     };
 
     for (const agent of cloudAgents) {
-      if (!agent.active) continue;
       const remoteSheet = sheetByAgentId.get(agent.agentId);
+      const isRemoteOlderDate = Boolean(
+        remoteSheet?.date && currState.date && remoteSheet.date < currState.date
+      );
+      if (!agent.active && !isRemoteOlderDate) continue;
       const sliced = extractAgentSlice(agent.agentId, currState.entries);
-      const sig = serializeFullSheetCanonical(sliced['1PM'], sliced['6PM'], sliced['8PM']);
+      const sig = isRemoteOlderDate
+        ? serializeFullSheetCanonical([], [], [])
+        : serializeFullSheetCanonical(sliced['1PM'], sliced['6PM'], sliced['8PM']);
 
       let needsPush = false;
       if (remoteSheet) {
@@ -4456,7 +4483,10 @@ export default function App() {
           JSON.stringify(remoteSheet.sellerNames || []) !== JSON.stringify(sellerNamesList) ||
           JSON.stringify(remoteSheet.itemOptions || []) !== JSON.stringify(itemsList) ||
           remoteSheet.limitThreshold !== limitVal;
-        needsPush = metaChanged || (rowsChanged && sig !== lastCloudAgentSheetSigRef.current[agent.agentId]);
+        needsPush =
+          isRemoteOlderDate ||
+          metaChanged ||
+          (rowsChanged && sig !== lastCloudAgentSheetSigRef.current[agent.agentId]);
       } else {
         needsPush = true;
       }
@@ -4474,7 +4504,13 @@ export default function App() {
       }
       agentLastQueuedSigRef.current[agent.agentId] = queuedKey;
       const agentRowCount = sliced['1PM'].length + sliced['6PM'].length + sliced['8PM'].length;
-      const agentDebounceMs = agentRowCount > 200 ? 6000 : agentRowCount > 60 ? 3500 : 2000;
+      const agentDebounceMs = isRemoteOlderDate
+        ? 250
+        : agentRowCount > 200
+          ? 6000
+          : agentRowCount > 60
+            ? 3500
+            : 2000;
       agentPushTimersRef.current[agent.agentId] = window.setTimeout(() => {
         pushSingleAgentNow(agent.agentId);
       }, agentDebounceMs);
@@ -6513,6 +6549,33 @@ export default function App() {
         pendingClearAgentIds,
         preCloseAgentSigs,
       };
+
+      // Immediately wipe any cached Admin Preview boot storage for Entry Agents on this device
+      // and optimistically reset local cloudAgentSheets to empty for nextDate so Preview or
+      // sync effects can NEVER resurrect yesterday's Share Admin entries!
+      try {
+        const bootPrefix = `kk-agent-portal-boot-v1:${cloudSession.agencyId}:`;
+        for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
+          const k = window.localStorage.key(i);
+          if (k && k.startsWith(bootPrefix)) {
+            window.localStorage.removeItem(k);
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      if (initialAgentSheets.length > 0) {
+        const optimisticAgentsCleared = initialAgentSheets.map((s) => ({
+          ...s,
+          date: nextDate,
+          entries1PM: [],
+          entries6PM: [],
+          entries8PM: [],
+          updatedByUid: activeActorUid,
+        }));
+        cloudAgentSheetsRef.current = optimisticAgentsCleared;
+        setCloudAgentSheets(optimisticAgentsCleared);
+      }
     }
 
     // Flush immediately & atomically to localStorage + IndexedDB + Permanent Sellers Vault
@@ -6562,6 +6625,101 @@ export default function App() {
 
       void (async () => {
         try {
+          // Immediately clear ALL Share Admin live sheets in Firestore right at the start of Close Day
+          // (in parallel with STEP 1 party archives) — closedDate snapshot already captured 100% of
+          // Share Admin's entries for Main Admin's Archive above, and awaiting this BEFORE agencyRolloverTask
+          // ensures Share Admin devices NEVER see nextDate with yesterday's rows still sitting in Firestore!
+          const clearAgentSheetsTask = (async () => {
+            let agentsToClear = [...cloudAgentsRef.current];
+            let existingAgentSheetIds = new Set(
+              cloudAgentSheetsRef.current.map((s) => s.agentId)
+            );
+            if (agentsToClear.length === 0) {
+              try {
+                const fetchedAgents = await fetchAdminAgentsAndSheetsOnce(ownerUid, agencyId);
+                agentsToClear = fetchedAgents.agents;
+                existingAgentSheetIds = new Set(fetchedAgents.sheets.map((s) => s.agentId));
+              } catch {
+                // Ignore if no agents exist
+              }
+            }
+            if (agentsToClear.length === 0) return;
+
+            const nextSellerNames = Array.from(
+              new Set(
+                [...nextSellers.map((s) => s.name), ...curr.extraNames]
+                  .map((n) => n.trim().toUpperCase())
+                  .filter(Boolean)
+              )
+            ).slice(0, 200);
+            const clearedAgentIds = new Set<string>();
+
+            await Promise.all(
+              agentsToClear.map(async (agent) => {
+                lastCloudAgentSheetSigRef.current[agent.agentId] = emptySig;
+                lastAdminAgentPushSigRef.current[agent.agentId] = emptySig;
+                const hasExisting = existingAgentSheetIds.has(agent.agentId);
+                for (let attempt = 0; attempt < 3; attempt += 1) {
+                  try {
+                    await pushAdminAgentSheetSyncCloud(
+                      adminUid,
+                      ownerUid,
+                      adminUids,
+                      agent,
+                      nextDate,
+                      nextSellerNames,
+                      closedConfig.itemOptions,
+                      closedConfig.limitThreshold,
+                      [],
+                      [],
+                      [],
+                      hasExisting,
+                      ['1PM', '6PM', '8PM']
+                    );
+                    clearedAgentIds.add(agent.agentId);
+                    break;
+                  } catch (clearErr) {
+                    if (attempt === 2) {
+                      console.error('[KK Agency] Could not clear Agent sheet on Day Close:', agent.name, clearErr);
+                    } else {
+                      await new Promise((r) => window.setTimeout(r, 400 * (attempt + 1)));
+                    }
+                  }
+                }
+              })
+            );
+
+            try {
+              await syncAdminAgentPreviewCloud(
+                adminUid,
+                ownerUid,
+                adminUids,
+                nextDate,
+                { '1PM': [], '6PM': [], '8PM': [] },
+                agencyId
+              );
+            } catch {
+              // Non-blocking preview reset
+            }
+
+            if (clearedAgentIds.size > 0) {
+              const optimisticAgentsCleared = cloudAgentSheetsRef.current.map((s) =>
+                clearedAgentIds.has(s.agentId)
+                  ? {
+                      ...s,
+                      date: nextDate,
+                      entries1PM: [],
+                      entries6PM: [],
+                      entries8PM: [],
+                      updatedByUid: adminUid,
+                    }
+                  : s
+              );
+              cloudAgentSheetsRef.current = optimisticAgentsCleared;
+              setCloudAgentSheets(optimisticAgentsCleared);
+            }
+          })();
+
           let allParties = initialParties;
           let allSheets = initialSheets;
 
@@ -7119,6 +7277,9 @@ export default function App() {
           }
         }
 
+        // Guarantee Share Admin sheets are ALREADY empty on nextDate BEFORE agency.date rolls forward!
+        await clearAgentSheetsTask;
+
         // STEP 2: Now roll agency.date forward to nextDate + carry forward sub-balances + clear live sheets
         // in parallel — Master & Sub-Master phones wake up to nextDate with closedDate ALREADY in Archive!
         const nextAgencySig = JSON.stringify({
@@ -7276,115 +7437,11 @@ export default function App() {
           }
         })();
 
-        const clearAgentSheetsTask = (async () => {
-          let agentsToClear = [...cloudAgentsRef.current];
-          let existingAgentSheetIds = new Set(
-            cloudAgentSheetsRef.current.map((s) => s.agentId)
-          );
-          if (agentsToClear.length === 0) {
-            try {
-              const fetchedAgents = await fetchAdminAgentsAndSheetsOnce(ownerUid, agencyId);
-              agentsToClear = fetchedAgents.agents;
-              existingAgentSheetIds = new Set(fetchedAgents.sheets.map((s) => s.agentId));
-            } catch {
-              // Ignore if no agents exist
-            }
-          }
-          if (agentsToClear.length === 0) return;
-
-          const nextSellerNames = Array.from(
-            new Set(
-              [...nextSellers.map((s) => s.name), ...curr.extraNames]
-                .map((n) => n.trim().toUpperCase())
-                .filter(Boolean)
-            )
-          ).slice(0, 200);
-          const clearedAgentIds = new Set<string>();
-
-          await Promise.all(
-            agentsToClear.map(async (agent) => {
-              lastCloudAgentSheetSigRef.current[agent.agentId] = emptySig;
-              lastAdminAgentPushSigRef.current[agent.agentId] = emptySig;
-              const hasExisting = existingAgentSheetIds.has(agent.agentId);
-              try {
-                await pushAdminAgentSheetSyncCloud(
-                  adminUid,
-                  ownerUid,
-                  adminUids,
-                  agent,
-                  nextDate,
-                  nextSellerNames,
-                  closedConfig.itemOptions,
-                  closedConfig.limitThreshold,
-                  [],
-                  [],
-                  [],
-                  hasExisting,
-                  ['1PM', '6PM', '8PM']
-                );
-                clearedAgentIds.add(agent.agentId);
-              } catch {
-                try {
-                  await pushAdminAgentSheetSyncCloud(
-                    adminUid,
-                    ownerUid,
-                    adminUids,
-                    agent,
-                    nextDate,
-                    nextSellerNames,
-                    closedConfig.itemOptions,
-                    closedConfig.limitThreshold,
-                    [],
-                    [],
-                    [],
-                    hasExisting,
-                    ['1PM', '6PM', '8PM']
-                  );
-                  clearedAgentIds.add(agent.agentId);
-                } catch (retryErr) {
-                  console.error('[KK Agency] Could not clear Agent sheet on Day Close:', agent.name, retryErr);
-                }
-              }
-            })
-          );
-
-          try {
-            await syncAdminAgentPreviewCloud(
-              adminUid,
-              ownerUid,
-              adminUids,
-              nextDate,
-              { '1PM': [], '6PM': [], '8PM': [] },
-              agencyId
-            );
-          } catch {
-            // Non-blocking preview reset
-          }
-
-          if (clearedAgentIds.size > 0) {
-            const optimisticAgentsCleared = cloudAgentSheetsRef.current.map((s) =>
-              clearedAgentIds.has(s.agentId)
-                ? {
-                    ...s,
-                    date: nextDate,
-                    entries1PM: [],
-                    entries6PM: [],
-                    entries8PM: [],
-                    updatedByUid: adminUid,
-                  }
-                : s
-            );
-            cloudAgentSheetsRef.current = optimisticAgentsCleared;
-            setCloudAgentSheets(optimisticAgentsCleared);
-          }
-        })();
-
         await Promise.all([
           agencyRolloverTask,
           carryDirectBalancesTask,
           carrySubBalancesTask,
           clearSheetsTask,
-          clearAgentSheetsTask,
           adminLedgerClearPromise,
           adminArchiveSavePromise,
         ]);
