@@ -206,18 +206,6 @@ interface FallingFlowerSpec {
   rotEnd: number;
 }
 
-interface FallingMantraSpec {
-  id: number;
-  leftPct: number;
-  fontSize: number;
-  delayMs: number;
-  durationMs: number;
-  swayPx: number;
-  tiltDeg: number;
-  opacity: number;
-  variant: 'gold' | 'rose' | 'saffron';
-}
-
 interface BurstFlowerSpec {
   id: number;
   tx: number;
@@ -241,10 +229,13 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
   const [closing, setClosing] = useState(false);
   const [tonePlaying, setTonePlaying] = useState(false);
   const [needsDirectTap, setNeedsDirectTap] = useState(false);
+  const [videoFrameReady, setVideoFrameReady] = useState(false);
 
   const hideTimerRef = useRef<number | null>(null);
   const fadeTimerRef = useRef<number | null>(null);
   const playCheckTimerRef = useRef<number | null>(null);
+  const videoWatchdogTimerRef = useRef<number | null>(null);
+  const videoRetryCountRef = useRef<number>(0);
   const ytContainerRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
   const ytReadyRef = useRef(false);
@@ -252,38 +243,75 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
   const visibleRef = useRef(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  const startBlessingVideo = useCallback((videoEl: HTMLVideoElement | null) => {
+  const clearVideoWatchdog = useCallback(() => {
+    if (videoWatchdogTimerRef.current !== null) {
+      window.clearTimeout(videoWatchdogTimerRef.current);
+      videoWatchdogTimerRef.current = null;
+    }
+  }, []);
+
+  const attemptVideoPlay = useCallback((videoEl: HTMLVideoElement | null, resetToStart = false) => {
     if (!videoEl) return;
     try {
       videoEl.defaultMuted = true;
       videoEl.muted = true;
       videoEl.playsInline = true;
+      videoEl.loop = true;
       videoEl.setAttribute('muted', '');
       videoEl.setAttribute('playsinline', '');
       videoEl.setAttribute('webkit-playsinline', '');
-      if (videoEl.readyState >= 1) {
+
+      // Only reload if the media element errored or has no source; NEVER abort an active fetch
+      if (videoEl.error || videoEl.networkState === 3) {
+        videoEl.src = MAA_TARA_VIDEO_MP4_SRC;
+        videoEl.load();
+      } else if (resetToStart && videoEl.readyState >= 1) {
         try {
           videoEl.currentTime = 0;
         } catch {
           // ignore seek errors while buffering on iOS
         }
-      } else {
-        try {
-          videoEl.load();
-        } catch {
-          // ignore load errors
-        }
       }
+
       const playPromise = videoEl.play();
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(() => {
-          // Will retry on loadeddata/canplay once buffered
+          // Will retry on loadeddata/canplay or watchdog once buffered
         });
       }
     } catch {
       // ignore playback errors
     }
   }, []);
+
+  const scheduleVideoWatchdog = useCallback(() => {
+    clearVideoWatchdog();
+    if (!visibleRef.current) return;
+    videoWatchdogTimerRef.current = window.setTimeout(() => {
+      videoWatchdogTimerRef.current = null;
+      if (!visibleRef.current) return;
+      const v = videoRef.current;
+      if (!v) return;
+      const hasLiveFrame = !v.paused && v.readyState >= 2 && v.videoWidth > 0;
+      if (hasLiveFrame) {
+        setVideoFrameReady(true);
+        return;
+      }
+      if (videoRetryCountRef.current < 2) {
+        videoRetryCountRef.current += 1;
+        try {
+          if (v.readyState < 2 || v.error) {
+            v.src = `${MAA_TARA_VIDEO_MP4_SRC}?r=${Date.now()}`;
+            v.load();
+          }
+          attemptVideoPlay(v, false);
+        } catch {
+          // ignore
+        }
+        scheduleVideoWatchdog();
+      }
+    }, 1400);
+  }, [attemptVideoPlay, clearVideoWatchdog]);
 
   const clearHideTimers = useCallback(() => {
     if (hideTimerRef.current !== null) {
@@ -305,6 +333,7 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
 
   const dismissOverlaySmoothly = useCallback(() => {
     clearHideTimers();
+    clearVideoWatchdog();
     if (!visibleRef.current) return;
     setClosing(true);
     fadeTimerRef.current = window.setTimeout(() => {
@@ -313,7 +342,7 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
       setVisible(false);
       setClosing(false);
     }, FADE_OUT_MS);
-  }, [clearHideTimers]);
+  }, [clearHideTimers, clearVideoWatchdog]);
 
   const scheduleFallbackHide = useCallback(
     (delayMs = FALLBACK_OVERLAY_DURATION_MS) => {
@@ -328,6 +357,7 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
 
   const stopTone = useCallback(() => {
     clearPlayCheckTimer();
+    clearVideoWatchdog();
     pendingPlayRef.current = false;
     setTonePlaying(false);
     setNeedsDirectTap(false);
@@ -342,7 +372,7 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
       // ignore
     }
     dismissOverlaySmoothly();
-  }, [clearPlayCheckTimer, dismissOverlaySmoothly]);
+  }, [clearPlayCheckTimer, clearVideoWatchdog, dismissOverlaySmoothly]);
 
   const startTonePlayback = useCallback(() => {
     if (!isSoundEnabled()) {
@@ -436,11 +466,17 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
                   setTonePlaying(true);
                   if (!visibleRef.current) {
                     visibleRef.current = true;
+                    videoRetryCountRef.current = 0;
                     setClosing(false);
                     setBurstId((prev) => prev + 1);
                     setVisible(true);
+                    attemptVideoPlay(videoRef.current, true);
+                    scheduleVideoWatchdog();
                   } else {
                     setClosing(false);
+                    if (videoRef.current?.paused) {
+                      attemptVideoPlay(videoRef.current, false);
+                    }
                   }
                 }
               } else if (ev.data === 0 || ev.data === 2) {
@@ -473,6 +509,7 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
       cancelled = true;
       clearPlayCheckTimer();
       clearHideTimers();
+      clearVideoWatchdog();
       ytReadyRef.current = false;
       try {
         ytPlayerRef.current?.destroy();
@@ -486,15 +523,30 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
         // ignore
       }
     };
-  }, [clearHideTimers, clearPlayCheckTimer, dismissOverlaySmoothly, scheduleFallbackHide, startTonePlayback]);
+  }, [
+    attemptVideoPlay,
+    clearHideTimers,
+    clearPlayCheckTimer,
+    clearVideoWatchdog,
+    dismissOverlaySmoothly,
+    scheduleFallbackHide,
+    scheduleVideoWatchdog,
+    startTonePlayback,
+  ]);
 
   useEffect(() => {
     const onTrigger = () => {
       clearHideTimers();
+      clearVideoWatchdog();
       visibleRef.current = true;
+      videoRetryCountRef.current = 0;
       setClosing(false);
       setBurstId((prev) => prev + 1);
       setVisible(true);
+      // Start pre-mounted <video> synchronously INSIDE the click/tap gesture so iOS Safari
+      // (even in Low Power Mode) grants autoplay immediately before YouTube takes media focus!
+      attemptVideoPlay(videoRef.current, true);
+      scheduleVideoWatchdog();
       startTonePlayback();
     };
 
@@ -502,22 +554,37 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
     return () => {
       window.removeEventListener(BLESSING_EVENT_NAME, onTrigger);
       clearHideTimers();
+      clearVideoWatchdog();
     };
-  }, [clearHideTimers, startTonePlayback]);
+  }, [attemptVideoPlay, clearHideTimers, clearVideoWatchdog, scheduleVideoWatchdog, startTonePlayback]);
 
-  // Ensure Maa Tara Aarti video autoplays reliably (including iOS Safari) whenever overlay is active
+  // Keep video playback synced with overlay visibility & resume after mobile tab wake
   useEffect(() => {
     const videoEl = videoRef.current;
     if (visible && burstId > 0) {
-      startBlessingVideo(videoEl);
+      if (videoEl && (videoEl.paused || videoEl.readyState < 2)) {
+        attemptVideoPlay(videoEl, false);
+      }
+      scheduleVideoWatchdog();
     } else if (videoEl) {
+      clearVideoWatchdog();
       try {
         videoEl.pause();
       } catch {
         // ignore
       }
     }
-  }, [visible, burstId, startBlessingVideo]);
+  }, [visible, burstId, attemptVideoPlay, clearVideoWatchdog, scheduleVideoWatchdog]);
+
+  useEffect(() => {
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible' && visibleRef.current) {
+        attemptVideoPlay(videoRef.current, false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => document.removeEventListener('visibilitychange', onVisChange);
+  }, [attemptVideoPlay]);
 
   // Deterministic rich shower layout (38 full-screen continuously falling hibiscus flowers + 14 center mandala burst flowers)
   const fallingFlowers = useMemo<FallingFlowerSpec[]>(() => {
@@ -533,35 +600,6 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
       const rotStart = -35 + (seed % 70);
       const rotEnd = rotStart + (i % 2 === 0 ? 1 : -1) * (160 + (seed % 180));
       list.push({ id: i, leftPct, size, delayMs, durationMs, swayPx, rotStart, rotEnd });
-    }
-    return list;
-  }, []);
-
-  // Deterministic sacred "মা তারা" Bengali text shower alongside the hibiscus flower rain
-  const fallingMantras = useMemo<FallingMantraSpec[]>(() => {
-    const variants: Array<FallingMantraSpec['variant']> = ['gold', 'rose', 'saffron'];
-    const list: FallingMantraSpec[] = [];
-    const count = 22;
-    for (let i = 0; i < count; i++) {
-      const seed = (i * 43 + 19) % 100;
-      const leftPct = 2 + (((i / count) * 82 + (seed % 9) * 0.8) % 82);
-      const fontSize = 15 + ((i * 5) % 10);
-      const durationMs = 4300 + ((i * 233) % 2200);
-      const delayMs = i < 4 ? i * 260 : (i * 271) % durationMs;
-      const swayPx = (i % 2 === 0 ? 1 : -1) * (14 + (seed % 22));
-      const tiltDeg = (i % 2 === 0 ? 1 : -1) * (3 + (seed % 8));
-      const opacity = fontSize >= 20 ? 0.98 : 0.86;
-      list.push({
-        id: i,
-        leftPct,
-        fontSize,
-        delayMs,
-        durationMs,
-        swayPx,
-        tiltDeg,
-        opacity,
-        variant: variants[i % variants.length],
-      });
     }
     return list;
   }, []);
@@ -597,6 +635,8 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
     }
     return list;
   }, []);
+
+  const overlayActive = visible && burstId > 0;
 
   return (
     <>
@@ -650,88 +690,65 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
         </div>
       )}
 
-      {/* Full-screen GPU-Accelerated Hibiscus (🌺 জবা ফুল) Shower + Maa Tara Aarti Video Overlay */}
-      {visible && burstId > 0 && (
-        <div
-          key={burstId}
-          aria-live="polite"
-          aria-label="জয় মা তারা"
-          className={`kk-blessing-overlay ${closing ? 'kk-blessing-closing' : ''} fixed inset-0 z-[120] pointer-events-none overflow-hidden select-none`}
-        >
-          {/* Warm sacred crimson-gold glow backdrop */}
-          <div className="kk-blessing-backdrop absolute inset-0" />
+      {/* Full-screen GPU-Accelerated Hibiscus (🌺 জবা ফুল) Shower + Persistent Pre-Warmed Maa Tara Aarti Video */}
+      <div
+        aria-live="polite"
+        aria-label="জয় মা তারা"
+        aria-hidden={!overlayActive}
+        className={
+          overlayActive
+            ? `kk-blessing-overlay ${closing ? 'kk-blessing-closing' : ''} fixed inset-0 z-[120] pointer-events-none overflow-hidden select-none`
+            : 'fixed inset-0 -z-10 opacity-0 pointer-events-none overflow-hidden select-none'
+        }
+      >
+        {overlayActive && (
+          <div key={burstId} className="absolute inset-0">
+            {/* Warm sacred crimson-gold glow backdrop */}
+            <div className="kk-blessing-backdrop absolute inset-0" />
 
-          {/* Golden divine sparkles across viewport */}
-          {sparkles.map((sp) => (
-            <span
-              key={sp.id}
-              className="kk-blessing-sparkle absolute rounded-full"
-              style={{
-                left: `${sp.leftPct}%`,
-                top: `${sp.topPct}%`,
-                width: `${sp.size}px`,
-                height: `${sp.size}px`,
-                animationDelay: `${sp.delayMs}ms`,
-              }}
-            />
-          ))}
-
-          {/* Full-screen continuously cascading red Hibiscus (🌺 জবা ফুল) flower shower */}
-          {fallingFlowers.map((fl) => (
-            <div
-              key={fl.id}
-              className="kk-hibiscus-fall absolute -top-20"
-              style={
-                {
-                  left: `${fl.leftPct}%`,
-                  animationDelay: `${fl.delayMs}ms`,
-                  animationDuration: `${fl.durationMs}ms`,
-                  '--hb-sway': `${fl.swayPx}px`,
-                  '--hb-rot-start': `${fl.rotStart}deg`,
-                  '--hb-rot-end': `${fl.rotEnd}deg`,
-                } as React.CSSProperties
-              }
-            >
-              <HibiscusSvg size={fl.size} />
-            </div>
-          ))}
-
-          {/* Full-screen continuously cascading sacred "মা তারা" text shower */}
-          {fallingMantras.map((mt) => (
-            <div
-              key={`mt-${mt.id}`}
-              className="kk-mantra-fall absolute -top-14"
-              style={
-                {
-                  left: `${mt.leftPct}%`,
-                  animationDelay: `${mt.delayMs}ms`,
-                  animationDuration: `${mt.durationMs}ms`,
-                  '--mt-sway': `${mt.swayPx}px`,
-                  '--mt-tilt': `${mt.tiltDeg}deg`,
-                  '--mt-opacity': mt.opacity,
-                } as React.CSSProperties
-              }
-            >
+            {/* Golden divine sparkles across viewport */}
+            {sparkles.map((sp) => (
               <span
-                className={
-                  mt.variant === 'rose'
-                    ? 'kk-mantra-fall-text kk-mantra-fall-text-rose'
-                    : mt.variant === 'saffron'
-                      ? 'kk-mantra-fall-text kk-mantra-fall-text-saffron'
-                      : 'kk-mantra-fall-text'
-                }
-                style={{ fontSize: `${mt.fontSize}px` }}
-              >
-                মা তারা
-              </span>
-            </div>
-          ))}
+                key={sp.id}
+                className="kk-blessing-sparkle absolute rounded-full"
+                style={{
+                  left: `${sp.leftPct}%`,
+                  top: `${sp.topPct}%`,
+                  width: `${sp.size}px`,
+                  height: `${sp.size}px`,
+                  animationDelay: `${sp.delayMs}ms`,
+                }}
+              />
+            ))}
 
-          {/* Center Divine Maa Tara Portrait Photo + Continuous Radial Hibiscus Mandala Burst */}
-          <div className="absolute inset-0 flex items-center justify-center px-4">
-            {burstFlowers.map((bf) => (
+            {/* Full-screen continuously cascading red Hibiscus (🌺 জবা ফুল) flower shower */}
+            {fallingFlowers.map((fl) => (
               <div
-                key={bf.id}
+                key={fl.id}
+                className="kk-hibiscus-fall absolute -top-20"
+                style={
+                  {
+                    left: `${fl.leftPct}%`,
+                    animationDelay: `${fl.delayMs}ms`,
+                    animationDuration: `${fl.durationMs}ms`,
+                    '--hb-sway': `${fl.swayPx}px`,
+                    '--hb-rot-start': `${fl.rotStart}deg`,
+                    '--hb-rot-end': `${fl.rotEnd}deg`,
+                  } as React.CSSProperties
+                }
+              >
+                <HibiscusSvg size={fl.size} />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Center Divine Maa Tara Aarti Video Card + Continuous Radial Hibiscus Mandala Burst */}
+        <div className="absolute inset-0 flex items-center justify-center px-4">
+          {overlayActive &&
+            burstFlowers.map((bf) => (
+              <div
+                key={`${burstId}-${bf.id}`}
                 className="kk-hibiscus-burst absolute"
                 style={
                   {
@@ -746,53 +763,85 @@ export const MaaTaraBlessingOverlay = memo(function MaaTaraBlessingOverlay() {
               </div>
             ))}
 
-            <div className="kk-blessing-center flex flex-col items-center justify-center text-center px-5 py-5 rounded-3xl">
-              <div className="relative mb-3.5 isolate">
-                <span className="kk-kali-aura -inset-3 rounded-3xl" />
-                <div className="relative z-10 w-52 h-[17.5rem] sm:w-60 sm:h-[20.25rem] rounded-2xl overflow-hidden bg-black border-2 border-amber-300/90 shadow-[0_0_32px_rgba(251,191,36,0.55),0_12px_32px_rgba(159,18,57,0.65)]">
-                  <video
-                    ref={videoRef}
-                    poster={MAA_TARA_VIDEO_POSTER_SRC}
-                    autoPlay
-                    muted
-                    loop
-                    playsInline
-                    preload="auto"
-                    disablePictureInPicture
-                    disableRemotePlayback
-                    aria-label="জয় মা তারা"
-                    onLoadedData={(e) => {
-                      const v = e.currentTarget;
-                      if (v.paused) {
-                        v.muted = true;
-                        void v.play().catch(() => {});
-                      }
-                    }}
-                    onCanPlay={(e) => {
-                      const v = e.currentTarget;
-                      if (v.paused) {
-                        v.muted = true;
-                        void v.play().catch(() => {});
-                      }
-                    }}
-                    className="block w-full h-full object-cover object-center bg-black"
-                  >
-                    <source src={MAA_TARA_VIDEO_MP4_SRC} type="video/mp4" />
-                  </video>
-                </div>
+          <div
+            className={`${overlayActive ? 'kk-blessing-center' : ''} flex flex-col items-center justify-center text-center px-5 py-5 rounded-3xl`}
+          >
+            <div className="relative mb-3.5 isolate">
+              {overlayActive && <span className="kk-kali-aura -inset-3 rounded-3xl" />}
+              <div className="relative z-10 w-52 h-[17.5rem] sm:w-60 sm:h-[20.25rem] rounded-2xl overflow-hidden bg-[#240914] border-2 border-amber-300/90 shadow-[0_0_32px_rgba(251,191,36,0.55),0_12px_32px_rgba(159,18,57,0.65)]">
+                {/* Always-visible crisp Maa Tara poster underneath so mobile Safari NEVER flashes a black box */}
+                <img
+                  src={MAA_TARA_VIDEO_POSTER_SRC}
+                  alt="জয় মা তারা"
+                  loading="eager"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 w-full h-full object-cover object-center"
+                />
+                <video
+                  ref={videoRef}
+                  src={MAA_TARA_VIDEO_MP4_SRC}
+                  muted
+                  loop
+                  playsInline
+                  preload="auto"
+                  disablePictureInPicture
+                  disableRemotePlayback
+                  aria-label="জয় মা তারা"
+                  onLoadedData={(e) => {
+                    const v = e.currentTarget;
+                    if (visibleRef.current && v.paused) {
+                      attemptVideoPlay(v, false);
+                    }
+                  }}
+                  onCanPlay={(e) => {
+                    const v = e.currentTarget;
+                    if (visibleRef.current && v.paused) {
+                      attemptVideoPlay(v, false);
+                    }
+                  }}
+                  onPlaying={(e) => {
+                    const v = e.currentTarget;
+                    if (v.videoWidth > 0 && v.readyState >= 2) {
+                      clearVideoWatchdog();
+                      setVideoFrameReady(true);
+                    }
+                  }}
+                  onTimeUpdate={(e) => {
+                    const v = e.currentTarget;
+                    if (!videoFrameReady && v.currentTime > 0.01 && v.videoWidth > 0 && v.readyState >= 2) {
+                      clearVideoWatchdog();
+                      setVideoFrameReady(true);
+                    }
+                  }}
+                  onStalled={() => {
+                    if (visibleRef.current) {
+                      scheduleVideoWatchdog();
+                    }
+                  }}
+                  onError={() => {
+                    setVideoFrameReady(false);
+                    if (visibleRef.current) {
+                      scheduleVideoWatchdog();
+                    }
+                  }}
+                  className={`relative z-10 block w-full h-full object-cover object-center bg-transparent transition-opacity duration-300 ${
+                    videoFrameReady ? 'opacity-100' : 'opacity-0'
+                  }`}
+                />
               </div>
+            </div>
 
-              <div className="flex items-center gap-2.5">
-                <HibiscusSvg size={30} />
-                <span className="kk-joy-ma-tara-text text-3xl sm:text-4xl font-black tracking-wide leading-tight">
-                  জয় মা তারা
-                </span>
-                <HibiscusSvg size={30} />
-              </div>
+            <div className="flex items-center gap-2.5">
+              <HibiscusSvg size={30} />
+              <span className="kk-joy-ma-tara-text text-3xl sm:text-4xl font-black tracking-wide leading-tight">
+                জয় মা তারা
+              </span>
+              <HibiscusSvg size={30} />
             </div>
           </div>
         </div>
-      )}
+      </div>
     </>
   );
 });
