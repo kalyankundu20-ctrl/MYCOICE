@@ -432,9 +432,13 @@ export function SellerPortalApp({
 
   const archiveStorageKey = `kk-party-archives:${agencyId}:${partyId}`;
   const recycleBinStorageKey = `kk-party-recycle-bin:${agencyId}:${partyId}`;
+  const liveAgencyDateStr = agency?.date || '';
 
   useEffect(() => {
     setRestoredSnapshot(null);
+  }, [archiveStorageKey]);
+
+  useEffect(() => {
     let parsedArchives: DaySnapshot[] = [];
     let parsedBin: DaySnapshot[] = [];
     try {
@@ -458,14 +462,15 @@ export function SellerPortalApp({
     }
 
     const nowMs = Date.now();
+    const refDate = liveAgencyDateStr || undefined;
     const expiredToBin = parsedArchives
-      .filter((item) => item && item.id && isArchiveSnapshotExpired(item, nowMs))
+      .filter((item) => item && item.id && isArchiveSnapshotExpired(item, nowMs, refDate))
       .map((item) => ({
         ...item,
         deletedAt: item.deletedAt || new Date(nowMs).toISOString(),
       }));
     const validArchives = parsedArchives.filter(
-      (item) => item && item.id && !isArchiveSnapshotExpired(item, nowMs)
+      (item) => item && item.id && !isArchiveSnapshotExpired(item, nowMs, refDate)
     );
     const binById = new Map<string, DaySnapshot>();
     for (const item of [...expiredToBin, ...parsedBin]) {
@@ -484,11 +489,10 @@ export function SellerPortalApp({
         // Ignore storage errors
       }
     }
-  }, [archiveStorageKey, recycleBinStorageKey]);
+  }, [archiveStorageKey, recycleBinStorageKey, liveAgencyDateStr]);
 
   const archiveSyncedDateKey = `kk-party-archives-synced-date:v1:${agencyId}:${partyId}`;
   const isArchiveViewOpen = activeTab === 'Archive' || Boolean(restoredSnapshot);
-  const liveAgencyDateStr = agency?.date || '';
 
   // Ultra-Low-Read Archive Sync:
   // 1. Cached archives from localStorage render immediately at 0ms & 0 Firestore reads.
@@ -497,17 +501,42 @@ export function SellerPortalApp({
   // 3. On other tabs (My Bill / 1PM / 6PM / 8PM), do NOT hold an open listener over heavy
   //    archive docs — only run a lightweight one-shot refresh if Admin rolled agency.date forward.
   useEffect(() => {
+    const refDate = liveAgencyDateStr || undefined;
     const applyCloudArchives = (cloudSnaps: DaySnapshot[]) => {
-      setPartyArchives(cloudSnaps);
+      const nowMs = Date.now();
+      const expiredNow = cloudSnaps
+        .filter((s) => s && s.id && isArchiveSnapshotExpired(s, nowMs, refDate))
+        .map((s) => ({ ...s, deletedAt: s.deletedAt || new Date(nowMs).toISOString() }));
+      const activeSnaps = cloudSnaps.filter(
+        (s) => s && s.id && !isArchiveSnapshotExpired(s, nowMs, refDate)
+      );
+      setPartyArchives(activeSnaps);
+      if (expiredNow.length > 0) {
+        setPartyRecycleBin((prev) => {
+          const byId = new Map<string, DaySnapshot>();
+          for (const item of [...expiredNow, ...prev]) {
+            if (item && item.id && !byId.has(item.id)) byId.set(item.id, item);
+          }
+          const nextBin = Array.from(byId.values()).slice(0, 60);
+          scheduleIdlePersistence(() => {
+            try {
+              window.localStorage.setItem(recycleBinStorageKey, JSON.stringify(nextBin.slice(0, 8)));
+            } catch {
+              // Ignore storage quota errors
+            }
+          });
+          return nextBin;
+        });
+      }
       setRestoredSnapshot((curr) => {
         if (!curr) return null;
         const fresh =
-          cloudSnaps.find((s) => s.id === curr.id) ||
-          cloudSnaps.find((s) => s.date === curr.date);
+          activeSnaps.find((s) => s.id === curr.id) ||
+          activeSnaps.find((s) => s.date === curr.date);
         return fresh || curr;
       });
       scheduleIdlePersistence(() => {
-        savePartyArchiveCacheSafe(archiveStorageKey, cloudSnaps);
+        savePartyArchiveCacheSafe(archiveStorageKey, activeSnaps);
         try {
           if (liveAgencyDateStr) {
             window.localStorage.setItem(archiveSyncedDateKey, liveAgencyDateStr);
@@ -522,15 +551,20 @@ export function SellerPortalApp({
       let cancelled = false;
       let receivedLive = false;
       // 1. Live real-time listener is the single primary reader (cuts Archive tab Read Units in half).
-      const unsubArchives = subscribePartyArchives(agencyId, partyId, (liveSnaps) => {
-        if (cancelled) return;
-        receivedLive = true;
-        applyCloudArchives(liveSnaps);
-      });
+      const unsubArchives = subscribePartyArchives(
+        agencyId,
+        partyId,
+        (liveSnaps) => {
+          if (cancelled) return;
+          receivedLive = true;
+          applyCloudArchives(liveSnaps);
+        },
+        refDate
+      );
       // 2. Fallback stateless dbLite REST read ONLY if live stream hasn't delivered within 2.5s.
       const fallbackTimer = window.setTimeout(() => {
         if (cancelled || receivedLive) return;
-        void fetchPartyArchivesOnce(agencyId, partyId).then((restSnaps) => {
+        void fetchPartyArchivesOnce(agencyId, partyId, refDate).then((restSnaps) => {
           if (cancelled || receivedLive) return;
           if (restSnaps.length > 0) {
             applyCloudArchives(restSnaps);
@@ -548,7 +582,15 @@ export function SellerPortalApp({
     // on every Seller/Master phone boot when Archive tab is closed (eliminates 10,000+ wasted Reads/day!).
     // Cached archives are already visible offline, and tapping the Archive tab streams fresh archives instantly.
     return;
-  }, [agencyId, partyId, archiveStorageKey, archiveSyncedDateKey, isArchiveViewOpen, liveAgencyDateStr]);
+  }, [
+    agencyId,
+    partyId,
+    archiveStorageKey,
+    recycleBinStorageKey,
+    archiveSyncedDateKey,
+    isArchiveViewOpen,
+    liveAgencyDateStr,
+  ]);
 
   // Persist latest Seller Portal snapshot to localStorage immediately on updates for 0ms relaunch & zero data loss on iOS minimize
   useEffect(() => {
