@@ -1274,7 +1274,10 @@ export function AgentEntryPortal({
       </header>
 
       {/* Scrollable Entry Body */}
-      <main className="relative z-10 flex-1 overflow-y-auto overflow-x-hidden px-2.5 sm:px-5 pt-2.5 pb-24 space-y-2.5">
+      <main
+        data-kk-scroll-root="true"
+        className="relative z-10 flex-1 overflow-y-auto overflow-x-hidden px-2.5 sm:px-5 pt-2.5 pb-24 space-y-2.5"
+      >
         <div className="max-w-6xl mx-auto space-y-2.5">
           {announcement && announcement.active && (
             <AnnouncementBanner announcement={announcement} />

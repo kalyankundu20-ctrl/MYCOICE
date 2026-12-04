@@ -1541,10 +1541,20 @@ export const SessionSheetView = memo(function SessionSheetView({
   }, [trimmedSearch, statusFilter]);
 
   const getOuterScrollRoot = useCallback((): HTMLElement | null => {
-    return (
+    const marked =
       (tableContainerRef.current?.closest('[data-kk-scroll-root="true"]') as HTMLElement | null) ||
-      (document.querySelector('[data-kk-scroll-root="true"]') as HTMLElement | null)
-    );
+      (document.querySelector('[data-kk-scroll-root="true"]') as HTMLElement | null);
+    if (marked) return marked;
+    // Defensive fallback: find nearest scrollable ancestor so virtualization never stalls if attribute is missing
+    let node: HTMLElement | null = tableContainerRef.current?.parentElement || null;
+    while (node && node !== document.body && node !== document.documentElement) {
+      const style = window.getComputedStyle(node);
+      if (style.overflowY === 'auto' || style.overflowY === 'scroll') {
+        return node;
+      }
+      node = node.parentElement;
+    }
+    return null;
   }, []);
 
   const isVirtualized = viewMode === 'table' && filteredRows.length > VIRTUAL_ROW_THRESHOLD;
@@ -1576,7 +1586,12 @@ export const SessionSheetView = memo(function SessionSheetView({
       const container = tableContainerRef.current;
       if (!container) return;
 
-      const { rootTop, viewportH, theadH } = cachedScrollMetricsRef.current;
+      const scrollRoot = scrollRootEl !== undefined ? scrollRootEl : getOuterScrollRoot();
+      const rootTop = scrollRoot ? scrollRoot.getBoundingClientRect().top : 0;
+      const viewportH = scrollRoot ? scrollRoot.clientHeight : window.innerHeight;
+      const theadH = theadRef.current ? theadRef.current.offsetHeight : cachedScrollMetricsRef.current.theadH;
+      cachedScrollMetricsRef.current = { rootTop, viewportH, theadH };
+
       const tbodyTopInViewport = container.getBoundingClientRect().top + theadH - rootTop;
 
       const visibleTopInBody = Math.max(0, -tbodyTopInViewport);
@@ -1584,16 +1599,19 @@ export const SessionSheetView = memo(function SessionSheetView({
       const rowH = DEFAULT_VIRTUAL_ROW_HEIGHT;
       const maxIdx = total - 1;
 
+      const minVisibleRows = Math.ceil((viewportH || 640) / rowH) + VIRTUAL_OVERSCAN;
+      const maxAllowedStart = Math.max(0, maxIdx - minVisibleRows);
+
       const rawStart = Math.floor(visibleTopInBody / rowH) - VIRTUAL_OVERSCAN;
       const quantizedStart = Math.max(
         0,
         Math.floor(rawStart / VIRTUAL_STEP_ROWS) * VIRTUAL_STEP_ROWS
       );
-      const startIdx = Math.min(maxIdx, quantizedStart);
+      const startIdx = Math.min(maxAllowedStart, quantizedStart);
 
       const rawEnd = Math.ceil(visibleBottomInBody / rowH) + VIRTUAL_OVERSCAN;
       const quantizedEnd = Math.ceil(rawEnd / VIRTUAL_STEP_ROWS) * VIRTUAL_STEP_ROWS;
-      const minWindowEnd = startIdx + Math.ceil((viewportH || 640) / rowH) + VIRTUAL_OVERSCAN;
+      const minWindowEnd = startIdx + minVisibleRows;
       const endIdx = Math.min(maxIdx, Math.max(minWindowEnd, quantizedEnd));
 
       const prev = virtualRangeRef.current;
@@ -1605,9 +1623,8 @@ export const SessionSheetView = memo(function SessionSheetView({
           setVirtualRange(next);
         });
       }
-      void scrollRootEl;
     },
-    [filteredRows.length]
+    [filteredRows.length, getOuterScrollRoot]
   );
 
   // Reset virtualization window and Cards window when switching sessions or filters
@@ -3237,6 +3254,49 @@ export const SessionSheetView = memo(function SessionSheetView({
             )}
           </div>
         )}
+
+        {pastedSummary && (
+          <div className="bg-blue-50 dark:bg-sky-500/20 border-2 border-blue-600 dark:border-cyan-400/70 text-blue-950 dark:text-sky-100 rounded-2xl px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-blue-600 dark:bg-cyan-500/35 dark:border dark:border-cyan-300/45 text-white font-mono-tabular">
+                <Calculator className="w-3.5 h-3.5" />
+                <span>SUM: {formatINR(pastedSummary.qtySum)}</span>
+              </span>
+              <span className="text-[11px] font-bold text-blue-900 dark:text-sky-200 font-mono-tabular">
+                ({pastedSummary.visibleCount} {pastedSummary.visibleCount === 1 ? 'row' : 'rows'})
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  const chosen = filteredRows.filter((r) => highlightedSet.has(r.id));
+                  const text = formatSessionRowsForCopy(chosen, 'sheet', sessionDefaultItem);
+                  if (!text) return;
+                  await writeClipboard(text);
+                  AppSounds.success();
+                  showPasteNotice(`Copied ${chosen.length} pasted rows (Sum: ${formatINR(pastedSummary.qtySum)})`);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-blue-900 dark:text-sky-100 bg-white dark:bg-white/10 hover:bg-blue-100 dark:hover:bg-white/20 border border-blue-300 dark:border-sky-400/40 rounded-lg cursor-pointer transition-colors"
+              >
+                <Copy className="w-3 h-3" />
+                <span>Copy</span>
+              </button>
+              {onDismissPasteHighlight && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    onDismissPasteHighlight();
+                  }}
+                  className="px-2.5 py-1 text-[11px] font-bold text-white bg-blue-600 dark:bg-teal-500/35 hover:bg-blue-700 dark:hover:bg-teal-500/50 dark:border dark:border-teal-300/45 rounded-lg cursor-pointer transition-colors"
+                >
+                  OK
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Compact Sheet Actions Bar (Undo/Redo + Paste/Copy) */}
@@ -3306,46 +3366,6 @@ export const SessionSheetView = memo(function SessionSheetView({
           <span>{copiedBanner ? 'Copied' : selectedRowIds.size > 0 ? `Copy (${selectedRowIds.size})` : 'Copy'}</span>
         </button>
       </div>
-
-      {pastedSummary && (
-        <div className="bg-blue-50 dark:bg-sky-500/18 border-2 border-blue-600 dark:border-cyan-400/70 text-blue-950 dark:text-sky-100 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
-          <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 dark:bg-cyan-500/30 dark:border dark:border-cyan-300/40 text-white font-mono-tabular">
-              <Calculator className="w-3.5 h-3.5" />
-              <span>SUM: {formatINR(pastedSummary.qtySum)}</span>
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={async () => {
-                const chosen = filteredRows.filter((r) => highlightedSet.has(r.id));
-                const text = formatSessionRowsForCopy(chosen, 'sheet', sessionDefaultItem);
-                if (!text) return;
-                await writeClipboard(text);
-                AppSounds.success();
-                showPasteNotice(`Copied ${chosen.length} pasted rows (Sum: ${formatINR(pastedSummary.qtySum)})`);
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-blue-900 dark:text-sky-100 bg-white dark:bg-white/10 hover:bg-blue-100 dark:hover:bg-white/20 border border-blue-300 dark:border-sky-400/40 rounded-lg cursor-pointer transition-colors"
-            >
-              <Copy className="w-3 h-3" />
-              <span>Copy</span>
-            </button>
-            {onDismissPasteHighlight && (
-              <button
-                type="button"
-                onClick={() => {
-                  AppSounds.tap();
-                  onDismissPasteHighlight();
-                }}
-                className="px-2.5 py-1 text-[11px] font-bold text-white bg-blue-600 dark:bg-teal-500/35 hover:bg-blue-700 dark:hover:bg-teal-500/50 dark:border dark:border-teal-300/45 rounded-lg cursor-pointer transition-colors"
-              >
-                OK / Clear Border
-              </button>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* FIT-ON-ONE-SCREEN TABLE VIEW: Virtualized for 15,000+ rows at 60fps */}
       {viewMode === 'table' ? (
@@ -3496,24 +3516,34 @@ export const SessionSheetView = memo(function SessionSheetView({
                       </tr>
                     )}
                   </tbody>
-            {computation.overLimitTotal > 0 && (
+            {filledRowCount > 0 && (
               <tfoot className="border-t-2 border-slate-300 dark:border-slate-600/70 bg-slate-50/90 dark:bg-[#0E1C36] text-[11px] sm:text-xs font-mono-tabular">
                 <tr className="border-b border-slate-200/90 dark:border-slate-700/60">
-                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5" />
-                  <td className="hidden sm:table-cell border-r border-slate-200/70 dark:border-slate-700/55 py-1.5" />
-                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5" />
-                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5" />
-                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5" />
-                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5" />
-                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5 text-center font-bold text-slate-800 dark:text-cyan-200">
-                    {computation.totalQty}
+                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2" />
+                  <td className="hidden sm:table-cell border-r border-slate-200/70 dark:border-slate-700/55 py-2" />
+                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2 px-1 text-center font-sans font-extrabold text-slate-900 dark:text-white tracking-wide">
+                    TOTAL
                   </td>
-                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5 text-center font-extrabold text-slate-950 dark:text-rose-200 whitespace-nowrap">
-                    Total {computation.overLimitTotal}
+                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2" />
+                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2" />
+                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2" />
+                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2 text-center font-extrabold text-slate-950 dark:text-cyan-200">
+                    {formatINR(computation.totalQty)}
                   </td>
-                  <td className="py-1.5" />
+                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2 text-center font-extrabold whitespace-nowrap">
+                    {computation.overLimitTotal > 0 ? (
+                      <span className="text-slate-950 dark:text-rose-200">
+                        Total {computation.overLimitTotal}
+                      </span>
+                    ) : (
+                      <span className="text-emerald-700 dark:text-emerald-300">
+                        {filledRowCount} {filledRowCount === 1 ? 'row' : 'rows'}
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-2" />
                 </tr>
-                {!hideLimitDispatch && (
+                {computation.overLimitTotal > 0 && !hideLimitDispatch && (
                   <tr>
                     <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5" />
                     <td className="hidden sm:table-cell border-r border-slate-200/70 dark:border-slate-700/55 py-1.5" />
