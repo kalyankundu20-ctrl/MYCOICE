@@ -1096,16 +1096,22 @@ export function SellerPortalApp({
 
       setSyncState('saving');
 
-      // Near-instant real-time delivery to Admin (~250ms for paste/delete/undo, ~700ms-1.8s typing)
-      // while coalescing rapid keystrokes into 1 single Firestore write.
+      // Coalesce rapid edits into 1 compact Firestore write (huge Enterprise quota savings on heavy sheets)
+      // while still flushing instantaneously on minimize/pagehide.
       const totalFilledRows = clean1.length + clean6.length + clean8.length;
       const debounceMs = instantDiscrete
-        ? 250
-        : totalFilledRows > 200
-          ? 1800
-          : totalFilledRows > 50
-            ? 1100
-            : 700;
+        ? totalFilledRows > 250
+          ? 2500
+          : totalFilledRows > 100
+            ? 1500
+            : 800
+        : totalFilledRows > 300
+          ? 7000
+          : totalFilledRows > 150
+            ? 4500
+            : totalFilledRows > 50
+              ? 2800
+              : 1800;
 
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;

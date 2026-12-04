@@ -77,6 +77,7 @@ import {
   resetAgentAccessKeyCloud,
   resetSellerAccessKey,
   resolveTopLevelMasterParty,
+  AGENT_SHEET_MAX_ROWS,
   sanitizeSheetEntriesForCloud,
   savePartyArchiveCloud,
   savePublicAnnouncementCloud,
@@ -930,6 +931,9 @@ export default function App() {
   const adminVaultHydratedRef = useRef<boolean>(false);
   const lastCloudSheetSigRef = useRef<Record<string, string>>({});
   const lastAdminPushSigRef = useRef<Record<string, string>>({});
+  const inFlightPartyPushSigRef = useRef<Record<string, string>>({});
+  const partyPushRetryCountRef = useRef<Record<string, number>>({});
+  const flushPartySheetSyncNowRef = useRef<(targetPartyId?: string) => void>(() => {});
   const subSheetMergedSigRef = useRef<Record<string, string>>({});
   const sheetsHydratedOnceRef = useRef<boolean>(false);
   const adminExplicitlyDeletedSellerRowsRef = useRef<Set<string>>(new Set());
@@ -2087,9 +2091,9 @@ export default function App() {
 
     for (const sheet of cloudAgentSheets) {
       const sig = serializeFullSheetCanonical(
-        sanitizeSheetEntriesForCloud(sheet.entries1PM || [], undefined, 1000),
-        sanitizeSheetEntriesForCloud(sheet.entries6PM || [], undefined, 1000),
-        sanitizeSheetEntriesForCloud(sheet.entries8PM || [], undefined, 1000)
+        sanitizeSheetEntriesForCloud(sheet.entries1PM || [], undefined, AGENT_SHEET_MAX_ROWS),
+        sanitizeSheetEntriesForCloud(sheet.entries6PM || [], undefined, AGENT_SHEET_MAX_ROWS),
+        sanitizeSheetEntriesForCloud(sheet.entries8PM || [], undefined, AGENT_SHEET_MAX_ROWS)
       );
 
       // Skip stale pre-Close-Day snapshots while Firestore onSnapshot catches up with cleared agent sheets.
@@ -2162,7 +2166,7 @@ export default function App() {
                     ? sheet.entries6PM
                     : sheet.entries8PM) || [],
                 undefined,
-                1000
+                AGENT_SHEET_MAX_ROWS
               );
               if (remoteAgentList.length === 0) continue;
               const localIdSet = new Set(
@@ -2208,7 +2212,7 @@ export default function App() {
           const sanitizedIncoming = sanitizeSheetEntriesForCloud(
             incomingRows || [],
             undefined,
-            1000
+            AGENT_SHEET_MAX_ROWS
           ).filter(
             (r) =>
               !adminExplicitlyDeletedAgentRowsRef.current.has(`${sheet.agentId}::${sid}::${r.id}`)
@@ -2859,7 +2863,7 @@ export default function App() {
           }
           setCloudError(err instanceof Error ? err.message : 'Agency sync error');
         });
-    }, 750);
+    }, 2500);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -2952,7 +2956,13 @@ export default function App() {
       const keepOwn = (rows: TicketEntryRow[]) =>
         (rows || []).filter((r) => {
           if (!r || isRowBlank(r)) return false;
-          if (r.id.startsWith('seller::') || r.id.startsWith('sub::')) return false;
+          if (
+            r.id.startsWith('seller::') ||
+            r.id.startsWith('sub::') ||
+            r.id.startsWith('agent::')
+          ) {
+            return false;
+          }
           return true;
         });
       return {
@@ -3253,13 +3263,14 @@ export default function App() {
               const row = rows[i];
               const currName = row.name.trim();
               if (currName !== '') lastValidName = currName;
-              if (isRowBlank(row) || row.id.startsWith('sub::')) continue;
+              if (isRowBlank(row)) continue;
               const resolvedName = currName !== '' ? currName : lastValidName;
               if (!resolvedName) continue;
               const up = resolvedName.toUpperCase();
 
               const newPid = newPartyNameToId.get(up);
               if (newPid) {
+                if (row.id.startsWith('sub::')) continue;
                 initialEntriesByPartyId[newPid][sid].push({
                   ...row,
                   id: row.id.startsWith('admin::') ? row.id : `admin::${row.id}`,
@@ -3270,6 +3281,8 @@ export default function App() {
               if (isManual) {
                 const party = directByName.get(up);
                 if (party) {
+                  // Only skip sub:: rows for Master accounts (Master portal rolls up subSheets directly)
+                  if (row.id.startsWith('sub::') && party.role === 'master') continue;
                   const sellerPrefix = `seller::${party.partyId}::`;
                   const cloudRowId = row.id.startsWith(sellerPrefix)
                     ? row.id.slice(sellerPrefix.length) || row.id
@@ -3356,9 +3369,10 @@ export default function App() {
                   sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], party.name)
                 )
               : '';
-            lastCloudSheetSigRef.current[party.partyId] = sig;
-            lastAdminPushSigRef.current[party.partyId] = sig;
             if (!remoteSheet || remoteSheet.date !== currState.date || remoteSig !== sig) {
+              lastCloudSheetSigRef.current[party.partyId] = sig;
+              lastAdminPushSigRef.current[party.partyId] = sig;
+              inFlightPartyPushSigRef.current[party.partyId] = sig;
               parallelTasks.push(
                 pushAdminSheetRowsForParty(
                   authUser.uid,
@@ -3369,7 +3383,24 @@ export default function App() {
                   clean8,
                   Boolean(remoteSheet)
                 )
+                  .catch((err) => {
+                    if (remoteSig) {
+                      lastCloudSheetSigRef.current[party.partyId] = remoteSig;
+                    } else {
+                      delete lastCloudSheetSigRef.current[party.partyId];
+                    }
+                    delete lastAdminPushSigRef.current[party.partyId];
+                    throw err;
+                  })
+                  .finally(() => {
+                    if (inFlightPartyPushSigRef.current[party.partyId] === sig) {
+                      delete inFlightPartyPushSigRef.current[party.partyId];
+                    }
+                  })
               );
+            } else {
+              lastCloudSheetSigRef.current[party.partyId] = sig;
+              lastAdminPushSigRef.current[party.partyId] = sig;
             }
           }
 
@@ -3864,11 +3895,12 @@ export default function App() {
           lastValidName = currName;
         }
         if (isRowBlank(row)) continue;
-        if (row.id.startsWith('sub::')) continue;
         const resolvedName = currName !== '' ? currName : lastValidName;
         if (!resolvedName) continue;
         const party = partyByUpperName.get(resolvedName.toUpperCase());
         if (!party) continue;
+        // Skip sub:: rows ONLY when party is a Master (Master portal already sums live subSheets)
+        if (row.id.startsWith('sub::') && party.role === 'master') continue;
 
         const sellerPrefix = `seller::${party.partyId}::`;
         let cloudRowId = row.id;
@@ -3949,7 +3981,7 @@ export default function App() {
           const currName = row.name.trim();
           if (currName !== '') lastValidName = currName;
           if (isRowBlank(row)) continue;
-          if (row.id.startsWith('sub::')) continue;
+          if (row.id.startsWith('sub::') && party.role === 'master') continue;
           const resolvedName = currName !== '' ? currName : lastValidName;
           if (!resolvedName || resolvedName.toUpperCase() !== partyUpper) continue;
           let cloudRowId = row.id;
@@ -3976,6 +4008,9 @@ export default function App() {
         : rawClean8;
       const sig = serializeFullSheetCanonical(clean1, clean6, clean8);
       const localHasRows = clean1.length > 0 || clean6.length > 0 || clean8.length > 0;
+      if (inFlightPartyPushSigRef.current[party.partyId] === sig) {
+        return;
+      }
 
       if (remoteSheet) {
         // SAFETY SHIELD: Never let Admin overwrite a Master/Sub-Master's newly arrived sheet
@@ -4010,10 +4045,12 @@ export default function App() {
         if (!dateChanged && !nameChanged && changedSessions.length === 0) {
           lastCloudSheetSigRef.current[party.partyId] = sig;
           delete partyLastQueuedSigRef.current[party.partyId];
+          delete partyPushRetryCountRef.current[party.partyId];
           return;
         }
         lastCloudSheetSigRef.current[party.partyId] = sig;
         lastAdminPushSigRef.current[party.partyId] = sig;
+        inFlightPartyPushSigRef.current[party.partyId] = sig;
         delete partyLastQueuedSigRef.current[party.partyId];
         lastSheetPushFlushAtRef.current = Date.now();
         void pushAdminSheetRowsForParty(
@@ -4027,6 +4064,7 @@ export default function App() {
           changedSessions
         )
           .then(() => {
+            delete partyPushRetryCountRef.current[party.partyId];
             const prefix = `${party.partyId}::`;
             for (const key of Array.from(adminExplicitlyDeletedSellerRowsRef.current)) {
               if (key.startsWith(prefix)) {
@@ -4034,10 +4072,28 @@ export default function App() {
               }
             }
           })
-          .catch(() => {});
+          .catch(() => {
+            // Roll back optimistic signatures so the mismatch is never permanently dropped
+            lastCloudSheetSigRef.current[party.partyId] = remoteSigNow;
+            delete lastAdminPushSigRef.current[party.partyId];
+            const prevRetries = partyPushRetryCountRef.current[party.partyId] || 0;
+            if (prevRetries < 2 && !isFirestoreQuotaCooldownActive() && !dayCloseSyncingRef.current) {
+              partyPushRetryCountRef.current[party.partyId] = prevRetries + 1;
+              const retryDelayMs = prevRetries === 0 ? 3500 : 8000;
+              partyPushTimersRef.current[party.partyId] = window.setTimeout(() => {
+                pushSinglePartyNow(party.partyId);
+              }, retryDelayMs);
+            }
+          })
+          .finally(() => {
+            if (inFlightPartyPushSigRef.current[party.partyId] === sig) {
+              delete inFlightPartyPushSigRef.current[party.partyId];
+            }
+          });
       } else if (localHasRows) {
         lastCloudSheetSigRef.current[party.partyId] = sig;
         lastAdminPushSigRef.current[party.partyId] = sig;
+        inFlightPartyPushSigRef.current[party.partyId] = sig;
         delete partyLastQueuedSigRef.current[party.partyId];
         lastSheetPushFlushAtRef.current = Date.now();
         void pushAdminSheetRowsForParty(
@@ -4048,7 +4104,37 @@ export default function App() {
           clean6,
           clean8,
           false
-        ).catch(() => {});
+        )
+          .then(() => {
+            delete partyPushRetryCountRef.current[party.partyId];
+          })
+          .catch(() => {
+            delete lastCloudSheetSigRef.current[party.partyId];
+            delete lastAdminPushSigRef.current[party.partyId];
+            const prevRetries = partyPushRetryCountRef.current[party.partyId] || 0;
+            if (prevRetries < 2 && !isFirestoreQuotaCooldownActive() && !dayCloseSyncingRef.current) {
+              partyPushRetryCountRef.current[party.partyId] = prevRetries + 1;
+              const retryDelayMs = prevRetries === 0 ? 3500 : 8000;
+              partyPushTimersRef.current[party.partyId] = window.setTimeout(() => {
+                pushSinglePartyNow(party.partyId);
+              }, retryDelayMs);
+            }
+          })
+          .finally(() => {
+            if (inFlightPartyPushSigRef.current[party.partyId] === sig) {
+              delete inFlightPartyPushSigRef.current[party.partyId];
+            }
+          });
+      }
+    };
+
+    flushPartySheetSyncNowRef.current = (targetPartyId?: string) => {
+      if (targetPartyId) {
+        pushSinglePartyNow(targetPartyId);
+        return;
+      }
+      for (const pid of Object.keys(partyPushTimersRef.current)) {
+        pushSinglePartyNow(pid);
       }
     };
 
@@ -4081,12 +4167,22 @@ export default function App() {
       // Skip empty sellers cleanly (0 writes); only push to paused sellers when clearing old rows.
       if (!localHasRows && !remoteHasAny) continue;
       if (party.active === false && !remoteHasAny) continue;
+      if (inFlightPartyPushSigRef.current[party.partyId] === sig) continue;
 
       let needsPush = false;
       if (remoteSheet) {
+        if (!sheetsHydratedOnceRef.current) continue;
         const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], party.name);
         const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], party.name);
         const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], party.name);
+        const remoteSigNow = serializeFullSheetCanonical(rem1, rem6, rem8);
+        // SAFETY SHIELD: wait for Admin's live merge listener to absorb newly arrived Seller edits first
+        if (
+          remoteSheet.updatedByUid !== adminUid &&
+          lastCloudSheetSigRef.current[party.partyId] !== remoteSigNow
+        ) {
+          continue;
+        }
         const remoteHasRows = rem1.length > 0 || rem6.length > 0 || rem8.length > 0;
         const dateChanged = Boolean(
           remoteSheet.date !== currState.date && (localHasRows || remoteHasRows)
@@ -4103,9 +4199,10 @@ export default function App() {
             delete partyPushTimersRef.current[party.partyId];
           }
           delete partyLastQueuedSigRef.current[party.partyId];
+          delete partyPushRetryCountRef.current[party.partyId];
           continue;
         }
-        needsPush = dateChanged || nameChanged || sig !== lastCloudSheetSigRef.current[party.partyId];
+        needsPush = dateChanged || nameChanged || rowsChanged;
       } else if (localHasRows) {
         needsPush = true;
       }
@@ -4127,10 +4224,16 @@ export default function App() {
       }
       partyLastQueuedSigRef.current[party.partyId] = queuedKey;
 
-      // Near-instant Admin -> Master/Seller delivery (~750ms-2s, immediate flush on minimize/pagehide)
-      // while coalescing rapid keystrokes into 1 compact Firestore write.
+      // Smart quota-saving coalescing debounce (still flushes instantly on minimize/pagehide/Preview)
+      // so heavy 500+ row sheets coalesce rapid edits into 1 compact Firestore write instead of 15+.
       const partyDebounceMs =
-        partyRowCount > 200 ? 2000 : partyRowCount > 80 ? 1200 : 750;
+        partyRowCount > 350
+          ? 10000
+          : partyRowCount > 150
+            ? 6500
+            : partyRowCount > 50
+              ? 4000
+              : 2200;
 
       partyPushTimersRef.current[party.partyId] = window.setTimeout(() => {
         pushSinglePartyNow(party.partyId);
@@ -4161,6 +4264,7 @@ export default function App() {
     cloudHydrated,
     adminVaultHydrated,
     cloudParties,
+    cloudSheets,
     isAdminRestoredView,
     state.entries,
     state.date,
@@ -4218,7 +4322,7 @@ export default function App() {
             .filter((r) => !isRowBlank(r) && r.id.startsWith(prefix))
             .map((r) => ({ ...r, id: r.id.slice(prefix.length) || r.id })),
           undefined,
-          1000
+          AGENT_SHEET_MAX_ROWS
         );
       return {
         '1PM': pick('1PM'),
@@ -4256,9 +4360,9 @@ export default function App() {
 
       if (remoteSheet) {
         if (!agentSheetsHydratedOnceRef.current) return;
-        const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], undefined, 1000);
-        const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], undefined, 1000);
-        const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], undefined, 1000);
+        const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], undefined, AGENT_SHEET_MAX_ROWS);
+        const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], undefined, AGENT_SHEET_MAX_ROWS);
+        const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], undefined, AGENT_SHEET_MAX_ROWS);
         const remoteSigNow = serializeFullSheetCanonical(rem1, rem6, rem8);
         if (
           remoteSheet.updatedByUid !== adminUid &&
@@ -4302,7 +4406,7 @@ export default function App() {
           sliced['6PM'],
           sliced['8PM'],
           true,
-          changedSessions.length > 0 ? changedSessions : ['1PM', '6PM', '8PM']
+          changedSessions
         )
           .then(() => {
             const pfx = `${agent.agentId}::`;
@@ -4340,9 +4444,9 @@ export default function App() {
 
       let needsPush = false;
       if (remoteSheet) {
-        const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], undefined, 1000);
-        const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], undefined, 1000);
-        const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], undefined, 1000);
+        const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], undefined, AGENT_SHEET_MAX_ROWS);
+        const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], undefined, AGENT_SHEET_MAX_ROWS);
+        const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], undefined, AGENT_SHEET_MAX_ROWS);
         const rowsChanged =
           serializeSheetEntriesCanonical(sliced['1PM']) !== serializeSheetEntriesCanonical(rem1) ||
           serializeSheetEntriesCanonical(sliced['6PM']) !== serializeSheetEntriesCanonical(rem6) ||
@@ -4369,9 +4473,11 @@ export default function App() {
         window.clearTimeout(agentPushTimersRef.current[agent.agentId]);
       }
       agentLastQueuedSigRef.current[agent.agentId] = queuedKey;
+      const agentRowCount = sliced['1PM'].length + sliced['6PM'].length + sliced['8PM'].length;
+      const agentDebounceMs = agentRowCount > 200 ? 6000 : agentRowCount > 60 ? 3500 : 2000;
       agentPushTimersRef.current[agent.agentId] = window.setTimeout(() => {
         pushSingleAgentNow(agent.agentId);
-      }, 750);
+      }, agentDebounceMs);
     }
   }, [
     cloudSession,
@@ -4401,34 +4507,96 @@ export default function App() {
     ) {
       return;
     }
-    if (!cloudAgents.some((a) => a.active)) {
+    const activeAgents = cloudAgents.filter((a) => a.active);
+    if (activeAgents.length === 0) {
       return;
     }
     const adminUid = authUser.uid;
     const ownerUid = cloudAgencyRef.current?.ownerUid || cloudSession.ownerUid;
     const adminUids = cloudAgencyRef.current?.adminUids || [ownerUid];
-    const p1 = packRowsForAgentPreview(state.entries['1PM'] || []);
-    const p6 = packRowsForAgentPreview(state.entries['6PM'] || []);
-    const p8 = packRowsForAgentPreview(state.entries['8PM'] || []);
-    const sig = `${state.date}::${p1}::${p6}::${p8}`;
+    // When only 1 Entry Agent is active, exclude their own agent:: rows so Agent typing triggers 0 preview writes!
+    const excludeAgentId = activeAgents.length === 1 ? activeAgents[0].agentId : undefined;
+    const p1 = packRowsForAgentPreview(state.entries['1PM'] || [], excludeAgentId);
+    const p6 = packRowsForAgentPreview(state.entries['6PM'] || [], excludeAgentId);
+    const p8 = packRowsForAgentPreview(state.entries['8PM'] || [], excludeAgentId);
+    const sig = `${state.date}::${excludeAgentId || '*'}::${p1}::${p6}::${p8}`;
+    const cacheKey = `kk-agent-preview-sig:v2:${cloudSession.agencyId}`;
+    if (!lastAgentPreviewSigRef.current) {
+      try {
+        const persisted = window.localStorage.getItem(cacheKey);
+        if (persisted) lastAgentPreviewSigRef.current = persisted;
+      } catch {
+        // ignore storage errors
+      }
+    }
     if (sig === lastAgentPreviewSigRef.current) return;
 
-    const timer = window.setTimeout(() => {
-      if (dayCloseSyncingRef.current || isAdminRestoredViewRef.current) return;
-      lastAgentPreviewSigRef.current = sig;
+    // Detect which specific sessions changed since last push to avoid re-uploading unchanged sessions
+    const prevParts = lastAgentPreviewSigRef.current.split('::');
+    const prevDate = prevParts[0] || '';
+    const prevExcl = prevParts[1] || '';
+    const changedSessions: SessionId[] | undefined =
+      prevParts.length >= 5 && prevDate === state.date && prevExcl === (excludeAgentId || '*')
+        ? (['1PM', '6PM', '8PM'] as SessionId[]).filter((sid, idx) => {
+            const currVal = sid === '1PM' ? p1 : sid === '6PM' ? p6 : p8;
+            return currVal !== prevParts[2 + idx];
+          })
+        : undefined;
+
+    let timer: number | null = null;
+    const flushPreviewNow = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      if (
+        dayCloseSyncingRef.current ||
+        isAdminRestoredViewRef.current ||
+        isFirestoreQuotaCooldownActive()
+      ) {
+        return;
+      }
+      const liveEntries = latestStateRef.current.entries;
+      const liveDate = latestStateRef.current.date;
+      const lp1 = packRowsForAgentPreview(liveEntries['1PM'] || [], excludeAgentId);
+      const lp6 = packRowsForAgentPreview(liveEntries['6PM'] || [], excludeAgentId);
+      const lp8 = packRowsForAgentPreview(liveEntries['8PM'] || [], excludeAgentId);
+      const liveSig = `${liveDate}::${excludeAgentId || '*'}::${lp1}::${lp6}::${lp8}`;
+      if (liveSig === lastAgentPreviewSigRef.current) return;
+      lastAgentPreviewSigRef.current = liveSig;
       void syncAdminAgentPreviewCloud(
         adminUid,
         ownerUid,
         adminUids,
-        state.date,
-        latestStateRef.current.entries,
-        cloudSession.agencyId
-      ).catch(() => {
-        lastAgentPreviewSigRef.current = '';
-      });
-    }, 900);
+        liveDate,
+        liveEntries,
+        cloudSession.agencyId,
+        { excludeAgentId, changedSessions }
+      )
+        .then(() => {
+          try {
+            window.localStorage.setItem(cacheKey, liveSig);
+          } catch {
+            // ignore storage errors
+          }
+        })
+        .catch(() => {
+          lastAgentPreviewSigRef.current = '';
+        });
+    };
 
-    return () => window.clearTimeout(timer);
+    timer = window.setTimeout(flushPreviewNow, 8000);
+    const onVis = () => {
+      if (document.visibilityState === 'hidden' && timer !== null) flushPreviewNow();
+    };
+    window.addEventListener('pagehide', flushPreviewNow);
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener('pagehide', flushPreviewNow);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [
     cloudSession,
     authUser,
@@ -6116,7 +6284,7 @@ export default function App() {
         for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
           const rawList =
             sid === '1PM' ? ash.entries1PM : sid === '6PM' ? ash.entries6PM : ash.entries8PM;
-          const sanitized = sanitizeSheetEntriesForCloud(rawList || [], undefined, 1000).filter(
+          const sanitized = sanitizeSheetEntriesForCloud(rawList || [], undefined, AGENT_SHEET_MAX_ROWS).filter(
             (r) =>
               !adminExplicitlyDeletedAgentRowsRef.current.has(`${ash.agentId}::${sid}::${r.id}`)
           );
@@ -6313,9 +6481,9 @@ export default function App() {
       const preCloseAgentSigs: Record<string, string> = {};
       for (const ash of initialAgentSheets) {
         const ashSig = serializeFullSheetCanonical(
-          sanitizeSheetEntriesForCloud(ash.entries1PM || [], undefined, 1000),
-          sanitizeSheetEntriesForCloud(ash.entries6PM || [], undefined, 1000),
-          sanitizeSheetEntriesForCloud(ash.entries8PM || [], undefined, 1000)
+          sanitizeSheetEntriesForCloud(ash.entries1PM || [], undefined, AGENT_SHEET_MAX_ROWS),
+          sanitizeSheetEntriesForCloud(ash.entries6PM || [], undefined, AGENT_SHEET_MAX_ROWS),
+          sanitizeSheetEntriesForCloud(ash.entries8PM || [], undefined, AGENT_SHEET_MAX_ROWS)
         );
         preCloseAgentSigs[ash.agentId] = ashSig;
         if (ashSig !== emptySig || (ash.date && ash.date <= closedDate)) {
@@ -6326,7 +6494,15 @@ export default function App() {
         lastCloudAgentSheetSigRef.current[ag.agentId] = emptySig;
         lastAdminAgentPushSigRef.current[ag.agentId] = emptySig;
       }
-      lastAgentPreviewSigRef.current = `${nextDate}::[]::[]::[]`;
+      const activeInitialAgents = initialAgents.filter((a) => a.active);
+      const closePreviewExcl = activeInitialAgents.length === 1 ? activeInitialAgents[0].agentId : '*';
+      const emptyPreviewSig = `${nextDate}::${closePreviewExcl}::[]::[]::[]`;
+      lastAgentPreviewSigRef.current = emptyPreviewSig;
+      try {
+        window.localStorage.setItem(`kk-agent-preview-sig:v2:${cloudSession.agencyId}`, emptyPreviewSig);
+      } catch {
+        // ignore storage errors
+      }
 
       dayCloseGuardRef.current = {
         closedDate,
@@ -8468,6 +8644,9 @@ export default function App() {
           onAddSeller={handleAddSeller}
           onPreviewSeller={(party) => {
             setSellerIdsOpen(false);
+            if (!party.parentMasterId) {
+              flushPartySheetSyncNowRef.current(party.partyId);
+            }
             if (adminRestoredModeRef.current || pendingRestoredCloudPromiseRef.current) {
               void flushRestoredArchiveEditNow().finally(() => {
                 setAdminPreviewParty({ agencyId: party.agencyId, partyId: party.partyId });

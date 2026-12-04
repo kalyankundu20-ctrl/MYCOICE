@@ -41,6 +41,7 @@ import {
   fetchAgentAccountOnce,
   getFirestoreTimestampMs,
   recordAgentAppOpen,
+  AGENT_SHEET_MAX_ROWS,
   sanitizeSheetEntriesForCloud,
   saveAgentOwnSheet,
   serializeSheetEntries,
@@ -404,9 +405,9 @@ export function AgentEntryPortal({
       const next6 = normalizeAgentRows(sheetDoc.entries6PM || []);
       const next8 = normalizeAgentRows(sheetDoc.entries8PM || []);
       const sig = serializeSheetEntries(
-        sanitizeSheetEntriesForCloud(next1, undefined, 1000),
-        sanitizeSheetEntriesForCloud(next6, undefined, 1000),
-        sanitizeSheetEntriesForCloud(next8, undefined, 1000)
+        sanitizeSheetEntriesForCloud(next1, undefined, AGENT_SHEET_MAX_ROWS),
+        sanitizeSheetEntriesForCloud(next6, undefined, AGENT_SHEET_MAX_ROWS),
+        sanitizeSheetEntriesForCloud(next8, undefined, AGENT_SHEET_MAX_ROWS)
       );
       const emptySig = serializeSheetEntries([], [], []);
       const isRemoteEmpty = sig === emptySig;
@@ -568,9 +569,9 @@ export function AgentEntryPortal({
           ? Array.from(pendingDirtySessionsRef.current)
           : (['1PM', '6PM', '8PM'] as SessionId[]);
 
-      const clean1 = sanitizeSheetEntriesForCloud(nextEntries['1PM'], undefined, 1000);
-      const clean6 = sanitizeSheetEntriesForCloud(nextEntries['6PM'], undefined, 1000);
-      const clean8 = sanitizeSheetEntriesForCloud(nextEntries['8PM'], undefined, 1000);
+      const clean1 = sanitizeSheetEntriesForCloud(nextEntries['1PM'], undefined, AGENT_SHEET_MAX_ROWS);
+      const clean6 = sanitizeSheetEntriesForCloud(nextEntries['6PM'], undefined, AGENT_SHEET_MAX_ROWS);
+      const clean8 = sanitizeSheetEntriesForCloud(nextEntries['8PM'], undefined, AGENT_SHEET_MAX_ROWS);
       const sig = serializeSheetEntries(clean1, clean6, clean8);
       if (sig === lastSerializedRef.current && pendingDirtySessionsRef.current.size === 0) {
         dirtyLocalRef.current = false;
@@ -664,9 +665,9 @@ export function AgentEntryPortal({
   const scheduleCloudSave = useCallback(
     (nextEntries: Record<SessionId, TicketEntryRow[]>, changedSessionId: SessionId, instantDiscrete = false) => {
       if (!agentRef.current || !agencyRef.current) return;
-      const clean1 = sanitizeSheetEntriesForCloud(nextEntries['1PM'], undefined, 1000);
-      const clean6 = sanitizeSheetEntriesForCloud(nextEntries['6PM'], undefined, 1000);
-      const clean8 = sanitizeSheetEntriesForCloud(nextEntries['8PM'], undefined, 1000);
+      const clean1 = sanitizeSheetEntriesForCloud(nextEntries['1PM'], undefined, AGENT_SHEET_MAX_ROWS);
+      const clean6 = sanitizeSheetEntriesForCloud(nextEntries['6PM'], undefined, AGENT_SHEET_MAX_ROWS);
+      const clean8 = sanitizeSheetEntriesForCloud(nextEntries['8PM'], undefined, AGENT_SHEET_MAX_ROWS);
       const sig = serializeSheetEntries(clean1, clean6, clean8);
       if (sig === lastSerializedRef.current && pendingDirtySessionsRef.current.size === 0) return;
 
@@ -691,7 +692,19 @@ export function AgentEntryPortal({
 
       setSyncState('saving');
       const totalRows = clean1.length + clean6.length + clean8.length;
-      const debounceMs = instantDiscrete ? 220 : totalRows > 150 ? 1200 : 550;
+      const debounceMs = instantDiscrete
+        ? totalRows > 250
+          ? 2500
+          : totalRows > 100
+            ? 1500
+            : 800
+        : totalRows > 300
+          ? 7000
+          : totalRows > 150
+            ? 4500
+            : totalRows > 50
+              ? 2800
+              : 1800;
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
         void flushCloudSave(latestEntriesRef.current, changedSessionId);

@@ -59,7 +59,7 @@ service cloud.firestore {
     }
 
     function isValidEntryList(arr) {
-      return arr is list && arr.size() <= 500 && (arr.size() == 0 || arr[0] is map);
+      return arr is list && arr.size() <= 3000 && (arr.size() == 0 || arr[0] is map);
     }
 
     function isValidChunkEntryList(arr) {
@@ -67,7 +67,7 @@ service cloud.firestore {
     }
 
     function isValidAgentEntryList(arr) {
-      return arr is list && arr.size() <= 1000 && (arr.size() == 0 || arr[0] is map);
+      return arr is list && arr.size() <= 3000 && (arr.size() == 0 || arr[0] is map);
     }
 
     // Zero-DB-read bootstrap admin check (safe for allow list — Pillar 8)

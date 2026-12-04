@@ -579,14 +579,17 @@ function sanitizeStringList(list: string[], maxLen: number): string[] {
     .slice(0, maxLen);
 }
 
+export const PARTY_SHEET_MAX_ROWS = 3000;
+export const AGENT_SHEET_MAX_ROWS = 3000;
+
 export function sanitizeSheetEntriesForCloud(
   rows: TicketEntryRow[],
   forcedSellerName?: string,
-  maxRows = 500
+  maxRows = PARTY_SHEET_MAX_ROWS
 ): TicketEntryRow[] {
   const out: TicketEntryRow[] = [];
   if (!Array.isArray(rows)) return out;
-  const safeMax = Math.max(1, Math.min(1000, maxRows));
+  const safeMax = Math.max(1, Math.min(PARTY_SHEET_MAX_ROWS, maxRows));
   for (let i = 0; i < rows.length && out.length < safeMax; i++) {
     const r = rows[i];
     if (!r) continue;
@@ -6746,13 +6749,21 @@ export async function deleteAdminArchivesByIdCloud(
 // ENTRY AGENTS (1PM / 6PM / 8PM Data Entry Only — Real-Time & Zero Duplicate)
 // ============================================================================
 
-export function packRowsForAgentPreview(rows: TicketEntryRow[]): string {
+export function packRowsForAgentPreview(
+  rows: TicketEntryRow[],
+  excludeAgentId?: string
+): string {
   if (!Array.isArray(rows) || rows.length === 0) return '[]';
-  const packed: Array<[string, string, string, string, number, string]> = [];
+  const skipPrefix = excludeAgentId ? `agent::${excludeAgentId}::` : '';
+  const packed: Array<
+    [string, string, string, string, number] | [string, string, string, string, number, string]
+  > = [];
   let approxChars = 2;
   for (let i = 0; i < rows.length && packed.length < 1800; i++) {
     const r = rows[i];
     if (!r) continue;
+    const rowId = String(r.id || '');
+    if (skipPrefix && rowId.startsWith(skipPrefix)) continue;
     const start = String(r.start || '').trim();
     const end = String(r.end || '').trim();
     const item = String(r.item || '').trim().toUpperCase();
@@ -6761,22 +6772,29 @@ export function packRowsForAgentPreview(rows: TicketEntryRow[]): string {
     if (!start && !end && !qtyOverride) continue;
     const qty = computeRowQtyAndRange(r).qty;
     let source = 'ad';
-    const rowId = String(r.id || '');
     if (rowId.startsWith('agent::')) {
       const parts = rowId.split('::');
       source = `ag:${parts[1] || ''}`;
     } else if (rowId.startsWith('seller::')) {
       source = 'sl';
     }
-    const entry: [string, string, string, string, number, string] = [
-      name.slice(0, 40),
-      item.slice(0, 12),
-      start.slice(0, 10),
-      end.slice(0, 10),
-      qty,
-      source.slice(0, 48),
-    ];
-    const est = entry[0].length + entry[1].length + entry[2].length + entry[3].length + entry[5].length + 24;
+    const cleanName = name.slice(0, 40);
+    const cleanItem = item.slice(0, 12);
+    const cleanStart = start.slice(0, 10);
+    const cleanEnd = end.slice(0, 10);
+    const entry:
+      | [string, string, string, string, number]
+      | [string, string, string, string, number, string] =
+      source === 'ad'
+        ? [cleanName, cleanItem, cleanStart, cleanEnd, qty]
+        : [cleanName, cleanItem, cleanStart, cleanEnd, qty, source.slice(0, 48)];
+    const est =
+      cleanName.length +
+      cleanItem.length +
+      cleanStart.length +
+      cleanEnd.length +
+      (source === 'ad' ? 0 : source.length + 3) +
+      20;
     if (approxChars + est > 280000) break;
     approxChars += est;
     packed.push(entry);
@@ -7142,12 +7160,12 @@ export async function pushAdminAgentSheetSyncCloud(
   const cleanLimit = sanitizeNumber(limitThreshold, 1, 1000, 10);
   const cleanName = (agent.name.trim() || 'STAFF').slice(0, 60);
 
-  const e1 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries1PM, undefined, 1000));
-  const e6 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries6PM, undefined, 1000));
-  const e8 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries8PM, undefined, 1000));
+  const e1 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries1PM, undefined, AGENT_SHEET_MAX_ROWS));
+  const e6 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries6PM, undefined, AGENT_SHEET_MAX_ROWS));
+  const e8 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries8PM, undefined, AGENT_SHEET_MAX_ROWS));
 
   const targetSessions =
-    changedSessions && changedSessions.length > 0
+    changedSessions !== undefined
       ? changedSessions
       : (['1PM', '6PM', '8PM'] as SessionId[]);
 
@@ -7230,7 +7248,8 @@ export async function syncAdminAgentPreviewCloud(
   adminUids: string[],
   date: string,
   entriesBySession: Record<SessionId, TicketEntryRow[]>,
-  agencyId = AGENCY_ID
+  agencyId = AGENCY_ID,
+  options?: { excludeAgentId?: string; changedSessions?: SessionId[] }
 ): Promise<void> {
   if (isFirestoreQuotaCooldownActive()) return;
   const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
@@ -7238,21 +7257,27 @@ export async function syncAdminAgentPreviewCloud(
   const previewRef = doc(db, 'agencies', cleanAgencyId, 'agentSync', 'preview');
   const cleanDate = sanitizeIsoDate(date);
   const safeAdminUids = adminUids.length > 0 ? adminUids.slice(0, 10) : [ownerUid];
-  const packed1PM = packRowsForAgentPreview(entriesBySession['1PM'] || []);
-  const packed6PM = packRowsForAgentPreview(entriesBySession['6PM'] || []);
-  const packed8PM = packRowsForAgentPreview(entriesBySession['8PM'] || []);
+  const excludeAgentId = options?.excludeAgentId;
+  const targetSessions =
+    options?.changedSessions && options.changedSessions.length > 0
+      ? options.changedSessions
+      : (['1PM', '6PM', '8PM'] as SessionId[]);
+  const packed1PM = packRowsForAgentPreview(entriesBySession['1PM'] || [], excludeAgentId);
+  const packed6PM = packRowsForAgentPreview(entriesBySession['6PM'] || [], excludeAgentId);
+  const packed8PM = packRowsForAgentPreview(entriesBySession['8PM'] || [], excludeAgentId);
 
   try {
     try {
-      await updateDoc(previewRef, {
+      const patch: Record<string, unknown> = {
         adminUids: safeAdminUids,
         date: cleanDate,
-        packed1PM,
-        packed6PM,
-        packed8PM,
         updatedByUid: adminUid,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (targetSessions.includes('1PM')) patch.packed1PM = packed1PM;
+      if (targetSessions.includes('6PM')) patch.packed6PM = packed6PM;
+      if (targetSessions.includes('8PM')) patch.packed8PM = packed8PM;
+      await updateDoc(previewRef, patch);
     } catch (updateErr) {
       const code =
         typeof updateErr === 'object' && updateErr !== null && 'code' in updateErr
@@ -7422,9 +7447,9 @@ export async function saveAgentOwnSheet(
   const activeUid = auth.currentUser?.uid || agentUid;
   const isSelfAgent = Boolean(activeUid && agent.assignedUid && activeUid === agent.assignedUid);
   const cleanDate = sanitizeIsoDate(date);
-  const e1 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries1PM, undefined, 1000));
-  const e6 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries6PM, undefined, 1000));
-  const e8 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries8PM, undefined, 1000));
+  const e1 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries1PM, undefined, AGENT_SHEET_MAX_ROWS));
+  const e6 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries6PM, undefined, AGENT_SHEET_MAX_ROWS));
+  const e8 = compactCloudRowsForWrite(sanitizeSheetEntriesForCloud(entries8PM, undefined, AGENT_SHEET_MAX_ROWS));
 
   const targetSessions =
     changedSessions && changedSessions.length > 0
