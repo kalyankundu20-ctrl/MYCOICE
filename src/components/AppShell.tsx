@@ -341,7 +341,7 @@ export const AppShell = memo(function AppShell({
                 className="kk-krishna-box relative w-full max-w-[66px] min-[410px]:max-w-[82px] sm:max-w-[110px] h-9 min-[390px]:h-9.5 sm:h-10 rounded-xl overflow-hidden cursor-pointer border border-rose-400/60 bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
               >
                 <img
-                  src="/assets/aistudio/IMG_1233_e5a48431.png"
+                  src="/assets/kala-jadu-poster.png"
                   alt="Kala Jadu"
                   referrerPolicy="no-referrer"
                   decoding="async"

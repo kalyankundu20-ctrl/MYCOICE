@@ -13,7 +13,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         useCredentials: true,
         includeAssets: [
-          'assets/shri-krishna.jpeg',
+          'assets/kala-jadu-poster.png',
           'assets/welcome-kk-agency-v2.wav',
           'assets/maa-tara-aarti-poster.jpg',
         ],
