@@ -129,14 +129,17 @@ export const AppShell = memo(function AppShell({
             onClick={() => handleNavClick('Seller Bill')}
             className="flex items-center gap-2.5 text-left cursor-pointer group min-w-0"
           >
-            <img
-              src="/kk-logo.png"
-              alt="KK Agency"
-              referrerPolicy="no-referrer"
-              decoding="async"
-              className="w-9 h-9 rounded-xl object-cover shadow-md ring-1 ring-white/30 shrink-0"
-            />
-            <div className="text-lg font-black tracking-tight text-white truncate group-hover:opacity-90">
+            <span className="kk-logo-emblem relative w-9 h-9 rounded-xl overflow-hidden shadow-md ring-1 ring-amber-300/45 shrink-0">
+              <img
+                src="/kk-logo.png"
+                alt="KK Agency"
+                referrerPolicy="no-referrer"
+                decoding="async"
+                className="kk-logo-img w-full h-full object-cover"
+              />
+              <span aria-hidden="true" className="kk-logo-shimmer" />
+            </span>
+            <div className="kk-logo-wordmark text-lg font-black tracking-tight truncate group-hover:opacity-90">
               KK Agency
             </div>
           </button>
@@ -247,25 +250,36 @@ export const AppShell = memo(function AppShell({
       <div className="relative z-10 flex-1 min-w-0 h-full flex flex-col overflow-hidden">
         {/* Executive Full-App Top Bar */}
         <header className="shrink-0 z-30 kk-brand-gradient kk-header-bar text-white border-b border-black/15 dark:border-slate-700/40 pt-[env(safe-area-inset-top)]">
-          <div className="min-h-[58px] sm:min-h-[64px] py-1.5 sm:py-2 px-2 min-[390px]:px-2.5 sm:px-6 flex items-center justify-between gap-1.5 min-[390px]:gap-2 sm:gap-2.5">
-            {/* Left Brand Cluster: KK Logo + Date */}
-            <div className="flex items-center gap-1.5 min-[390px]:gap-2 sm:gap-3 min-w-0 shrink-0">
+          <div className="min-h-[58px] sm:min-h-[64px] py-1.5 sm:py-2 px-2 min-[390px]:px-2.5 sm:px-6 flex items-center justify-between gap-1.5 min-[410px]:gap-2 sm:gap-2.5">
+            {/* Left Brand Cluster: Animated KK Agency Crest + Expanding Billing Date (zero dead gap on mobile) */}
+            <div className="flex-1 lg:flex-initial flex items-center gap-1.5 min-[410px]:gap-2 sm:gap-3 min-w-0">
               <button
                 type="button"
                 onClick={() => handleNavClick('Seller Bill')}
-                className="lg:hidden w-9 h-9 min-[390px]:w-9.5 min-[390px]:h-9.5 sm:w-10 sm:h-10 rounded-xl overflow-hidden shrink-0 shadow-md ring-1 ring-white/30 cursor-pointer"
+                className="lg:hidden kk-logo-pill inline-flex items-center gap-1.5 h-9 min-[390px]:h-9.5 sm:h-10 pl-1 pr-2 min-[410px]:pr-2.5 rounded-xl bg-slate-950/42 hover:bg-slate-950/60 border border-amber-300/40 shrink-0 cursor-pointer transition-colors"
                 aria-label="KK Agency Home"
               >
-                <img
-                  src="/kk-logo.png"
-                  alt="KK Agency"
-                  referrerPolicy="no-referrer"
-                  decoding="async"
-                  className="w-full h-full object-cover"
-                />
+                <span className="kk-logo-emblem relative w-7 h-7 min-[390px]:w-7.5 min-[390px]:h-7.5 sm:w-8 sm:h-8 rounded-lg overflow-hidden shrink-0 ring-1 ring-amber-300/45">
+                  <img
+                    src="/kk-logo.png"
+                    alt="KK Agency"
+                    referrerPolicy="no-referrer"
+                    decoding="async"
+                    className="kk-logo-img w-full h-full object-cover"
+                  />
+                  <span aria-hidden="true" className="kk-logo-shimmer" />
+                </span>
+                <span className="flex flex-col items-start justify-center leading-none">
+                  <span className="kk-logo-wordmark text-[12px] min-[390px]:text-[13px] sm:text-[14px] font-black tracking-tight leading-none">
+                    KK
+                  </span>
+                  <span className="mt-[1.5px] text-[7px] min-[390px]:text-[7.5px] sm:text-[8.5px] font-extrabold uppercase tracking-[0.11em] text-amber-200/90 leading-none">
+                    AGENCY
+                  </span>
+                </span>
               </button>
 
-              <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              <div className="flex-1 lg:flex-initial flex items-center gap-2 sm:gap-3 min-w-0">
                 <h1 className="hidden lg:block text-xl font-extrabold tracking-[-0.015em] text-white truncate min-w-0">
                   {activeTab === 'Prize List' || activeTab === 'Limit Prize'
                     ? 'Prize List & Limit Prize'
@@ -279,22 +293,24 @@ export const AppShell = memo(function AppShell({
 
                 <label
                   title="Change billing date"
-                  className="group relative inline-flex items-center gap-1 min-[390px]:gap-1.5 sm:gap-2 h-9 min-[390px]:h-9.5 sm:h-10 px-1.5 min-[390px]:px-2 sm:px-3 rounded-xl bg-slate-950/38 hover:bg-slate-950/55 border border-cyan-300/32 hover:border-cyan-300/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_2px_10px_-3px_rgba(0,0,0,0.4)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  className="group relative flex-1 lg:flex-initial inline-flex items-center justify-between lg:justify-start gap-1 min-[390px]:gap-1.5 sm:gap-2 h-9 min-[390px]:h-9.5 sm:h-10 px-2 min-[390px]:px-2.5 sm:px-3 rounded-xl bg-slate-950/38 hover:bg-slate-950/55 border border-cyan-300/32 hover:border-cyan-300/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_2px_10px_-3px_rgba(0,0,0,0.4)] transition-colors cursor-pointer whitespace-nowrap min-w-0"
                 >
-                  <Calendar
-                    className="w-3.5 h-3.5 min-[390px]:w-4 min-[390px]:h-4 sm:w-4 sm:h-4 shrink-0 text-cyan-300"
-                    aria-hidden="true"
-                  />
-                  <span className="flex flex-col justify-center leading-none">
-                    <span className="text-[8.5px] min-[390px]:text-[9.5px] sm:text-[10.5px] font-bold uppercase tracking-[0.06em] text-cyan-200/85 leading-none">
-                      {formatProHeaderWeekday(billingDate)}
-                    </span>
-                    <span className="mt-[1.5px] text-[12px] min-[390px]:text-[13px] sm:text-[15.5px] font-extrabold font-sans tabular-nums tracking-[0.005em] text-white leading-none">
-                      {formatProHeaderDate(billingDate)}
+                  <span className="inline-flex items-center gap-1.5 sm:gap-2 min-w-0">
+                    <Calendar
+                      className="w-3.5 h-3.5 min-[390px]:w-4 min-[390px]:h-4 sm:w-4 sm:h-4 shrink-0 text-cyan-300"
+                      aria-hidden="true"
+                    />
+                    <span className="flex flex-col justify-center leading-none min-w-0">
+                      <span className="text-[8.5px] min-[390px]:text-[9.5px] sm:text-[10.5px] font-bold uppercase tracking-[0.06em] text-cyan-200/85 leading-none truncate">
+                        {formatProHeaderWeekday(billingDate)}
+                      </span>
+                      <span className="mt-[1.5px] text-[12px] min-[390px]:text-[13px] sm:text-[15.5px] font-extrabold font-sans tabular-nums tracking-[0.005em] text-white leading-none truncate">
+                        {formatProHeaderDate(billingDate)}
+                      </span>
                     </span>
                   </span>
                   <ChevronDown
-                    className="hidden sm:block w-3.5 h-3.5 shrink-0 text-cyan-200/70 group-hover:text-white transition-colors"
+                    className="hidden min-[390px]:block w-3.5 h-3.5 shrink-0 text-cyan-200/75 group-hover:text-white transition-colors"
                     aria-hidden="true"
                   />
                   <input
