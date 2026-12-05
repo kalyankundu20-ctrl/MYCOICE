@@ -1005,16 +1005,48 @@ export default function App() {
   const pendingRestoredCloudPromiseRef = useRef<Promise<void> | null>(null);
   const reconciledHistorySigRef = useRef<string>('');
   const dayCloseSyncingRef = useRef<boolean>(false);
+  const sheetsSnapshotSeqRef = useRef<number>(0);
+  const agentSheetsSnapshotSeqRef = useRef<number>(0);
   const dayCloseGuardRef = useRef<{
     closedDate: string;
     nextDate: string;
     startedAtMs: number;
+    guardUntilMs: number;
+    startedSheetsSeq: number;
+    startedAgentSheetsSeq: number;
     pendingClearPartyIds: Set<string>;
     preCloseSigs: Record<string, string>;
     pendingClearAgentIds: Set<string>;
     preCloseAgentSigs: Record<string, string>;
   } | null>(null);
   const [closeDayDoneTick, setCloseDayDoneTick] = useState<number>(0);
+
+  const collectPriorArchivedAgentRowIds = useCallback(
+    (historyList: DaySnapshot[], liveDate: string): Set<string> => {
+      const ids = new Set<string>();
+      if (!liveDate || !Array.isArray(historyList) || historyList.length === 0) {
+        return ids;
+      }
+      let checked = 0;
+      for (const snap of historyList) {
+        if (!snap?.date || snap.date >= liveDate) continue;
+        const snapEntries = snap.entries;
+        if (!snapEntries) continue;
+        for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
+          const rows = snapEntries[sid] || [];
+          for (const r of rows) {
+            if (r?.id && r.id.startsWith('agent::')) {
+              ids.add(r.id);
+            }
+          }
+        }
+        checked += 1;
+        if (checked >= 21) break;
+      }
+      return ids;
+    },
+    []
+  );
 
   const updateAdminRestoredMode = useCallback(
     (next: AdminRestoredArchiveMode | null) => {
@@ -1717,6 +1749,7 @@ export default function App() {
       markHydrated();
     });
     const unsubSheets = subscribeAdminSheets(ownerUid, (sheets) => {
+      sheetsSnapshotSeqRef.current += 1;
       cloudSheetsRef.current = sheets;
       setCloudSheets(sheets);
       gotSheets = true;
@@ -1727,6 +1760,7 @@ export default function App() {
       setCloudAgents(agents);
     });
     const unsubAgentSheets = subscribeAdminAgentSheets(ownerUid, (agentSheets) => {
+      agentSheetsSnapshotSeqRef.current += 1;
       cloudAgentSheetsRef.current = agentSheets;
       setCloudAgentSheets(agentSheets);
     });
@@ -1776,6 +1810,15 @@ export default function App() {
     const isInitialHydration = !sheetsHydratedOnceRef.current;
     sheetsHydratedOnceRef.current = true;
     const closeGuard = dayCloseGuardRef.current;
+    const liveDate = latestStateRef.current.date;
+    const archivedClosedDates = new Set<string>(
+      (latestStateRef.current.history || [])
+        .filter((h) => Boolean(h?.date) && (!liveDate || h.date < liveDate))
+        .map((h) => h.date)
+    );
+    const hasRealSheetSnapshotSinceClose = Boolean(
+      closeGuard && sheetsSnapshotSeqRef.current > closeGuard.startedSheetsSeq
+    );
 
     const changedRemoteSheets: {
       sheet: CloudPartySheetDoc;
@@ -1787,8 +1830,20 @@ export default function App() {
     for (const sheet of cloudSheets) {
       const isSubSheet = Boolean(sheet.parentMasterId);
 
-      // NEVER automatically wipe or ignore Master/Sub-Master sheets based on date mismatch.
-      // Loaded entries remain preserved until Admin explicitly triggers manual Close Day or Clear.
+      // STRICT CLOSED-DATE GUARD: Never merge a sheet whose date is strictly older than liveDate
+      // and has ALREADY been closed & archived in Main Admin's Archive history!
+      if (sheet.date && liveDate && sheet.date < liveDate && archivedClosedDates.has(sheet.date)) {
+        lastCloudSheetSigRef.current[sheet.partyId] = emptySig;
+        if (isSubSheet) {
+          const rootMaster =
+            resolveTopLevelMasterParty(sheet.partyId, cloudParties) ||
+            cloudParties.find((p) => p.partyId === sheet.parentMasterId);
+          const effName = (rootMaster?.name || sheet.partyName).trim();
+          subSheetMergedSigRef.current[sheet.partyId] = `${effName.toUpperCase()}::${emptySig}`;
+        }
+        continue;
+      }
+
       // Use order-independent canonical signature so partial changedSessions pushes NEVER echo back as false edits.
       const sig = serializeFullSheetCanonical(
         sanitizeSheetEntriesForCloud(sheet.entries1PM || [], sheet.partyName),
@@ -1799,7 +1854,6 @@ export default function App() {
       // Skip stale pre-Close-Day snapshots while Firestore onSnapshot catches up with cleared new-day sheets.
       if (closeGuard && closeGuard.pendingClearPartyIds.has(sheet.partyId)) {
         if (sig === emptySig) {
-          closeGuard.pendingClearPartyIds.delete(sheet.partyId);
           lastCloudSheetSigRef.current[sheet.partyId] = emptySig;
           if (isSubSheet) {
             const rootMaster =
@@ -1808,11 +1862,16 @@ export default function App() {
             const effName = (rootMaster?.name || sheet.partyName).trim();
             subSheetMergedSigRef.current[sheet.partyId] = `${effName.toUpperCase()}::${emptySig}`;
           }
-          if (
-            closeGuard.pendingClearPartyIds.size === 0 &&
-            closeGuard.pendingClearAgentIds.size === 0
-          ) {
-            dayCloseGuardRef.current = null;
+          // Only release the close guard once a REAL Firestore snapshot (not our optimistic local reset)
+          // confirms the cleared sheet, or after the post-close settle window expires.
+          if (hasRealSheetSnapshotSinceClose || Date.now() >= closeGuard.guardUntilMs) {
+            closeGuard.pendingClearPartyIds.delete(sheet.partyId);
+            if (
+              closeGuard.pendingClearPartyIds.size === 0 &&
+              closeGuard.pendingClearAgentIds.size === 0
+            ) {
+              dayCloseGuardRef.current = null;
+            }
           }
           continue;
         }
@@ -1820,7 +1879,7 @@ export default function App() {
         const isStalePreCloseSnapshot =
           (sheet.date && sheet.date <= closeGuard.closedDate) ||
           (sig === closeGuard.preCloseSigs[sheet.partyId] &&
-            (!sheetUpdatedMs || sheetUpdatedMs <= closeGuard.startedAtMs + 5000));
+            (!sheetUpdatedMs || sheetUpdatedMs <= closeGuard.startedAtMs + 15000));
         if (isStalePreCloseSnapshot) {
           continue;
         }
@@ -2012,11 +2071,19 @@ export default function App() {
           }
 
           // On initial hydration of a fresh/second Admin device, restore Admin's cloud-backed rows if missing locally.
+          // NEVER restore echoed `admin::agent::...` rows from a Seller sheet back into Main Admin:
+          // Share Admin's single source of truth is `agentSheets/{agentId}`, so closed-day agent rows
+          // echoed to seller sheets can NEVER resurrect onto Main Admin's new date!
           const restoredAdminRows: TicketEntryRow[] = [];
           if (isInitialHydration) {
             for (const r of incomingAdminRows) {
               const rawAdminId = r.id.slice('admin::'.length);
-              if (rawAdminId && !keptIds.has(rawAdminId) && !keptIds.has(r.id)) {
+              if (
+                rawAdminId &&
+                !rawAdminId.startsWith('agent::') &&
+                !keptIds.has(rawAdminId) &&
+                !keptIds.has(r.id)
+              ) {
                 restoredAdminRows.push({ ...r, id: rawAdminId });
                 keptIds.add(rawAdminId);
               }
@@ -2089,10 +2156,30 @@ export default function App() {
     const isInitialHydration = !agentSheetsHydratedOnceRef.current;
     agentSheetsHydratedOnceRef.current = true;
     const closeGuard = dayCloseGuardRef.current;
+    const hasRealAgentSnapshotSinceClose = Boolean(
+      closeGuard && agentSheetsSnapshotSeqRef.current > closeGuard.startedAgentSheetsSeq
+    );
 
     const changedAgentSheets: CloudAgentSheetDoc[] = [];
 
     const liveDate = latestStateRef.current.date;
+    const priorArchivedAgentIds = collectPriorArchivedAgentRowIds(
+      latestStateRef.current.history || [],
+      liveDate
+    );
+    const filterUnarchivedAgentRows = (
+      agentId: string,
+      rows: TicketEntryRow[] | undefined
+    ): TicketEntryRow[] => {
+      const cleaned = sanitizeSheetEntriesForCloud(rows || [], undefined, AGENT_SHEET_MAX_ROWS);
+      if (priorArchivedAgentIds.size === 0) return cleaned;
+      const agentPrefix = `agent::${agentId}::`;
+      return cleaned.filter((r) => {
+        const taggedId = r.id.startsWith(agentPrefix) ? r.id : `${agentPrefix}${r.id}`;
+        return !priorArchivedAgentIds.has(taggedId);
+      });
+    };
+
     for (const sheet of cloudAgentSheets) {
       // STRICT DATE GUARD: Yesterday's Share Admin sheet MUST NEVER merge onto today's new billing date!
       // Yesterday's rows are already safely preserved inside Main Admin's Archive for that closed date.
@@ -2101,22 +2188,25 @@ export default function App() {
         continue;
       }
 
-      const sig = serializeFullSheetCanonical(
-        sanitizeSheetEntriesForCloud(sheet.entries1PM || [], undefined, AGENT_SHEET_MAX_ROWS),
-        sanitizeSheetEntriesForCloud(sheet.entries6PM || [], undefined, AGENT_SHEET_MAX_ROWS),
-        sanitizeSheetEntriesForCloud(sheet.entries8PM || [], undefined, AGENT_SHEET_MAX_ROWS)
-      );
+      const filtered1 = filterUnarchivedAgentRows(sheet.agentId, sheet.entries1PM);
+      const filtered6 = filterUnarchivedAgentRows(sheet.agentId, sheet.entries6PM);
+      const filtered8 = filterUnarchivedAgentRows(sheet.agentId, sheet.entries8PM);
+      const sig = serializeFullSheetCanonical(filtered1, filtered6, filtered8);
 
       // Skip stale pre-Close-Day snapshots while Firestore onSnapshot catches up with cleared agent sheets.
       if (closeGuard && closeGuard.pendingClearAgentIds.has(sheet.agentId)) {
         if (sig === emptySig) {
-          closeGuard.pendingClearAgentIds.delete(sheet.agentId);
           lastCloudAgentSheetSigRef.current[sheet.agentId] = emptySig;
-          if (
-            closeGuard.pendingClearPartyIds.size === 0 &&
-            closeGuard.pendingClearAgentIds.size === 0
-          ) {
-            dayCloseGuardRef.current = null;
+          // Only release the close guard once a REAL Firestore snapshot (not our optimistic local reset)
+          // confirms the cleared agent sheet, or after the post-close settle window expires.
+          if (hasRealAgentSnapshotSinceClose || Date.now() >= closeGuard.guardUntilMs) {
+            closeGuard.pendingClearAgentIds.delete(sheet.agentId);
+            if (
+              closeGuard.pendingClearPartyIds.size === 0 &&
+              closeGuard.pendingClearAgentIds.size === 0
+            ) {
+              dayCloseGuardRef.current = null;
+            }
           }
           continue;
         }
@@ -2124,7 +2214,7 @@ export default function App() {
         const isStalePreCloseSnapshot =
           (sheet.date && sheet.date <= closeGuard.closedDate) ||
           (sig === closeGuard.preCloseAgentSigs[sheet.agentId] &&
-            (!sheetUpdatedMs || sheetUpdatedMs <= closeGuard.startedAtMs + 15000));
+            (!sheetUpdatedMs || sheetUpdatedMs <= closeGuard.startedAtMs + 25000));
         if (isStalePreCloseSnapshot) {
           continue;
         }
@@ -2142,15 +2232,19 @@ export default function App() {
       if (sheet.updatedByUid !== adminUid && sig !== prevSig) {
         lastCloudAgentSheetSigRef.current[sheet.agentId] = sig;
         for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
-          const list =
-            sid === '1PM' ? sheet.entries1PM : sid === '6PM' ? sheet.entries6PM : sheet.entries8PM;
-          for (const r of list || []) {
+          const list = sid === '1PM' ? filtered1 : sid === '6PM' ? filtered6 : filtered8;
+          for (const r of list) {
             if (r?.id && !isRowBlank(r)) {
               adminExplicitlyDeletedAgentRowsRef.current.delete(`${sheet.agentId}::${sid}::${r.id}`);
             }
           }
         }
-        changedAgentSheets.push(sheet);
+        changedAgentSheets.push({
+          ...sheet,
+          entries1PM: filtered1,
+          entries6PM: filtered6,
+          entries8PM: filtered8,
+        });
       } else if (
         sheet.updatedByUid === adminUid &&
         prevSig !== undefined &&
@@ -2159,7 +2253,12 @@ export default function App() {
       ) {
         // Updated via Admin Preview on an Entry Agent — sync live back to Admin ledger
         lastCloudAgentSheetSigRef.current[sheet.agentId] = sig;
-        changedAgentSheets.push(sheet);
+        changedAgentSheets.push({
+          ...sheet,
+          entries1PM: filtered1,
+          entries6PM: filtered6,
+          entries8PM: filtered8,
+        });
       } else if (prevSig === undefined) {
         lastCloudAgentSheetSigRef.current[sheet.agentId] = sig;
         const liveEntriesSnap = latestStateRef.current.entries;
@@ -2170,15 +2269,7 @@ export default function App() {
             hasMissingAgentRows = true;
           } else {
             for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
-              const remoteAgentList = sanitizeSheetEntriesForCloud(
-                (sid === '1PM'
-                  ? sheet.entries1PM
-                  : sid === '6PM'
-                    ? sheet.entries6PM
-                    : sheet.entries8PM) || [],
-                undefined,
-                AGENT_SHEET_MAX_ROWS
-              );
+              const remoteAgentList = sid === '1PM' ? filtered1 : sid === '6PM' ? filtered6 : filtered8;
               if (remoteAgentList.length === 0) continue;
               const localIdSet = new Set(
                 (liveEntriesSnap[sid] || [])
@@ -2201,7 +2292,12 @@ export default function App() {
           }
         }
         if (hasMissingAgentRows) {
-          changedAgentSheets.push(sheet);
+          changedAgentSheets.push({
+            ...sheet,
+            entries1PM: filtered1,
+            entries6PM: filtered6,
+            entries8PM: filtered8,
+          });
         }
       }
     }
@@ -2224,10 +2320,13 @@ export default function App() {
             incomingRows || [],
             undefined,
             AGENT_SHEET_MAX_ROWS
-          ).filter(
-            (r) =>
-              !adminExplicitlyDeletedAgentRowsRef.current.has(`${sheet.agentId}::${sid}::${r.id}`)
-          );
+          ).filter((r) => {
+            if (adminExplicitlyDeletedAgentRowsRef.current.has(`${sheet.agentId}::${sid}::${r.id}`)) {
+              return false;
+            }
+            const taggedId = r.id.startsWith(agentPrefix) ? r.id : `${agentPrefix}${r.id}`;
+            return !priorArchivedAgentIds.has(taggedId);
+          });
           const agentResolved = computeResolvedNames(sanitizedIncoming);
 
           const kept: TicketEntryRow[] = [];
@@ -2274,8 +2373,62 @@ export default function App() {
     cloudAgentSheets,
     isAdminRestoredView,
     closeDayDoneTick,
+    collectPriorArchivedAgentRowIds,
     setState,
     showToast,
+  ]);
+
+  // Self-heal guard: if any closed-day Share Admin (`agent::`) rows leaked onto a newer live date
+  // while already safely preserved inside a prior Archive snapshot (`h.date < state.date`),
+  // scrub ONLY those already-archived ghost rows from live entries — Archive & new-day entries stay 100% intact!
+  useEffect(() => {
+    if (!localIdbReady || isAdminRestoredView || dayCloseSyncingRef.current) return;
+    const live = latestStateRef.current;
+    if (!live.date || !Array.isArray(live.history) || live.history.length === 0) return;
+    const priorArchivedAgentIds = collectPriorArchivedAgentRowIds(live.history, live.date);
+    if (priorArchivedAgentIds.size === 0) return;
+
+    let removedCount = 0;
+    const cleanedEntries: Record<SessionId, TicketEntryRow[]> = {
+      '1PM': live.entries['1PM'],
+      '6PM': live.entries['6PM'],
+      '8PM': live.entries['8PM'],
+    };
+
+    for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
+      const rows = live.entries[sid] || [];
+      const hasStale = rows.some((r) => r?.id && r.id.startsWith('agent::') && priorArchivedAgentIds.has(r.id));
+      if (!hasStale) continue;
+      const resolved = computeResolvedNames(rows);
+      const kept: TicketEntryRow[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (isRowBlank(r)) continue;
+        if (r.id.startsWith('agent::') && priorArchivedAgentIds.has(r.id)) {
+          removedCount += 1;
+          continue;
+        }
+        kept.push(r.name.trim() ? r : { ...r, name: resolved[i] });
+      }
+      cleanedEntries[sid] = normalizeRowsKeepOneTrailing(kept);
+    }
+
+    if (removedCount === 0) return;
+    applyImmediateState(
+      {
+        ...live,
+        entries: cleanedEntries,
+      },
+      true
+    );
+  }, [
+    localIdbReady,
+    isAdminRestoredView,
+    state.date,
+    state.entries,
+    state.history,
+    collectPriorArchivedAgentRowIds,
+    applyImmediateState,
   ]);
 
   // Permanent Admin Cloud Vault Hydration (Ultra-Low-Read Mode):
@@ -3946,9 +4099,14 @@ export default function App() {
       partyName: string,
       sid: SessionId,
       localCleaned: TicketEntryRow[],
-      remoteRaw: TicketEntryRow[] | undefined
+      remoteRaw: TicketEntryRow[] | undefined,
+      isRemoteClosedArchivedDate = false
     ): TicketEntryRow[] => {
-      if (dayCloseSyncingRef.current || dayCloseGuardRef.current?.pendingClearPartyIds.has(partyId)) {
+      if (
+        isRemoteClosedArchivedDate ||
+        dayCloseSyncingRef.current ||
+        dayCloseGuardRef.current?.pendingClearPartyIds.has(partyId)
+      ) {
         return localCleaned;
       }
       const remSellerRows = sanitizeSheetEntriesForCloud(remoteRaw || [], partyName).filter(
@@ -3987,6 +4145,12 @@ export default function App() {
       if (!party) return;
 
       const remoteSheet = cloudSheetsRef.current.find((s) => s.partyId === party.partyId);
+      const isRemoteClosedArchivedDate = Boolean(
+        remoteSheet?.date &&
+          liveState.date &&
+          remoteSheet.date < liveState.date &&
+          (liveState.history || []).some((h) => h.date === remoteSheet.date)
+      );
       const remoteHasExistingRows = Boolean(
         remoteSheet &&
           ((remoteSheet.entries1PM?.length || 0) > 0 ||
@@ -4026,13 +4190,34 @@ export default function App() {
       const rawClean6 = sanitizeSheetEntriesForCloud(sliced['6PM'], party.name);
       const rawClean8 = sanitizeSheetEntriesForCloud(sliced['8PM'], party.name);
       const clean1 = remoteSheet
-        ? preserveRemoteSellerRowsUnlessDeleted(party.partyId, party.name, '1PM', rawClean1, remoteSheet.entries1PM)
+        ? preserveRemoteSellerRowsUnlessDeleted(
+            party.partyId,
+            party.name,
+            '1PM',
+            rawClean1,
+            remoteSheet.entries1PM,
+            isRemoteClosedArchivedDate
+          )
         : rawClean1;
       const clean6 = remoteSheet
-        ? preserveRemoteSellerRowsUnlessDeleted(party.partyId, party.name, '6PM', rawClean6, remoteSheet.entries6PM)
+        ? preserveRemoteSellerRowsUnlessDeleted(
+            party.partyId,
+            party.name,
+            '6PM',
+            rawClean6,
+            remoteSheet.entries6PM,
+            isRemoteClosedArchivedDate
+          )
         : rawClean6;
       const clean8 = remoteSheet
-        ? preserveRemoteSellerRowsUnlessDeleted(party.partyId, party.name, '8PM', rawClean8, remoteSheet.entries8PM)
+        ? preserveRemoteSellerRowsUnlessDeleted(
+            party.partyId,
+            party.name,
+            '8PM',
+            rawClean8,
+            remoteSheet.entries8PM,
+            isRemoteClosedArchivedDate
+          )
         : rawClean8;
       const sig = serializeFullSheetCanonical(clean1, clean6, clean8);
       const localHasRows = clean1.length > 0 || clean6.length > 0 || clean8.length > 0;
@@ -4049,6 +4234,7 @@ export default function App() {
         const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], party.name);
         const remoteSigNow = serializeFullSheetCanonical(rem1, rem6, rem8);
         if (
+          !isRemoteClosedArchivedDate &&
           remoteSheet.updatedByUid !== adminUid &&
           lastCloudSheetSigRef.current[party.partyId] !== remoteSigNow
         ) {
@@ -4166,21 +4352,54 @@ export default function App() {
       }
     };
 
+    const currArchivedClosedDates = new Set<string>(
+      (currState.history || [])
+        .filter((h) => Boolean(h?.date) && (!currState.date || h.date < currState.date))
+        .map((h) => h.date)
+    );
+
     for (const party of directParties) {
       const remoteSheet = cloudSheetsByPartyId.get(party.partyId);
+      const isRemoteClosedArchivedDate = Boolean(
+        remoteSheet?.date &&
+          currState.date &&
+          remoteSheet.date < currState.date &&
+          currArchivedClosedDates.has(remoteSheet.date)
+      );
 
       const sliced = grouped[party.partyId];
       const rawClean1 = sanitizeSheetEntriesForCloud(sliced['1PM'], party.name);
       const rawClean6 = sanitizeSheetEntriesForCloud(sliced['6PM'], party.name);
       const rawClean8 = sanitizeSheetEntriesForCloud(sliced['8PM'], party.name);
       const clean1 = remoteSheet
-        ? preserveRemoteSellerRowsUnlessDeleted(party.partyId, party.name, '1PM', rawClean1, remoteSheet.entries1PM)
+        ? preserveRemoteSellerRowsUnlessDeleted(
+            party.partyId,
+            party.name,
+            '1PM',
+            rawClean1,
+            remoteSheet.entries1PM,
+            isRemoteClosedArchivedDate
+          )
         : rawClean1;
       const clean6 = remoteSheet
-        ? preserveRemoteSellerRowsUnlessDeleted(party.partyId, party.name, '6PM', rawClean6, remoteSheet.entries6PM)
+        ? preserveRemoteSellerRowsUnlessDeleted(
+            party.partyId,
+            party.name,
+            '6PM',
+            rawClean6,
+            remoteSheet.entries6PM,
+            isRemoteClosedArchivedDate
+          )
         : rawClean6;
       const clean8 = remoteSheet
-        ? preserveRemoteSellerRowsUnlessDeleted(party.partyId, party.name, '8PM', rawClean8, remoteSheet.entries8PM)
+        ? preserveRemoteSellerRowsUnlessDeleted(
+            party.partyId,
+            party.name,
+            '8PM',
+            rawClean8,
+            remoteSheet.entries8PM,
+            isRemoteClosedArchivedDate
+          )
         : rawClean8;
       const sig = serializeFullSheetCanonical(clean1, clean6, clean8);
       const localHasRows = clean1.length > 0 || clean6.length > 0 || clean8.length > 0;
@@ -4206,6 +4425,7 @@ export default function App() {
         const remoteSigNow = serializeFullSheetCanonical(rem1, rem6, rem8);
         // SAFETY SHIELD: wait for Admin's live merge listener to absorb newly arrived Seller edits first
         if (
+          !isRemoteClosedArchivedDate &&
           remoteSheet.updatedByUid !== adminUid &&
           lastCloudSheetSigRef.current[party.partyId] !== remoteSigNow
         ) {
@@ -6575,10 +6795,14 @@ export default function App() {
         // ignore storage errors
       }
 
+      const closeStartedAtMs = Date.now();
       dayCloseGuardRef.current = {
         closedDate,
         nextDate,
-        startedAtMs: Date.now(),
+        startedAtMs: closeStartedAtMs,
+        guardUntilMs: closeStartedAtMs + 25000,
+        startedSheetsSeq: sheetsSnapshotSeqRef.current,
+        startedAgentSheetsSeq: agentSheetsSnapshotSeqRef.current,
         pendingClearPartyIds,
         preCloseSigs,
         pendingClearAgentIds,
@@ -7314,55 +7538,8 @@ export default function App() {
           }
         }
 
-        // Guarantee Share Admin sheets are ALREADY empty on nextDate BEFORE agency.date rolls forward!
-        await clearAgentSheetsTask;
-
-        // STEP 2: Now roll agency.date forward to nextDate + carry forward sub-balances + clear live sheets
-        // in parallel — Master & Sub-Master phones wake up to nextDate with closedDate ALREADY in Archive!
-        const nextAgencySig = JSON.stringify({
-          date: nextDate,
-          limitThreshold: closedConfig.limitThreshold,
-          sellerLimitThreshold: closedConfig.sellerLimitThreshold ?? 20,
-          excludedPrizeNames: closedConfig.excludedPrizeNames,
-          itemOptions: closedConfig.itemOptions,
-          winning1PM: '',
-          winning6PM: '',
-          winning8PM: '',
-        });
-        const agencyRolloverTask = (async () => {
-          try {
-            await syncAdminAgencyState(nextAgencyState);
-            lastAgencySigRef.current = nextAgencySig;
-          } catch (firstErr) {
-            try {
-              await syncAdminAgencyState(nextAgencyState);
-              lastAgencySigRef.current = nextAgencySig;
-            } catch (retryErr) {
-              lastAgencySigRef.current = '';
-              console.error('[KK Agency] Day Close agency rollover sync failed:', retryErr || firstErr);
-            }
-          }
-        })();
-
-        const carrySubBalancesTask = (async () => {
-          const carryItems = Array.from(carriedSubBalances.values());
-          for (let i = 0; i < carryItems.length; i += CONCURRENCY) {
-            const slice = carryItems.slice(i, i + CONCURRENCY);
-            await Promise.all(
-              slice.map(async (item) => {
-                try {
-                  await updateSubSellerParty(item.party, undefined, {
-                    due: item.due,
-                    joma: item.joma,
-                  });
-                } catch (err) {
-                  console.error('[KK Agency] Sub-seller balance carry-forward failed:', item.party.name, err);
-                }
-              })
-            );
-          }
-        })();
-
+        // Clear ALL Master/Sub-Master/Seller sheets AND Share Admin sheets BEFORE rolling agency.date forward
+        // so NO device or Admin reload ever sees nextDate with yesterday's rows (including echoed admin::agent:: rows) still sitting in Firestore!
         const partiesToClearSheets = allParties.filter(
           (p) =>
             p.role !== 'admin' &&
@@ -7438,6 +7615,56 @@ export default function App() {
           }
         })();
 
+        // Guarantee BOTH Share Admin sheets AND all Seller/Master/Sub-Master sheets are ALREADY empty on nextDate
+        // BEFORE /agencies/kk-main.date rolls forward!
+        await Promise.all([clearAgentSheetsTask, clearSheetsTask]);
+
+        // STEP 2: Now roll agency.date forward to nextDate + carry forward balances —
+        // Share Admin, Master & Sub-Master phones wake up to nextDate with closedDate ALREADY archived & sheets ALREADY cleared!
+        const nextAgencySig = JSON.stringify({
+          date: nextDate,
+          limitThreshold: closedConfig.limitThreshold,
+          sellerLimitThreshold: closedConfig.sellerLimitThreshold ?? 20,
+          excludedPrizeNames: closedConfig.excludedPrizeNames,
+          itemOptions: closedConfig.itemOptions,
+          winning1PM: '',
+          winning6PM: '',
+          winning8PM: '',
+        });
+        const agencyRolloverTask = (async () => {
+          try {
+            await syncAdminAgencyState(nextAgencyState);
+            lastAgencySigRef.current = nextAgencySig;
+          } catch (firstErr) {
+            try {
+              await syncAdminAgencyState(nextAgencyState);
+              lastAgencySigRef.current = nextAgencySig;
+            } catch (retryErr) {
+              lastAgencySigRef.current = '';
+              console.error('[KK Agency] Day Close agency rollover sync failed:', retryErr || firstErr);
+            }
+          }
+        })();
+
+        const carrySubBalancesTask = (async () => {
+          const carryItems = Array.from(carriedSubBalances.values());
+          for (let i = 0; i < carryItems.length; i += CONCURRENCY) {
+            const slice = carryItems.slice(i, i + CONCURRENCY);
+            await Promise.all(
+              slice.map(async (item) => {
+                try {
+                  await updateSubSellerParty(item.party, undefined, {
+                    due: item.due,
+                    joma: item.joma,
+                  });
+                } catch (err) {
+                  console.error('[KK Agency] Sub-seller balance carry-forward failed:', item.party.name, err);
+                }
+              })
+            );
+          }
+        })();
+
         const carryDirectBalancesTask = (async () => {
           const directParties = allParties.filter((p) => !p.parentMasterId && p.role !== 'admin');
           const usedLoginIds = new Set<string>();
@@ -7478,7 +7705,6 @@ export default function App() {
           agencyRolloverTask,
           carryDirectBalancesTask,
           carrySubBalancesTask,
-          clearSheetsTask,
           adminLedgerClearPromise,
           adminArchiveSavePromise,
         ]);

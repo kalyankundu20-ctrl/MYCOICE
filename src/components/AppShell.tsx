@@ -293,24 +293,24 @@ export const AppShell = memo(function AppShell({
 
                 <label
                   title="Change billing date"
-                  className="group relative flex-1 lg:flex-initial inline-flex items-center justify-between lg:justify-start gap-1 min-[390px]:gap-1.5 sm:gap-2 h-9 min-[390px]:h-9.5 sm:h-10 px-2 min-[390px]:px-2.5 sm:px-3 rounded-xl bg-slate-950/38 hover:bg-slate-950/55 border border-cyan-300/32 hover:border-cyan-300/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_2px_10px_-3px_rgba(0,0,0,0.4)] transition-colors cursor-pointer whitespace-nowrap min-w-0"
+                  className="group relative flex-1 lg:flex-initial inline-flex items-center justify-center sm:justify-between lg:justify-start gap-1.5 sm:gap-2 h-9 min-[390px]:h-9.5 sm:h-10 px-2 sm:px-3 rounded-xl bg-slate-950/38 hover:bg-slate-950/55 border border-cyan-300/32 hover:border-cyan-300/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_2px_10px_-3px_rgba(0,0,0,0.4)] transition-colors cursor-pointer whitespace-nowrap min-w-0"
                 >
                   <span className="inline-flex items-center gap-1.5 sm:gap-2 min-w-0">
                     <Calendar
-                      className="w-3.5 h-3.5 min-[390px]:w-4 min-[390px]:h-4 sm:w-4 sm:h-4 shrink-0 text-cyan-300"
+                      className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-cyan-300"
                       aria-hidden="true"
                     />
                     <span className="flex flex-col justify-center leading-none min-w-0">
                       <span className="text-[8.5px] min-[390px]:text-[9.5px] sm:text-[10.5px] font-bold uppercase tracking-[0.06em] text-cyan-200/85 leading-none truncate">
                         {formatProHeaderWeekday(billingDate)}
                       </span>
-                      <span className="mt-[1.5px] text-[12px] min-[390px]:text-[13px] sm:text-[15.5px] font-extrabold font-sans tabular-nums tracking-[0.005em] text-white leading-none truncate">
+                      <span className="mt-[1.5px] text-[11.5px] min-[390px]:text-[12.5px] sm:text-[15.5px] font-extrabold font-sans tabular-nums tracking-[0.005em] text-white leading-none">
                         {formatProHeaderDate(billingDate)}
                       </span>
                     </span>
                   </span>
                   <ChevronDown
-                    className="hidden min-[390px]:block w-3.5 h-3.5 shrink-0 text-cyan-200/75 group-hover:text-white transition-colors"
+                    className="hidden sm:block w-3.5 h-3.5 shrink-0 text-cyan-200/75 group-hover:text-white transition-colors"
                     aria-hidden="true"
                   />
                   <input

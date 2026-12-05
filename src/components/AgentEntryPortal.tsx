@@ -440,8 +440,18 @@ export function AgentEntryPortal({
       }
       // If Main Admin rolled the Agency date forward (Close Day), immediately wipe
       // yesterday's local rows & cancel any pending/retry upload so old rows can NEVER
-      // overwrite the new date's cleared sheet!
+      // overwrite the new date's cleared sheet! Also guard legacy boot caches missing `date`.
       const localDate = entriesDateRef.current;
+      const metaUpdate = {
+        itemOptions:
+          Array.isArray(docData.itemOptions) && docData.itemOptions.length > 0
+            ? docData.itemOptions
+            : itemOptionsRef.current,
+        limitThreshold:
+          typeof docData.limitThreshold === 'number' && docData.limitThreshold >= 1
+            ? docData.limitThreshold
+            : limitThresholdRef.current,
+      };
       if (docData.date && localDate && docData.date > localDate) {
         const emptySig = serializeSheetEntries([], [], []);
         resetLocalToCleanEntries(
@@ -450,17 +460,25 @@ export function AgentEntryPortal({
           createBlankRows(1),
           createBlankRows(1),
           emptySig,
-          {
-            itemOptions:
-              Array.isArray(docData.itemOptions) && docData.itemOptions.length > 0
-                ? docData.itemOptions
-                : itemOptionsRef.current,
-            limitThreshold:
-              typeof docData.limitThreshold === 'number' && docData.limitThreshold >= 1
-                ? docData.limitThreshold
-                : limitThresholdRef.current,
-          }
+          metaUpdate
         );
+      } else if (docData.date && !localDate) {
+        const hasAnyLocalFilled = (['1PM', '6PM', '8PM'] as SessionId[]).some((sid) =>
+          (latestEntriesRef.current[sid] || []).some((r) => !isRowBlank(r))
+        );
+        if (hasAnyLocalFilled || dirtyLocalRef.current) {
+          const emptySig = serializeSheetEntries([], [], []);
+          resetLocalToCleanEntries(
+            docData.date,
+            createBlankRows(1),
+            createBlankRows(1),
+            createBlankRows(1),
+            emptySig,
+            metaUpdate
+          );
+        } else {
+          entriesDateRef.current = docData.date;
+        }
       }
     };
 
@@ -618,11 +636,10 @@ export function AgentEntryPortal({
       const currentAgent = agentRef.current;
       if (!currentAgency || !currentAgent) return;
 
-      // Hard date-rollover guard: NEVER upload yesterday's cached rows onto a newer Agency date!
+      // Hard date-rollover guard: NEVER upload yesterday's (or undated legacy cache) rows onto a newer Agency date!
       if (
-        entriesDateRef.current &&
         currentAgency.date &&
-        entriesDateRef.current < currentAgency.date
+        (!entriesDateRef.current || entriesDateRef.current < currentAgency.date)
       ) {
         pendingDirtySessionsRef.current.clear();
         dirtyLocalRef.current = false;

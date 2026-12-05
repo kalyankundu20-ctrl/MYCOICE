@@ -713,19 +713,23 @@ export function SellerPortalApp({
       );
       const emptySig = serializeSheetEntries([], [], []);
       const isRemoteEmpty = sig === emptySig;
-      const localEntriesDate = entriesDateRef.current || agencyRef.current?.date || '';
+      const localEntriesDate = entriesDateRef.current || '';
       const sheetUpdatedMs = getFirestoreTimestampMs(sheetDoc.updatedAt);
+      const isStrictlyNewerDate = Boolean(
+        sheetDoc.date && (!localEntriesDate || sheetDoc.date > localEntriesDate)
+      );
       const masterEditedAfterClear =
+        !isStrictlyNewerDate &&
         dirtyLocalRef.current &&
         lastLocalEditAtRef.current > 0 &&
         (!sheetUpdatedMs || lastLocalEditAtRef.current > sheetUpdatedMs);
-      // Only clear local/dirty rows if Admin EXPLICITLY closed a strictly older date
-      // AND Master did NOT edit newer entries after that sheet clear!
+      // Clear local/dirty rows cleanly whenever Admin closed a strictly older date and cleared the new-day sheet
+      // (while preserving same-day unsaved edits if Master edited strictly after a same-day clear).
       const isClearedNewDayByAdmin =
         sheetDoc.updatedByUid !== uid &&
         isRemoteEmpty &&
         !masterEditedAfterClear &&
-        Boolean(localEntriesDate && sheetDoc.date && sheetDoc.date > localEntriesDate);
+        isStrictlyNewerDate;
 
       if (isClearedNewDayByAdmin) {
         // Admin closed the day and cleared the new-date sheet: discard yesterday's cached/dirty rows cleanly
@@ -1014,6 +1018,14 @@ export function SellerPortalApp({
       const sessionsToSave = Array.from(sessionsToSaveSet);
       pendingDirtySessionsRef.current.clear();
 
+      const effectiveSaveDate =
+        !adminPreviewMode &&
+        entriesDateRef.current &&
+        currentAgency.date &&
+        entriesDateRef.current < currentAgency.date
+          ? entriesDateRef.current
+          : currentAgency.date;
+
       inFlightFlushRef.current = true;
       queuedFlushAfterFlightRef.current = false;
       setSyncState('saving');
@@ -1023,7 +1035,7 @@ export function SellerPortalApp({
           uid,
           agencyId,
           currentParty,
-          currentAgency.date,
+          effectiveSaveDate,
           clean1,
           clean6,
           clean8,
@@ -1031,7 +1043,7 @@ export function SellerPortalApp({
           sessionsToSave.length > 0 ? sessionsToSave : undefined
         );
         lastSerializedRef.current = sig;
-        entriesDateRef.current = currentAgency.date || entriesDateRef.current;
+        entriesDateRef.current = effectiveSaveDate || entriesDateRef.current;
         retryAttemptRef.current = 0;
         setSheetExists(true);
         const latestCleanSig = serializeSheetEntries(
