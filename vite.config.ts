@@ -13,9 +13,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         useCredentials: true,
         includeAssets: [
-          'assets/kala-jadu-poster.png',
           'assets/welcome-kk-agency-v2.wav',
-          'assets/maa-tara-aarti-poster.jpg',
         ],
         manifest: {
           id: '/',

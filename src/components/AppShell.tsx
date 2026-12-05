@@ -15,7 +15,6 @@ import { formatDateDDMMYYYY } from '../engine/calculations';
 import { SheetTab } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
 import { AuroraLiveBackdrop } from './AuroraLiveBackdrop';
-import { MaaTaraBlessingOverlay, triggerMaaTaraBlessing } from './MaaTaraBlessingOverlay';
 
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const FULL_WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -122,7 +121,6 @@ export const AppShell = memo(function AppShell({
   return (
     <div className="relative h-full w-full overflow-hidden bg-[var(--kk-canvas)] kk-app-canvas text-slate-950 dark:text-slate-100 flex">
       <AuroraLiveBackdrop />
-      <MaaTaraBlessingOverlay />
       {/* Desktop Left Sidebar */}
       <aside className="relative z-10 hidden lg:flex lg:flex-col w-60 shrink-0 kk-brand-gradient kk-header-bar text-white border-r border-black/15 dark:border-slate-700/40 h-full">
         <div className="px-4 h-16 flex items-center justify-between gap-2 border-b border-white/12">
@@ -141,22 +139,6 @@ export const AppShell = memo(function AppShell({
             <div className="text-lg font-black tracking-tight text-white truncate group-hover:opacity-90">
               KK Agency
             </div>
-          </button>
-          <button
-            type="button"
-            onClick={triggerMaaTaraBlessing}
-            aria-label="জয় মা তারা"
-            title="জয় মা তারা"
-            className="kk-kali-emblem w-10 h-10 shrink-0 cursor-pointer rounded-full focus:outline-none"
-          >
-            <span className="kk-kali-aura" aria-hidden="true" />
-            <span className="kk-kali-rays" aria-hidden="true" />
-            <img
-              src="/maa-kali-face.png"
-              alt="জয় মা তারা"
-              decoding="async"
-              className="kk-kali-img"
-            />
           </button>
         </div>
 
@@ -329,32 +311,6 @@ export const AppShell = memo(function AppShell({
                   />
                 </label>
               </div>
-            </div>
-
-            {/* Center Kala Jadu Animated Poster Box (Mobile/Tablet): clean uniform gap on both sides */}
-            <div className="lg:hidden flex-1 min-w-0 flex items-center justify-center">
-              <button
-                type="button"
-                onClick={triggerMaaTaraBlessing}
-                aria-label="Kala Jadu"
-                title="Kala Jadu"
-                className="kk-krishna-box relative w-full max-w-[66px] min-[410px]:max-w-[82px] sm:max-w-[110px] h-9 min-[390px]:h-9.5 sm:h-10 rounded-xl overflow-hidden cursor-pointer border border-rose-400/60 bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
-              >
-                <img
-                  src="/assets/kala-jadu-poster.png"
-                  alt="Kala Jadu"
-                  referrerPolicy="no-referrer"
-                  decoding="async"
-                  className="kk-krishna-img"
-                />
-                <span aria-hidden="true" className="kk-krishna-shimmer" />
-                <span aria-hidden="true" className="kk-krishna-spark kk-krishna-spark-1" />
-                <span aria-hidden="true" className="kk-krishna-spark kk-krishna-spark-2" />
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 z-[4] bg-gradient-to-t from-black/30 via-transparent to-rose-400/10 ring-1 ring-inset ring-rose-300/35 rounded-xl"
-                />
-              </button>
             </div>
 
             {/* Right Action Cluster: Ad · IDs · Settings (uniformly matched height & spacing) */}
