@@ -331,18 +331,18 @@ export const AppShell = memo(function AppShell({
               </div>
             </div>
 
-            {/* Center Shri Krishna Animated Box (Mobile/Tablet): clean uniform gap on both sides */}
+            {/* Center Kala Jadu Animated Poster Box (Mobile/Tablet): clean uniform gap on both sides */}
             <div className="lg:hidden flex-1 min-w-0 flex items-center justify-center">
               <button
                 type="button"
                 onClick={triggerMaaTaraBlessing}
-                aria-label="Shri Krishna"
-                title="Shri Krishna"
-                className="kk-krishna-box relative w-full max-w-[66px] min-[410px]:max-w-[82px] sm:max-w-[110px] h-9 min-[390px]:h-9.5 sm:h-10 rounded-xl overflow-hidden cursor-pointer border border-cyan-300/55 bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+                aria-label="Kala Jadu"
+                title="Kala Jadu"
+                className="kk-krishna-box relative w-full max-w-[66px] min-[410px]:max-w-[82px] sm:max-w-[110px] h-9 min-[390px]:h-9.5 sm:h-10 rounded-xl overflow-hidden cursor-pointer border border-rose-400/60 bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
               >
                 <img
-                  src="/assets/shri-krishna.jpeg"
-                  alt="Shri Krishna"
+                  src="/assets/aistudio/IMG_1233_e5a48431.png"
+                  alt="Kala Jadu"
                   referrerPolicy="no-referrer"
                   decoding="async"
                   className="kk-krishna-img"
@@ -352,7 +352,7 @@ export const AppShell = memo(function AppShell({
                 <span aria-hidden="true" className="kk-krishna-spark kk-krishna-spark-2" />
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 z-[4] bg-gradient-to-t from-black/25 via-transparent to-cyan-300/10 ring-1 ring-inset ring-cyan-200/30 rounded-xl"
+                  className="pointer-events-none absolute inset-0 z-[4] bg-gradient-to-t from-black/30 via-transparent to-rose-400/10 ring-1 ring-inset ring-rose-300/35 rounded-xl"
                 />
               </button>
             </div>
