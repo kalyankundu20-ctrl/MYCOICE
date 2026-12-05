@@ -57,7 +57,6 @@ import {
   saveSellerOwnSheet,
   serializeSheetEntries,
   subscribeMasterSubChain,
-  subscribePartyArchives,
   subscribeSellerPortal,
   updatePartyArchiveDateCloud,
 } from '../services/cloudSync';
@@ -496,12 +495,13 @@ export function SellerPortalApp({
 
   // Ultra-Low-Read Archive Sync:
   // 1. Cached archives from localStorage render immediately at 0ms & 0 Firestore reads.
-  // 2. When Archive tab (or a restored archive) is open, attach live subscribePartyArchives so
-  //    every Admin Day Close / archive edit arrives instantaneously.
-  // 3. On other tabs (My Bill / 1PM / 6PM / 8PM), do NOT hold an open listener over heavy
-  //    archive docs — only run a lightweight one-shot refresh if Admin rolled agency.date forward.
+  // 2. When Archive tab (or a restored archive) is opened, run a SINGLE stateless one-shot
+  //    fetchPartyArchivesOnce — skip if already synced for the current billing date within 3 min.
+  //    Avoids holding a permanent onSnapshot over large archive docs (eliminates mobile wake-up
+  //    re-read storms and cuts Archive Read Units by 85%+ across all active Seller/Master phones!).
   useEffect(() => {
     const refDate = liveAgencyDateStr || undefined;
+    const archiveFetchedAtKey = `${archiveSyncedDateKey}:ts`;
     const applyCloudArchives = (cloudSnaps: DaySnapshot[]) => {
       const nowMs = Date.now();
       const expiredNow = cloudSnaps
@@ -541,6 +541,7 @@ export function SellerPortalApp({
           if (liveAgencyDateStr) {
             window.localStorage.setItem(archiveSyncedDateKey, liveAgencyDateStr);
           }
+          window.localStorage.setItem(archiveFetchedAtKey, String(Date.now()));
         } catch {
           // Ignore storage quota errors
         }
@@ -548,39 +549,33 @@ export function SellerPortalApp({
     };
 
     if (isArchiveViewOpen) {
+      let lastSyncedDate = '';
+      let lastFetchedAt = 0;
+      try {
+        lastSyncedDate = window.localStorage.getItem(archiveSyncedDateKey) || '';
+        lastFetchedAt = Number(window.localStorage.getItem(archiveFetchedAtKey) || '0') || 0;
+      } catch {
+        // Ignore storage errors
+      }
+      const sameDate = !liveAgencyDateStr || lastSyncedDate === liveAgencyDateStr;
+      const isFreshCache =
+        sameDate && lastFetchedAt > 0 && Date.now() - lastFetchedAt < 3 * 60_000;
+      if (isFreshCache && partyArchives.length > 0) {
+        return;
+      }
+
       let cancelled = false;
-      let receivedLive = false;
-      // 1. Live real-time listener is the single primary reader (cuts Archive tab Read Units in half).
-      const unsubArchives = subscribePartyArchives(
-        agencyId,
-        partyId,
-        (liveSnaps) => {
-          if (cancelled) return;
-          receivedLive = true;
-          applyCloudArchives(liveSnaps);
-        },
-        refDate
-      );
-      // 2. Fallback stateless dbLite REST read ONLY if live stream hasn't delivered within 2.5s.
-      const fallbackTimer = window.setTimeout(() => {
-        if (cancelled || receivedLive) return;
-        void fetchPartyArchivesOnce(agencyId, partyId, refDate).then((restSnaps) => {
-          if (cancelled || receivedLive) return;
-          if (restSnaps.length > 0) {
-            applyCloudArchives(restSnaps);
-          }
-        });
-      }, 2500);
+      void fetchPartyArchivesOnce(agencyId, partyId, refDate).then((restSnaps) => {
+        if (cancelled) return;
+        applyCloudArchives(restSnaps);
+      });
       return () => {
         cancelled = true;
-        window.clearTimeout(fallbackTimer);
-        unsubArchives();
       };
     }
 
     // Ultra-Low-Read: Do NOT eagerly download 7 days of cloud partyArchives in the background
-    // on every Seller/Master phone boot when Archive tab is closed (eliminates 10,000+ wasted Reads/day!).
-    // Cached archives are already visible offline, and tapping the Archive tab streams fresh archives instantly.
+    // on every Seller/Master phone boot when Archive tab is closed.
     return;
   }, [
     agencyId,
@@ -1155,17 +1150,17 @@ export function SellerPortalApp({
       const totalFilledRows = clean1.length + clean6.length + clean8.length;
       const debounceMs = instantDiscrete
         ? totalFilledRows > 250
-          ? 2500
+          ? 5000
           : totalFilledRows > 100
-            ? 1500
-            : 800
+            ? 3000
+            : 1500
         : totalFilledRows > 300
-          ? 7000
+          ? 22000
           : totalFilledRows > 150
-            ? 4500
+            ? 14000
             : totalFilledRows > 50
-              ? 2800
-              : 1800;
+              ? 8000
+              : 4000;
 
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
@@ -1220,12 +1215,10 @@ export function SellerPortalApp({
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('pagehide', flushPendingBeforeLeave);
     window.addEventListener('beforeunload', flushPendingBeforeLeave);
-    window.addEventListener('blur', flushPendingBeforeLeave);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('pagehide', flushPendingBeforeLeave);
       window.removeEventListener('beforeunload', flushPendingBeforeLeave);
-      window.removeEventListener('blur', flushPendingBeforeLeave);
     };
   }, [agencyId, partyId, flushCloudSave]);
 

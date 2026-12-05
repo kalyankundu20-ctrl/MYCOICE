@@ -29,6 +29,7 @@ import {
   isFirestoreQuotaExceededError,
   popupRedirectResolver,
   recoverFirestoreNetwork,
+  setActiveCloudAudienceCount,
   withNetworkTimeout,
 } from './firebase';
 import {
@@ -1001,6 +1002,15 @@ export default function App() {
   const adminRestoredModeRef = useRef<AdminRestoredArchiveMode | null>(adminRestoredMode);
   adminRestoredModeRef.current = adminRestoredMode;
   const lastRestoredEditSigRef = useRef<string>('');
+  const restoredCloudDirtyRef = useRef<boolean>(false);
+  const restoredCloudFlushTimerRef = useRef<number | null>(null);
+  const pendingRestoredCloudPayloadRef = useRef<{
+    nextHistory: DaySnapshot[];
+    recycleBin: DaySnapshot[];
+    cascadedSnapshots: DaySnapshot[];
+    updatedLiveSellers: Seller[];
+    config: AgencyConfig;
+  } | null>(null);
   const [restoredSyncState, setRestoredSyncState] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const pendingRestoredCloudPromiseRef = useRef<Promise<void> | null>(null);
   const reconciledHistorySigRef = useRef<string>('');
@@ -1739,6 +1749,10 @@ export default function App() {
     const unsubParties = subscribeAdminParties(ownerUid, (parties) => {
       cloudPartiesRef.current = parties;
       setCloudParties(parties);
+      setActiveCloudAudienceCount(
+        parties.filter((p) => p.active !== false && p.role !== 'admin').length,
+        cloudAgentsRef.current.filter((a) => a.active !== false).length
+      );
       gotParties = true;
       markHydrated();
     });
@@ -1758,6 +1772,10 @@ export default function App() {
     const unsubAgents = subscribeAdminAgents(ownerUid, (agents) => {
       cloudAgentsRef.current = agents;
       setCloudAgents(agents);
+      setActiveCloudAudienceCount(
+        cloudPartiesRef.current.filter((p) => p.active !== false && p.role !== 'admin').length,
+        agents.filter((a) => a.active !== false).length
+      );
     });
     const unsubAgentSheets = subscribeAdminAgentSheets(ownerUid, (agentSheets) => {
       agentSheetsSnapshotSeqRef.current += 1;
@@ -3028,7 +3046,7 @@ export default function App() {
           }
           setCloudError(err instanceof Error ? err.message : 'Agency sync error');
         });
-    }, 2500);
+    }, 5000);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -3082,7 +3100,7 @@ export default function App() {
           persistAdminVaultMetaLocal(cloudSession.agencyId, cloudSession.ownerUid);
         })
         .catch(() => {});
-    }, 1000);
+    }, 5000);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -3152,7 +3170,7 @@ export default function App() {
       previewFiltered['6PM'].length +
       previewFiltered['8PM'].length;
     // Ultra-low Firebase quota quiet window: local IndexedDB already saves in <250ms!
-    const debounceMs = totalOwnRows > 2000 ? 120000 : totalOwnRows > 500 ? 90000 : 60000;
+    const debounceMs = totalOwnRows > 2000 ? 180000 : totalOwnRows > 500 ? 120000 : 90000;
 
     let pendingTimer: number | null = null;
     const runLedgerChunkSync = () => {
@@ -3272,7 +3290,7 @@ export default function App() {
           persistAdminVaultMetaLocal(agencyId, ownerUid);
         })
         .catch(() => {});
-    }, 3500);
+    }, 12000);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -4476,12 +4494,12 @@ export default function App() {
       // so heavy 500+ row sheets coalesce rapid edits into 1 compact Firestore write instead of 15+.
       const partyDebounceMs =
         partyRowCount > 350
-          ? 10000
+          ? 30000
           : partyRowCount > 150
-            ? 6500
+            ? 20000
             : partyRowCount > 50
-              ? 4000
-              : 2200;
+              ? 12000
+              : 6000;
 
       partyPushTimersRef.current[party.partyId] = window.setTimeout(() => {
         pushSinglePartyNow(party.partyId);
@@ -4747,10 +4765,10 @@ export default function App() {
       const agentDebounceMs = isRemoteOlderDate
         ? 250
         : agentRowCount > 200
-          ? 6000
+          ? 20000
           : agentRowCount > 60
-            ? 3500
-            : 2000;
+            ? 12000
+            : 6000;
       agentPushTimersRef.current[agent.agentId] = window.setTimeout(() => {
         pushSingleAgentNow(agent.agentId);
       }, agentDebounceMs);
@@ -4861,7 +4879,13 @@ export default function App() {
         });
     };
 
-    timer = window.setTimeout(flushPreviewNow, 8000);
+    const previewTotalRows =
+      (state.entries['1PM']?.length || 0) +
+      (state.entries['6PM']?.length || 0) +
+      (state.entries['8PM']?.length || 0);
+    const previewDebounceMs =
+      previewTotalRows > 500 ? 90000 : previewTotalRows > 150 ? 60000 : 30000;
+    timer = window.setTimeout(flushPreviewNow, previewDebounceMs);
     const onVis = () => {
       if (document.visibilityState === 'hidden' && timer !== null) flushPreviewNow();
     };
@@ -6415,13 +6439,33 @@ export default function App() {
         history: nextHistory,
       }));
 
-      void pushRestoredCascadeToCloud(
+      // Coalesce heavy archive cloud writes (15s quiet window; instant flush on minimize/Back-to-Live)
+      // so editing 25 cells in a 50,000-ticket archive writes ONCE instead of 25 full archive cascades!
+      restoredCloudDirtyRef.current = true;
+      pendingRestoredCloudPayloadRef.current = {
         nextHistory,
-        cur.recycleBin || [],
+        recycleBin: cur.recycleBin || [],
         cascadedSnapshots,
         updatedLiveSellers,
-        cur.config
-      );
+        config: cur.config,
+      };
+      if (restoredCloudFlushTimerRef.current !== null) {
+        window.clearTimeout(restoredCloudFlushTimerRef.current);
+      }
+      restoredCloudFlushTimerRef.current = window.setTimeout(() => {
+        restoredCloudFlushTimerRef.current = null;
+        const payload = pendingRestoredCloudPayloadRef.current;
+        if (!restoredCloudDirtyRef.current || !payload) return;
+        restoredCloudDirtyRef.current = false;
+        pendingRestoredCloudPayloadRef.current = null;
+        void pushRestoredCascadeToCloud(
+          payload.nextHistory,
+          payload.recycleBin,
+          payload.cascadedSnapshots,
+          payload.updatedLiveSellers,
+          payload.config
+        );
+      }, 15000);
     }, 300);
 
     return () => window.clearTimeout(timer);
@@ -6439,26 +6483,72 @@ export default function App() {
     setState,
   ]);
 
+  // Flush any pending Restored Archive cloud edits when app is minimized/closed
+  useEffect(() => {
+    if (!adminRestoredMode) return;
+    const flushRestoredBeforeLeave = () => {
+      if (restoredCloudFlushTimerRef.current !== null) {
+        window.clearTimeout(restoredCloudFlushTimerRef.current);
+        restoredCloudFlushTimerRef.current = null;
+      }
+      const payload = pendingRestoredCloudPayloadRef.current;
+      if (!restoredCloudDirtyRef.current || !payload) return;
+      restoredCloudDirtyRef.current = false;
+      pendingRestoredCloudPayloadRef.current = null;
+      void pushRestoredCascadeToCloud(
+        payload.nextHistory,
+        payload.recycleBin,
+        payload.cascadedSnapshots,
+        payload.updatedLiveSellers,
+        payload.config
+      );
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') flushRestoredBeforeLeave();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', flushRestoredBeforeLeave);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', flushRestoredBeforeLeave);
+    };
+  }, [adminRestoredMode, pushRestoredCascadeToCloud]);
+
   const handleExitAdminRestoredMode = () => {
     if (!adminRestoredMode) return;
     AppSounds.tap();
+    if (restoredCloudFlushTimerRef.current !== null) {
+      window.clearTimeout(restoredCloudFlushTimerRef.current);
+      restoredCloudFlushTimerRef.current = null;
+    }
     const mode = adminRestoredModeRef.current || adminRestoredMode;
     const { liveBackup, liveDate } = mode;
     const cur = latestStateRef.current;
-    const existingSnap = cur.history.find(
-      (h) => (mode.restoredSnapId && h.id === mode.restoredSnapId) || h.date === mode.restoredDate
-    );
-    const editedRestoredSnap = buildExactSnapshotFromState(
-      cur,
-      mode.restoredTrigger || existingSnap?.trigger || 'manual',
-      mode.restoredSnapId || existingSnap?.id,
-      existingSnap?.savedAt
-    );
-    const { nextHistory, updatedLiveSellers, cascadedSnapshots } = cascadeRestoredEdit(
-      editedRestoredSnap,
-      mode,
-      cur.history
-    );
+    const latestWorkingSig = serializeRestoredWorkingSig(cur);
+    const hasUnflushedEdits =
+      restoredCloudDirtyRef.current ||
+      Boolean(lastRestoredEditSigRef.current && latestWorkingSig !== lastRestoredEditSigRef.current);
+    restoredCloudDirtyRef.current = false;
+    pendingRestoredCloudPayloadRef.current = null;
+
+    let nextHistory = cur.history;
+    let updatedLiveSellers = liveBackup.sellers;
+    let cascadedSnapshots: DaySnapshot[] = [];
+    if (hasUnflushedEdits) {
+      const existingSnap = cur.history.find(
+        (h) => (mode.restoredSnapId && h.id === mode.restoredSnapId) || h.date === mode.restoredDate
+      );
+      const editedRestoredSnap = buildExactSnapshotFromState(
+        cur,
+        mode.restoredTrigger || existingSnap?.trigger || 'manual',
+        mode.restoredSnapId || existingSnap?.id,
+        existingSnap?.savedAt
+      );
+      const cascaded = cascadeRestoredEdit(editedRestoredSnap, mode, cur.history);
+      nextHistory = cascaded.nextHistory;
+      updatedLiveSellers = cascaded.updatedLiveSellers;
+      cascadedSnapshots = cascaded.cascadedSnapshots;
+    }
 
     // Clear restored flag FIRST so cloud live sync can resume cleanly on the live date
     lastRestoredEditSigRef.current = '';
@@ -6509,15 +6599,17 @@ export default function App() {
       true
     );
 
-    // Always reconcile & sync the restored date (and any cascaded dates/live Due-Joma)
-    // to all Master/Sub-Master/Seller partyArchives (skips unchanged docs cleanly with 0 wasted writes).
-    void pushRestoredCascadeToCloud(
-      nextHistory,
-      cur.recycleBin || [],
-      cascadedSnapshots,
-      updatedLiveSellers,
-      cur.config
-    );
+    // Only push archive cascade to Firestore if Admin actually edited this restored archive
+    // (0 Firestore reads/writes when merely inspecting a past day!).
+    if (hasUnflushedEdits) {
+      void pushRestoredCascadeToCloud(
+        nextHistory,
+        cur.recycleBin || [],
+        cascadedSnapshots,
+        updatedLiveSellers,
+        cur.config
+      );
+    }
 
     setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
     setSessionHistory({
@@ -8934,7 +9026,10 @@ export default function App() {
           onRestoreSnapshot={handleRestoreSnapshot}
           onArchiveNow={() => performArchiveAndRollover('manual')}
           onOpenArchiveSheet={() => setActiveTab('Archive')}
-          activePhonesCount={cloudParties.filter((p) => p.active !== false).length}
+          activePhonesCount={
+            cloudParties.filter((p) => p.active !== false && p.role !== 'admin').length +
+            cloudAgents.filter((a) => a.active !== false).length
+          }
           cloudError={cloudError}
         />
       )}

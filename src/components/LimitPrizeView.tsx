@@ -44,13 +44,13 @@ export const LimitPrizeView = memo(function LimitPrizeView({
         <table className="w-full table-fixed border-collapse">
           <thead>
             <tr className="bg-gradient-to-r from-rose-900 via-rose-800 to-red-800 text-rose-50 text-[9px] sm:text-xs font-bold uppercase tracking-normal sm:tracking-[0.03em]">
-              <th className="w-[10%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-left border-r border-white/10 truncate">TIME</th>
+              <th className="w-[10%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">TIME</th>
               <th className="w-[20%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">NUMBER</th>
               <th className="w-[10%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">RANK</th>
               <th className="w-[10%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">ITEM</th>
-              <th className="w-[16%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-right border-r border-white/10 truncate">PRIZE</th>
-              <th className="w-[14%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-right border-r border-white/10 truncate">VC</th>
-              <th className="w-[20%] px-1 sm:px-3 py-2.5 sm:py-3 text-right truncate">TOTAL</th>
+              <th className="w-[16%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">PRIZE</th>
+              <th className="w-[14%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">VC</th>
+              <th className="w-[20%] px-1 sm:px-3 py-2.5 sm:py-3 text-center truncate">TOTAL</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200/80 dark:divide-slate-700/45 text-slate-950 dark:text-slate-100 text-[10.5px] sm:text-[13.5px] font-mono-tabular">
@@ -71,7 +71,7 @@ export const LimitPrizeView = memo(function LimitPrizeView({
                     } hover:bg-rose-50/35 dark:hover:bg-rose-500/15 align-middle`;
                     const rowCells = (
                       <>
-                        <td className="px-1 sm:px-2.5 py-2.5 sm:py-3 font-sans font-bold text-slate-600 dark:text-slate-300 border-r border-slate-200/70 dark:border-slate-700/45 truncate">
+                        <td className="px-1 sm:px-2.5 py-2.5 sm:py-3 text-center font-sans font-bold text-slate-600 dark:text-slate-300 border-r border-slate-200/70 dark:border-slate-700/45 truncate">
                           {row.time}
                         </td>
                         <td className="px-1 sm:px-2.5 py-2.5 sm:py-3 text-center font-extrabold text-[var(--kk-brand)] dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/45">
@@ -90,13 +90,13 @@ export const LimitPrizeView = memo(function LimitPrizeView({
                         <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-extrabold text-rose-700 dark:text-rose-400 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
                           {row.item}
                         </td>
-                        <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-right font-semibold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
+                        <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-semibold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
                           {formatINR(row.prize)}
                         </td>
-                        <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-right font-semibold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
+                        <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-semibold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
                           {formatINR(row.vc)}
                         </td>
-                        <td className="px-1 sm:px-3 py-2.5 sm:py-3 text-right font-extrabold text-slate-950 dark:text-white tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
+                        <td className="px-1 sm:px-3 py-2.5 sm:py-3 text-center font-extrabold text-slate-950 dark:text-white tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
                           {formatINR(row.total)}
                         </td>
                       </>
@@ -158,7 +158,7 @@ export const LimitPrizeView = memo(function LimitPrizeView({
                         </button>
                       </div>
                     </td>
-                    <td colSpan={3} className="px-2 sm:px-3.5 py-2 text-right font-mono-tabular font-extrabold text-slate-950 dark:text-white whitespace-nowrap">
+                    <td colSpan={3} className="px-2 sm:px-3.5 py-2 text-center font-mono-tabular font-extrabold text-slate-950 dark:text-white whitespace-nowrap">
                       {group.sessionId} ₹{formatINR(group.sessionTotal)}
                     </td>
                   </tr>
@@ -169,10 +169,10 @@ export const LimitPrizeView = memo(function LimitPrizeView({
           {groups.length > 0 && (
             <tfoot>
               <tr className="kk-table-head text-white font-extrabold text-[10.5px] sm:text-[13.5px]">
-                <td colSpan={4} className="px-2 sm:px-3.5 py-2.5 sm:py-3 text-left uppercase tracking-wider truncate">
+                <td colSpan={4} className="px-2 sm:px-3.5 py-2.5 sm:py-3 text-center uppercase tracking-wider truncate">
                   GRAND TOTAL
                 </td>
-                <td colSpan={3} className="px-2 sm:px-3.5 py-2.5 sm:py-3 text-right font-mono-tabular whitespace-nowrap">
+                <td colSpan={3} className="px-2 sm:px-3.5 py-2.5 sm:py-3 text-center font-mono-tabular whitespace-nowrap">
                   ₹{formatINR(grandTotal)}
                 </td>
               </tr>

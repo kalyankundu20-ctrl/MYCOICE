@@ -1650,32 +1650,32 @@ export function ArchiveView({
                                     align="left"
                                   />
                                 </th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">MOR</th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">DAY</th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">EVE</th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">SOLD</th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">Bill</th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">Prize</th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">Fresh</th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">Joma</th>
-                                <th className="px-2.5 py-2.5 text-right border-r border-white/10">Due</th>
-                                <th className="px-2.5 py-2.5 text-right">Total</th>
+                                <th className="px-2.5 py-2.5 text-center border-r border-white/10">MOR</th>
+                                <th className="px-2.5 py-2.5 text-center border-r border-white/10">DAY</th>
+                                <th className="px-2.5 py-2.5 text-center border-r border-white/10">EVE</th>
+                                <th className="px-2.5 py-2.5 text-center border-r border-white/10">SOLD</th>
+                                <th className="px-2.5 py-2.5 text-center border-r border-white/10">Bill</th>
+                                <th className="px-2.5 py-2.5 text-center border-r border-white/10">Prize</th>
+                                <th className="px-2.5 py-2.5 text-center border-r border-white/10">Fresh</th>
+                                <th className="px-2.5 py-2.5 text-center border-r border-white/10">Joma</th>
+                                <th className="px-2.5 py-2.5 text-center border-r border-white/10">Due</th>
+                                <th className="px-2.5 py-2.5 text-center">Total</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-200/80 dark:divide-slate-700/50 font-mono-tabular text-slate-950 dark:text-slate-100">
                               {visibleSummaries.map((s) => (
                                 <tr key={s.name} className="even:bg-slate-50/55 dark:even:bg-slate-800/40 odd:bg-white dark:odd:bg-[#0B1528]/90 hover:bg-indigo-50/35 dark:hover:bg-teal-500/12 transition-colors">
-                                  <td className="px-2.5 py-2 font-sans font-bold text-slate-900 dark:text-white border-r border-slate-200/70 dark:border-slate-700/50">
+                                  <td className="px-2.5 py-2 text-center font-sans font-bold text-slate-900 dark:text-white border-r border-slate-200/70 dark:border-slate-700/50">
                                     {s.name}
                                   </td>
-                                  <td className="px-2.5 py-2 text-right font-bold text-slate-900 dark:text-slate-100 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.mor)}</td>
-                                  <td className="px-2.5 py-2 text-right font-bold text-slate-900 dark:text-slate-100 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.day)}</td>
-                                  <td className="px-2.5 py-2 text-right font-bold text-slate-900 dark:text-slate-100 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.eve)}</td>
-                                  <td className="px-2.5 py-2 text-right font-bold dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.sold)}</td>
-                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.bill)}</td>
-                                  <td className="px-2.5 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-300 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.prizeTotal)}</td>
+                                  <td className="px-2.5 py-2 text-center font-bold text-slate-900 dark:text-slate-100 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.mor)}</td>
+                                  <td className="px-2.5 py-2 text-center font-bold text-slate-900 dark:text-slate-100 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.day)}</td>
+                                  <td className="px-2.5 py-2 text-center font-bold text-slate-900 dark:text-slate-100 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.eve)}</td>
+                                  <td className="px-2.5 py-2 text-center font-bold dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.sold)}</td>
+                                  <td className="px-2.5 py-2 text-center border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.bill)}</td>
+                                  <td className="px-2.5 py-2 text-center font-semibold text-emerald-700 dark:text-emerald-300 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.prizeTotal)}</td>
                                   <td
-                                    className={`px-2.5 py-2 text-right font-bold border-r border-slate-200/70 dark:border-slate-700/50 ${
+                                    className={`px-2.5 py-2 text-center font-bold border-r border-slate-200/70 dark:border-slate-700/50 ${
                                       s.fresh > 0
                                         ? 'text-emerald-700 dark:text-emerald-300'
                                         : s.fresh < 0
@@ -1685,10 +1685,10 @@ export function ArchiveView({
                                   >
                                     ₹{formatINR(s.fresh)}
                                   </td>
-                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.joma)}</td>
-                                  <td className="px-2.5 py-2 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.due)}</td>
+                                  <td className="px-2.5 py-2 text-center border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.joma)}</td>
+                                  <td className="px-2.5 py-2 text-center border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.due)}</td>
                                   <td
-                                    className={`px-2.5 py-2 text-right font-bold ${
+                                    className={`px-2.5 py-2 text-center font-bold ${
                                       s.total > 0
                                         ? 'text-emerald-700 dark:text-emerald-300'
                                         : s.total < 0
@@ -1703,15 +1703,15 @@ export function ArchiveView({
                             </tbody>
                             <tfoot>
                               <tr className="kk-table-head text-white font-bold font-mono-tabular">
-                                <td className="px-2.5 py-2.5 font-sans uppercase tracking-wider border-r border-white/10">TOTAL</td>
-                                <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(sellerTotals.mor)}</td>
-                                <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(sellerTotals.day)}</td>
-                                <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(sellerTotals.eve)}</td>
-                                <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(sellerTotals.sold)}</td>
-                                <td className="px-2.5 py-2.5 text-right border-r border-white/10">₹{formatINR(sellerTotals.bill)}</td>
-                                <td className="px-2.5 py-2.5 text-right text-emerald-300 border-r border-white/10">₹{formatINR(sellerTotals.prizeTotal)}</td>
+                                <td className="px-2.5 py-2.5 text-center font-sans uppercase tracking-wider border-r border-white/10">TOTAL</td>
+                                <td className="px-2.5 py-2.5 text-center border-r border-white/10">{formatINR(sellerTotals.mor)}</td>
+                                <td className="px-2.5 py-2.5 text-center border-r border-white/10">{formatINR(sellerTotals.day)}</td>
+                                <td className="px-2.5 py-2.5 text-center border-r border-white/10">{formatINR(sellerTotals.eve)}</td>
+                                <td className="px-2.5 py-2.5 text-center border-r border-white/10">{formatINR(sellerTotals.sold)}</td>
+                                <td className="px-2.5 py-2.5 text-center border-r border-white/10">₹{formatINR(sellerTotals.bill)}</td>
+                                <td className="px-2.5 py-2.5 text-center text-emerald-300 border-r border-white/10">₹{formatINR(sellerTotals.prizeTotal)}</td>
                                 <td
-                                  className={`px-2.5 py-2.5 text-right border-r border-white/10 ${
+                                  className={`px-2.5 py-2.5 text-center border-r border-white/10 ${
                                     sellerTotals.fresh > 0
                                       ? 'text-emerald-300'
                                       : sellerTotals.fresh < 0
@@ -1721,10 +1721,10 @@ export function ArchiveView({
                                 >
                                   ₹{formatINR(sellerTotals.fresh)}
                                 </td>
-                                <td className="px-2.5 py-2.5 text-right border-r border-white/10">₹{formatINR(sellerTotals.joma)}</td>
-                                <td className="px-2.5 py-2.5 text-right border-r border-white/10">₹{formatINR(sellerTotals.due)}</td>
+                                <td className="px-2.5 py-2.5 text-center border-r border-white/10">₹{formatINR(sellerTotals.joma)}</td>
+                                <td className="px-2.5 py-2.5 text-center border-r border-white/10">₹{formatINR(sellerTotals.due)}</td>
                                 <td
-                                  className={`px-2.5 py-2.5 text-right ${
+                                  className={`px-2.5 py-2.5 text-center ${
                                     sellerTotals.total > 0
                                       ? 'text-emerald-300'
                                       : sellerTotals.total < 0

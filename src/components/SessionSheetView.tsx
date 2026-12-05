@@ -403,7 +403,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
         <div className="relative min-h-[34px] sm:min-h-[36px] flex items-center">
           <span
             aria-hidden="true"
-            className={`block w-full px-1 sm:pl-1.5 sm:pr-5 py-1 text-[11px] sm:text-xs leading-[1.2] whitespace-normal break-words pointer-events-none ${
+            className={`block w-full px-1 sm:px-3.5 py-1 text-center text-[11px] sm:text-xs leading-[1.2] whitespace-normal break-words pointer-events-none ${
               isAutofilled
                 ? 'text-slate-400 dark:text-sky-300/75 font-semibold'
                 : row.name
@@ -1445,9 +1445,71 @@ export const SessionSheetView = memo(function SessionSheetView({
     return false;
   }, []);
 
+  // Stable Search Lock: once a search query matches rows, lock those row IDs in their exact order
+  // until the user clears or changes the search query. Editing a searched number NEVER makes the row
+  // jump up/down or vanish mid-edit!
+  const pinnedSearchOrderRef = useRef<{ key: string; ids: string[] }>({ key: '', ids: [] });
+  const stableMatchedRowIds = useMemo(() => {
+    const pinKey = `${sessionId}::${statusFilter}::${trimmedSearch}`;
+    if (!trimmedSearch) {
+      pinnedSearchOrderRef.current = { key: pinKey, ids: [] };
+      return [] as string[];
+    }
+    const prevIds =
+      pinnedSearchOrderRef.current.key === pinKey ? pinnedSearchOrderRef.current.ids : [];
+    const existingRowIds = new Set<string>();
+    for (let i = 0; i < computation.rows.length; i++) {
+      existingRowIds.add(computation.rows[i].id);
+    }
+
+    const nextIds: string[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < prevIds.length; i++) {
+      const id = prevIds[i];
+      if (existingRowIds.has(id) && !seen.has(id)) {
+        nextIds.push(id);
+        seen.add(id);
+      }
+    }
+
+    const q = trimmedSearch.toLowerCase();
+    for (let i = 0; i < computation.rows.length; i++) {
+      const r = computation.rows[i];
+      if (seen.has(r.id)) continue;
+      if (
+        statusFilter === 'overlimit' &&
+        r.statusType !== 'overlimit' &&
+        !(r.overLimitBreakdowns && r.overLimitBreakdowns.length > 0)
+      ) {
+        continue;
+      }
+      const matches = isNumberSearch
+        ? rowMatchesNumberQuery(r, q)
+        : r.resolvedName.toLowerCase().includes(q) ||
+          r.name.toLowerCase().includes(q) ||
+          r.item.toLowerCase().includes(q) ||
+          r.start.toLowerCase().includes(q) ||
+          r.end.toLowerCase().includes(q) ||
+          r.limitStatus.toLowerCase().includes(q);
+      if (matches) {
+        nextIds.push(r.id);
+        seen.add(r.id);
+      }
+    }
+
+    pinnedSearchOrderRef.current = { key: pinKey, ids: nextIds };
+    return nextIds;
+  }, [sessionId, statusFilter, trimmedSearch, isNumberSearch, computation.rows, rowMatchesNumberQuery]);
+
+  const stableMatchedIdSet = useMemo(() => new Set(stableMatchedRowIds), [stableMatchedRowIds]);
+
   const baseFilteredRows = useMemo(
     () =>
       computation.rows.filter((r) => {
+        // Keep any row already matched by the active search visible while user edits it
+        if (trimmedSearch && stableMatchedIdSet.has(r.id)) {
+          return true;
+        }
         if (
           statusFilter === 'overlimit' &&
           r.statusType !== 'overlimit' &&
@@ -1469,20 +1531,24 @@ export const SessionSheetView = memo(function SessionSheetView({
 
         return textMatch;
       }),
-    [computation.rows, statusFilter, trimmedSearch, isNumberSearch]
+    [computation.rows, statusFilter, trimmedSearch, isNumberSearch, stableMatchedIdSet]
   );
 
   const baseMatchedRowIndices = useMemo(() => {
-    if (!isNumberSearch) return [] as number[];
-    const q = trimmedSearch.toLowerCase();
-    const indices: number[] = [];
+    if (!isNumberSearch || stableMatchedRowIds.length === 0) return [] as number[];
+    const idxById = new Map<string, number>();
     for (let i = 0; i < baseFilteredRows.length; i++) {
-      if (rowMatchesNumberQuery(baseFilteredRows[i], q)) {
-        indices.push(i);
+      idxById.set(baseFilteredRows[i].id, i);
+    }
+    const indices: number[] = [];
+    for (let i = 0; i < stableMatchedRowIds.length; i++) {
+      const idx = idxById.get(stableMatchedRowIds[i]);
+      if (idx !== undefined) {
+        indices.push(idx);
       }
     }
     return indices;
-  }, [isNumberSearch, trimmedSearch, baseFilteredRows, rowMatchesNumberQuery]);
+  }, [isNumberSearch, stableMatchedRowIds, baseFilteredRows]);
 
   const safeMatchIdx =
     baseMatchedRowIndices.length > 0 ? Math.min(activeMatchIdx, baseMatchedRowIndices.length - 1) : 0;
@@ -1509,7 +1575,8 @@ export const SessionSheetView = memo(function SessionSheetView({
     isNumberSearch && baseMatchedRowIndices.length > 0 && !searchShowContext;
 
   // When a searched number is found, place ALL matching rows right at the TOP of the table/cards
-  // (with the active match first) so it is immediately visible under the header without scrolling.
+  // (with the active match first) so it is immediately visible under the header without scrolling,
+  // and keep every matched row frozen in its exact slot while editing!
   const filteredRows = useMemo(() => {
     if (!isPinnedSearchTop) return baseFilteredRows;
     const matchedOrdered: ComputedTicketRow[] = [];
@@ -1852,8 +1919,16 @@ export const SessionSheetView = memo(function SessionSheetView({
   );
 
   // When matches are pinned at the top of the table, ensure virtualWindow includes index 0 immediately
+  // (never yank the viewport while the user is actively editing an input inside the table!)
   useEffect(() => {
     if (!isPinnedSearchTop) return;
+    if (
+      tbodyRef.current &&
+      document.activeElement &&
+      tbodyRef.current.contains(document.activeElement)
+    ) {
+      return;
+    }
     const nextEnd = Math.min(Math.max(0, filteredRows.length - 1), 60);
     if (virtualRangeRef.current.startIdx !== 0) {
       const next = { startIdx: 0, endIdx: nextEnd };
@@ -1865,6 +1940,13 @@ export const SessionSheetView = memo(function SessionSheetView({
   // When user switches to context view (showing upar/niche surrounding rows), scroll the match cleanly to the top
   useEffect(() => {
     if (!isNumberSearch || !activeMatchedRowId || !searchShowContext) return;
+    if (
+      tbodyRef.current &&
+      document.activeElement &&
+      tbodyRef.current.contains(document.activeElement)
+    ) {
+      return;
+    }
     const raf = window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
         scrollMatchedRowIntoPosition(2, false, activeMatchOriginalIdx);

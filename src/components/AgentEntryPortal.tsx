@@ -795,17 +795,17 @@ export function AgentEntryPortal({
       const totalRows = clean1.length + clean6.length + clean8.length;
       const debounceMs = instantDiscrete
         ? totalRows > 250
-          ? 2500
+          ? 5000
           : totalRows > 100
-            ? 1500
-            : 800
+            ? 3000
+            : 1500
         : totalRows > 300
-          ? 7000
+          ? 22000
           : totalRows > 150
-            ? 4500
+            ? 14000
             : totalRows > 50
-              ? 2800
-              : 1800;
+              ? 8000
+              : 4000;
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
         void flushCloudSave(latestEntriesRef.current, changedSessionId);
@@ -856,12 +856,10 @@ export function AgentEntryPortal({
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('pagehide', flushPendingBeforeLeave);
     window.addEventListener('beforeunload', flushPendingBeforeLeave);
-    window.addEventListener('blur', flushPendingBeforeLeave);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('pagehide', flushPendingBeforeLeave);
       window.removeEventListener('beforeunload', flushPendingBeforeLeave);
-      window.removeEventListener('blur', flushPendingBeforeLeave);
     };
   }, [agencyId, agentId, flushCloudSave]);
 
@@ -1544,16 +1542,16 @@ export function AgentEntryPortal({
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                  <table className="w-full text-center border-collapse text-xs sm:text-sm">
                     <thead className="bg-slate-100/90 dark:bg-[#132345] text-slate-700 dark:text-slate-200 text-[11px] sm:text-xs font-extrabold uppercase tracking-wide border-b border-slate-200 dark:border-slate-700/80">
                       <tr>
-                        <th className="sticky left-0 z-10 bg-slate-100 dark:bg-[#132345] px-3.5 py-2.5">
+                        <th className="sticky left-0 z-10 bg-slate-100 dark:bg-[#132345] px-3.5 py-2.5 text-center">
                           NAME
                         </th>
-                        <th className="px-3 py-2.5 text-right">MOR</th>
-                        <th className="px-3 py-2.5 text-right">DAY</th>
-                        <th className="px-3 py-2.5 text-right">EVE</th>
-                        <th className="px-3.5 py-2.5 text-right">SOLD</th>
+                        <th className="px-3 py-2.5 text-center">MOR</th>
+                        <th className="px-3 py-2.5 text-center">DAY</th>
+                        <th className="px-3 py-2.5 text-center">EVE</th>
+                        <th className="px-3.5 py-2.5 text-center">SOLD</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200/80 dark:divide-slate-700/50">
@@ -1572,19 +1570,19 @@ export function AgentEntryPortal({
                             key={row.name}
                             className="bg-white/60 dark:bg-[#0B172F]/60 hover:bg-slate-50 dark:hover:bg-white/5 transition-colors"
                           >
-                            <td className="sticky left-0 z-10 bg-white/95 dark:bg-[#0B172F]/95 px-3.5 py-2.5 font-extrabold text-slate-950 dark:text-white whitespace-nowrap">
+                            <td className="sticky left-0 z-10 bg-white/95 dark:bg-[#0B172F]/95 px-3.5 py-2.5 text-center font-extrabold text-slate-950 dark:text-white whitespace-nowrap">
                               {row.name}
                             </td>
-                            <td className="px-3 py-2.5 text-right font-mono-tabular font-bold text-amber-600 dark:text-amber-400">
+                            <td className="px-3 py-2.5 text-center font-mono-tabular font-bold text-amber-600 dark:text-amber-400">
                               {formatINR(row.mor)}
                             </td>
-                            <td className="px-3 py-2.5 text-right font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
+                            <td className="px-3 py-2.5 text-center font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
                               {formatINR(row.day)}
                             </td>
-                            <td className="px-3 py-2.5 text-right font-mono-tabular font-bold text-emerald-700 dark:text-emerald-400">
+                            <td className="px-3 py-2.5 text-center font-mono-tabular font-bold text-emerald-700 dark:text-emerald-400">
                               {formatINR(row.eve)}
                             </td>
-                            <td className="px-3.5 py-2.5 text-right font-mono-tabular font-extrabold text-sky-700 dark:text-sky-300">
+                            <td className="px-3.5 py-2.5 text-center font-mono-tabular font-extrabold text-sky-700 dark:text-sky-300">
                               {formatINR(row.sold)}
                             </td>
                           </tr>
@@ -1594,19 +1592,19 @@ export function AgentEntryPortal({
                     {agentSellerDashboard.rows.length > 0 && (
                       <tfoot className="bg-slate-100/95 dark:bg-[#15284D] border-t-2 border-slate-300 dark:border-slate-600/80 font-extrabold">
                         <tr>
-                          <td className="sticky left-0 z-10 bg-slate-100 dark:bg-[#15284D] px-3.5 py-2.5 text-slate-950 dark:text-white whitespace-nowrap">
+                          <td className="sticky left-0 z-10 bg-slate-100 dark:bg-[#15284D] px-3.5 py-2.5 text-center text-slate-950 dark:text-white whitespace-nowrap">
                             TOTAL ({agentSellerDashboard.rows.length})
                           </td>
-                          <td className="px-3 py-2.5 text-right font-mono-tabular text-amber-600 dark:text-amber-400">
+                          <td className="px-3 py-2.5 text-center font-mono-tabular text-amber-600 dark:text-amber-400">
                             {formatINR(agentSellerDashboard.totals.mor)}
                           </td>
-                          <td className="px-3 py-2.5 text-right font-mono-tabular text-slate-950 dark:text-white">
+                          <td className="px-3 py-2.5 text-center font-mono-tabular text-slate-950 dark:text-white">
                             {formatINR(agentSellerDashboard.totals.day)}
                           </td>
-                          <td className="px-3 py-2.5 text-right font-mono-tabular text-emerald-700 dark:text-emerald-400">
+                          <td className="px-3 py-2.5 text-center font-mono-tabular text-emerald-700 dark:text-emerald-400">
                             {formatINR(agentSellerDashboard.totals.eve)}
                           </td>
-                          <td className="px-3.5 py-2.5 text-right font-mono-tabular text-sky-700 dark:text-sky-300">
+                          <td className="px-3.5 py-2.5 text-center font-mono-tabular text-sky-700 dark:text-sky-300">
                             {formatINR(agentSellerDashboard.totals.sold)}
                           </td>
                         </tr>
@@ -1668,33 +1666,33 @@ export function AgentEntryPortal({
                       </div>
                     ) : (
                       <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-[#0D1A32]">
-                        <table className="w-full text-left border-collapse text-[11px]">
+                        <table className="w-full text-center border-collapse text-[11px]">
                           <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 font-extrabold uppercase">
                             <tr>
-                              <th className="px-2.5 py-1.5">Seller</th>
-                              <th className="px-2 py-1.5">Item</th>
-                              <th className="px-2 py-1.5">Numbers</th>
-                              <th className="px-2 py-1.5 text-right">Qty</th>
-                              <th className="px-2.5 py-1.5 text-right">By</th>
+                              <th className="px-2.5 py-1.5 text-center">Seller</th>
+                              <th className="px-2 py-1.5 text-center">Item</th>
+                              <th className="px-2 py-1.5 text-center">Numbers</th>
+                              <th className="px-2 py-1.5 text-center">Qty</th>
+                              <th className="px-2.5 py-1.5 text-center">By</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono-tabular">
                             {filteredTeamRows.slice(0, 250).map((row, idx) => (
                               <tr key={`${row.name}-${row.item}-${row.start}-${idx}`} className="hover:bg-slate-50 dark:hover:bg-white/5">
-                                <td className="px-2.5 py-1 font-sans font-bold text-slate-900 dark:text-slate-100">
+                                <td className="px-2.5 py-1 text-center font-sans font-bold text-slate-900 dark:text-slate-100">
                                   {row.name || '—'}
                                 </td>
-                                <td className="px-2 py-1 font-bold text-indigo-700 dark:text-teal-300">
+                                <td className="px-2 py-1 text-center font-bold text-indigo-700 dark:text-teal-300">
                                   {row.item || '—'}
                                 </td>
-                                <td className="px-2 py-1 text-slate-800 dark:text-slate-200">
+                                <td className="px-2 py-1 text-center text-slate-800 dark:text-slate-200">
                                   {row.start}
                                   {row.end && row.end !== row.start ? `-${row.end}` : ''}
                                 </td>
-                                <td className="px-2 py-1 text-right font-bold text-slate-900 dark:text-white">
+                                <td className="px-2 py-1 text-center font-bold text-slate-900 dark:text-white">
                                   {row.qty}
                                 </td>
-                                <td className="px-2.5 py-1 text-right font-sans">
+                                <td className="px-2.5 py-1 text-center font-sans">
                                   <span
                                     className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
                                       row.source === 'sl'

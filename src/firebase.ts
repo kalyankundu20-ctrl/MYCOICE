@@ -466,7 +466,7 @@ export function detectFirestoreQuotaType(errOrMessage: unknown): FirestoreQuotaE
 // (aligned with Google Cloud's Pacific Midnight daily reset window).
 let firestoreQuotaCooldownUntil = 0;
 
-export const FIRESTORE_FREE_DAILY_WRITE_LIMIT = 20_000;
+export const FIRESTORE_FREE_DAILY_WRITE_LIMIT = 40_000;
 export const FIRESTORE_FREE_DAILY_READ_LIMIT = 50_000;
 const FIRESTORE_USAGE_STORAGE_KEY = 'kk_firestore_daily_usage_v1';
 
@@ -481,6 +481,15 @@ export type FirestoreWriteSource =
   | 'presence'
   | 'other';
 
+export type FirestoreReadSource =
+  | 'sheets'
+  | 'agentSheets'
+  | 'agentSync'
+  | 'archives'
+  | 'vault'
+  | 'agency'
+  | 'other';
+
 export interface FirestoreDailyUsage {
   quotaDatePst: string;
   writeUnits: number;
@@ -489,10 +498,49 @@ export interface FirestoreDailyUsage {
   readOps: number;
   firstActivityAt: number;
   lastActivityAt: number;
+  lastReadAt?: number;
+  lastReadDelta?: number;
+  lastReadSource?: FirestoreReadSource;
+  lastWriteAt?: number;
+  lastWriteDelta?: number;
+  lastWriteSource?: FirestoreWriteSource;
   quotaExhausted: boolean;
   quotaExhaustedAt: number;
   quotaExhaustedReason?: FirestoreQuotaExhaustedReason;
   bySource: Partial<Record<FirestoreWriteSource, number>>;
+  readsBySource: Partial<Record<FirestoreReadSource, number>>;
+}
+
+// Live connected audience count (Active Seller/Master IDs + Share Admin IDs) reported by Admin App
+// so real-time onSnapshot fan-out pushes are accounted for immediately at 0 extra Firestore cost.
+let activeAudiencePartyCount = 0;
+let activeAudienceAgentCount = 0;
+
+export function setActiveCloudAudienceCount(partyCount: number, agentCount = 0): void {
+  activeAudiencePartyCount = Math.max(0, Math.min(200, Math.floor(Number(partyCount) || 0)));
+  activeAudienceAgentCount = Math.max(0, Math.min(50, Math.floor(Number(agentCount) || 0)));
+}
+
+export function getActiveCloudAudienceCount(): { parties: number; agents: number; total: number } {
+  return {
+    parties: activeAudiencePartyCount,
+    agents: activeAudienceAgentCount,
+    total: activeAudiencePartyCount + activeAudienceAgentCount,
+  };
+}
+
+/**
+ * Estimates the serialized Firestore Enterprise document byte size (including document path/field
+ * overhead) so 4 KiB read units and 1 KiB write units match real Cloud Firestore billing closely.
+ */
+export function estimateFirestoreDocBytes(data: unknown, overheadBytes = 512): number {
+  if (data === null || data === undefined) return overheadBytes;
+  try {
+    const json = JSON.stringify(data);
+    return Math.max(overheadBytes, Math.round(json.length * 1.15) + overheadBytes);
+  } catch {
+    return overheadBytes * 4;
+  }
 }
 
 export interface FirestoreQuotaResetInfo {
@@ -588,6 +636,15 @@ function createEmptyDailyUsage(quotaDatePst: string): FirestoreDailyUsage {
     quotaExhausted: false,
     quotaExhaustedAt: 0,
     bySource: {},
+    readsBySource: {},
+  };
+}
+
+function cloneUsageSnapshot(usage: FirestoreDailyUsage): FirestoreDailyUsage {
+  return {
+    ...usage,
+    bySource: { ...(usage.bySource || {}) },
+    readsBySource: { ...(usage.readsBySource || {}) },
   };
 }
 
@@ -596,7 +653,21 @@ const usageListeners = new Set<(usage: FirestoreDailyUsage) => void>();
 let usagePersistTimer: number | null = null;
 
 function notifyUsageListeners(usage: FirestoreDailyUsage): void {
-  usageListeners.forEach((fn) => fn(usage));
+  const copy = cloneUsageSnapshot(usage);
+  usageListeners.forEach((fn) => fn(copy));
+}
+
+function flushUsagePersistNow(): void {
+  if (typeof window === 'undefined' || !cachedDailyUsage) return;
+  if (usagePersistTimer !== null) {
+    window.clearTimeout(usagePersistTimer);
+    usagePersistTimer = null;
+  }
+  try {
+    window.localStorage.setItem(FIRESTORE_USAGE_STORAGE_KEY, JSON.stringify(cachedDailyUsage));
+  } catch {
+    // Ignore storage restrictions
+  }
 }
 
 function scheduleUsagePersist(): void {
@@ -610,54 +681,95 @@ function scheduleUsagePersist(): void {
     } catch {
       // Ignore storage restrictions
     }
-  }, 800);
+  }, 150);
+}
+
+function parseStoredDailyUsage(raw: string | null, quotaDatePst: string): FirestoreDailyUsage | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<FirestoreDailyUsage>;
+    if (!parsed || parsed.quotaDatePst !== quotaDatePst) return null;
+    const parsedBySource: Partial<Record<FirestoreWriteSource, number>> = {};
+    if (parsed.bySource && typeof parsed.bySource === 'object') {
+      for (const [k, v] of Object.entries(parsed.bySource)) {
+        const num = Math.max(0, Math.floor(Number(v) || 0));
+        if (num > 0) parsedBySource[k as FirestoreWriteSource] = num;
+      }
+    }
+    const parsedReadsBySource: Partial<Record<FirestoreReadSource, number>> = {};
+    if (parsed.readsBySource && typeof parsed.readsBySource === 'object') {
+      for (const [k, v] of Object.entries(parsed.readsBySource)) {
+        const num = Math.max(0, Math.floor(Number(v) || 0));
+        if (num > 0) parsedReadsBySource[k as FirestoreReadSource] = num;
+      }
+    }
+    const rawReason = parsed.quotaExhaustedReason;
+    const quotaExhaustedReason: FirestoreQuotaExhaustedReason | undefined =
+      rawReason === 'read' || rawReason === 'write' || rawReason === 'unknown'
+        ? rawReason
+        : undefined;
+    return {
+      quotaDatePst,
+      writeUnits: Math.max(0, Math.floor(Number(parsed.writeUnits) || 0)),
+      writeOps: Math.max(0, Math.floor(Number(parsed.writeOps) || 0)),
+      readUnits: Math.max(0, Math.floor(Number(parsed.readUnits) || 0)),
+      readOps: Math.max(0, Math.floor(Number(parsed.readOps) || 0)),
+      firstActivityAt: Number(parsed.firstActivityAt) || 0,
+      lastActivityAt: Number(parsed.lastActivityAt) || 0,
+      ...(Number(parsed.lastReadAt) > 0 ? { lastReadAt: Number(parsed.lastReadAt) } : {}),
+      ...(Number(parsed.lastReadDelta) > 0 ? { lastReadDelta: Number(parsed.lastReadDelta) } : {}),
+      ...(parsed.lastReadSource ? { lastReadSource: parsed.lastReadSource } : {}),
+      ...(Number(parsed.lastWriteAt) > 0 ? { lastWriteAt: Number(parsed.lastWriteAt) } : {}),
+      ...(Number(parsed.lastWriteDelta) > 0 ? { lastWriteDelta: Number(parsed.lastWriteDelta) } : {}),
+      ...(parsed.lastWriteSource ? { lastWriteSource: parsed.lastWriteSource } : {}),
+      quotaExhausted: Boolean(parsed.quotaExhausted),
+      quotaExhaustedAt: Number(parsed.quotaExhaustedAt) || 0,
+      ...(quotaExhaustedReason ? { quotaExhaustedReason } : {}),
+      bySource: parsedBySource,
+      readsBySource: parsedReadsBySource,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Keep usage in sync instantly across browser tabs & flush before mobile background/unload
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (ev) => {
+    if (ev.key !== FIRESTORE_USAGE_STORAGE_KEY || !ev.newValue) return;
+    const { quotaDatePst } = getFirestoreQuotaResetInfo();
+    const external = parseStoredDailyUsage(ev.newValue, quotaDatePst);
+    if (!external) return;
+    cachedDailyUsage = external;
+    notifyUsageListeners(external);
+  });
+  window.addEventListener('pagehide', flushUsagePersistNow);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushUsagePersistNow();
+      }
+    });
+  }
 }
 
 export function getFirestoreDailyUsage(): FirestoreDailyUsage {
   const { quotaDatePst } = getFirestoreQuotaResetInfo();
   if (cachedDailyUsage && cachedDailyUsage.quotaDatePst === quotaDatePst) {
-    return { ...cachedDailyUsage, bySource: { ...(cachedDailyUsage.bySource || {}) } };
+    return cloneUsageSnapshot(cachedDailyUsage);
   }
   if (typeof window !== 'undefined') {
-    try {
-      const raw = window.localStorage.getItem(FIRESTORE_USAGE_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<FirestoreDailyUsage>;
-        if (parsed && parsed.quotaDatePst === quotaDatePst) {
-          const parsedBySource: Partial<Record<FirestoreWriteSource, number>> = {};
-          if (parsed.bySource && typeof parsed.bySource === 'object') {
-            for (const [k, v] of Object.entries(parsed.bySource)) {
-              const num = Math.max(0, Math.floor(Number(v) || 0));
-              if (num > 0) parsedBySource[k as FirestoreWriteSource] = num;
-            }
-          }
-          const rawReason = parsed.quotaExhaustedReason;
-          const quotaExhaustedReason: FirestoreQuotaExhaustedReason | undefined =
-            rawReason === 'read' || rawReason === 'write' || rawReason === 'unknown'
-              ? rawReason
-              : undefined;
-          cachedDailyUsage = {
-            quotaDatePst,
-            writeUnits: Math.max(0, Math.floor(Number(parsed.writeUnits) || 0)),
-            writeOps: Math.max(0, Math.floor(Number(parsed.writeOps) || 0)),
-            readUnits: Math.max(0, Math.floor(Number(parsed.readUnits) || 0)),
-            readOps: Math.max(0, Math.floor(Number(parsed.readOps) || 0)),
-            firstActivityAt: Number(parsed.firstActivityAt) || 0,
-            lastActivityAt: Number(parsed.lastActivityAt) || 0,
-            quotaExhausted: Boolean(parsed.quotaExhausted),
-            quotaExhaustedAt: Number(parsed.quotaExhaustedAt) || 0,
-            ...(quotaExhaustedReason ? { quotaExhaustedReason } : {}),
-            bySource: parsedBySource,
-          };
-          return { ...cachedDailyUsage, bySource: { ...parsedBySource } };
-        }
-      }
-    } catch {
-      // Ignore parse error
+    const restored = parseStoredDailyUsage(
+      window.localStorage.getItem(FIRESTORE_USAGE_STORAGE_KEY),
+      quotaDatePst
+    );
+    if (restored) {
+      cachedDailyUsage = restored;
+      return cloneUsageSnapshot(restored);
     }
   }
   cachedDailyUsage = createEmptyDailyUsage(quotaDatePst);
-  return { ...cachedDailyUsage, bySource: {} };
+  return cloneUsageSnapshot(cachedDailyUsage);
 }
 
 export function recordFirestoreWriteUnits(
@@ -666,7 +778,10 @@ export function recordFirestoreWriteUnits(
   source: FirestoreWriteSource = 'other'
 ): void {
   const current = getFirestoreDailyUsage();
-  const units = Math.max(opCount, Math.ceil(Math.max(256, approxBytes) / 1024));
+  const safeOps = Math.max(1, Math.floor(opCount));
+  // Firestore Enterprise bills 1 KiB per Write Unit of max(old, new) + indexed field entries (~1.25x).
+  const billedBytes = Math.max(512, Math.round(approxBytes * 1.25));
+  const units = Math.max(safeOps, Math.ceil(billedBytes / 1024));
   const now = Date.now();
   const nextBySource: Partial<Record<FirestoreWriteSource, number>> = {
     ...(current.bySource || {}),
@@ -675,43 +790,73 @@ export function recordFirestoreWriteUnits(
   cachedDailyUsage = {
     ...current,
     writeUnits: current.writeUnits + units,
-    writeOps: current.writeOps + Math.max(1, opCount),
+    writeOps: current.writeOps + safeOps,
     firstActivityAt: current.firstActivityAt || now,
     lastActivityAt: now,
+    lastWriteAt: now,
+    lastWriteDelta: units,
+    lastWriteSource: source,
     bySource: nextBySource,
+    readsBySource: { ...(current.readsBySource || {}) },
   };
   scheduleUsagePersist();
-  notifyUsageListeners({ ...cachedDailyUsage, bySource: { ...nextBySource } });
+  notifyUsageListeners(cachedDailyUsage);
 }
 
-export function recordFirestoreReadUnits(approxBytes: number, docCount = 1): void {
+export function recordFirestoreReadUnits(
+  approxBytes: number,
+  docCount = 1,
+  source: FirestoreReadSource = 'other'
+): void {
   const current = getFirestoreDailyUsage();
-  const safeDocs = Math.max(1, docCount);
-  const units = Math.max(safeDocs, Math.ceil(Math.max(256, approxBytes) / 4096));
+  const safeDocs = Math.max(1, Math.floor(docCount));
+  // Firestore Enterprise bills 4 KiB per Read / Real-Time Update Unit (minimum 1 unit per doc).
+  const units = Math.max(safeDocs, Math.ceil(Math.max(512, approxBytes) / 4096));
   const now = Date.now();
+  const nextReadsBySource: Partial<Record<FirestoreReadSource, number>> = {
+    ...(current.readsBySource || {}),
+    [source]: (current.readsBySource?.[source] || 0) + units,
+  };
   cachedDailyUsage = {
     ...current,
     readUnits: current.readUnits + units,
     readOps: current.readOps + safeDocs,
     firstActivityAt: current.firstActivityAt || now,
     lastActivityAt: now,
+    lastReadAt: now,
+    lastReadDelta: units,
+    lastReadSource: source,
+    bySource: { ...(current.bySource || {}) },
+    readsBySource: nextReadsBySource,
   };
   scheduleUsagePersist();
-  notifyUsageListeners({ ...cachedDailyUsage, bySource: { ...(cachedDailyUsage.bySource || {}) } });
+  notifyUsageListeners(cachedDailyUsage);
+}
+
+/**
+ * Accounts for server-side real-time onSnapshot fan-out pushes to connected Seller / Master /
+ * Share Admin phones plus security-rule verification reads whenever Admin updates shared docs.
+ */
+export function recordFirestoreFanoutReads(
+  approxDocBytes: number,
+  listenerCount: number,
+  source: FirestoreReadSource,
+  ruleCheckDocs = 1
+): void {
+  const safeListeners = Math.max(0, Math.floor(listenerCount));
+  const safeRuleDocs = Math.max(0, Math.floor(ruleCheckDocs));
+  const totalDocs = safeListeners + safeRuleDocs;
+  if (totalDocs <= 0) return;
+  const fanoutBytes = Math.max(512, approxDocBytes) * safeListeners + safeRuleDocs * 4096;
+  recordFirestoreReadUnits(fanoutBytes, totalDocs, source);
 }
 
 export function resetLocalFirestoreUsageCounter(): FirestoreDailyUsage {
   const { quotaDatePst } = getFirestoreQuotaResetInfo();
   cachedDailyUsage = createEmptyDailyUsage(quotaDatePst);
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.setItem(FIRESTORE_USAGE_STORAGE_KEY, JSON.stringify(cachedDailyUsage));
-    } catch {
-      // Ignore storage error
-    }
-  }
-  notifyUsageListeners({ ...cachedDailyUsage, bySource: {} });
-  return { ...cachedDailyUsage, bySource: {} };
+  flushUsagePersistNow();
+  notifyUsageListeners(cachedDailyUsage);
+  return cloneUsageSnapshot(cachedDailyUsage);
 }
 
 export function subscribeFirestoreDailyUsage(
@@ -744,8 +889,8 @@ export function markFirestoreQuotaExceeded(
       quotaExhaustedAt: current.quotaExhaustedAt || Date.now(),
       quotaExhaustedReason: nextReason,
     };
-    scheduleUsagePersist();
-    notifyUsageListeners({ ...cachedDailyUsage, bySource: { ...(cachedDailyUsage.bySource || {}) } });
+    flushUsagePersistNow();
+    notifyUsageListeners(cachedDailyUsage);
   }
 }
 
@@ -763,8 +908,8 @@ export function clearFirestoreQuotaExhaustedFlag(): void {
       quotaExhaustedAt: 0,
       quotaExhaustedReason: undefined,
     };
-    scheduleUsagePersist();
-    notifyUsageListeners({ ...cachedDailyUsage, bySource: { ...(cachedDailyUsage.bySource || {}) } });
+    flushUsagePersistNow();
+    notifyUsageListeners(cachedDailyUsage);
   }
 }
 
@@ -804,15 +949,19 @@ export async function checkLiveFirestoreQuotaStatus(
   }
 
   try {
-    await withNetworkTimeout(
+    const snap = await withNetworkTimeout(
       getDocLite(docLite(dbLite, 'agencies', agencyId)),
       8000,
       'NETWORK_TIMEOUT'
     );
-    recordFirestoreReadUnits(512, 1);
+    recordFirestoreReadUnits(
+      snap.exists() ? estimateFirestoreDocBytes(snap.data(), 512) : 1024,
+      1,
+      'agency'
+    );
 
     const current = getFirestoreDailyUsage();
-    // If a real Write call today hit the 20K/day Write limit, a Read succeeding only proves
+    // If a real Write call today hit the 40K/day Write limit, a Read succeeding only proves
     // Reads are working — keep Write Limit Full honestly until writes work or Pacific midnight resets.
     if (current.quotaExhausted && current.quotaExhaustedReason === 'write') {
       return {

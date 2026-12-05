@@ -30,11 +30,14 @@ import {
   auth,
   db,
   dbLite,
+  estimateFirestoreDocBytes,
+  getActiveCloudAudienceCount,
   handleFirestoreError,
   isFirestoreQuotaCooldownActive,
   isFirestoreQuotaExceededError,
   markFirestoreQuotaExceeded,
   OperationType,
+  recordFirestoreFanoutReads,
   recordFirestoreReadUnits,
   recordFirestoreWriteUnits,
   recoverFirestoreNetwork,
@@ -1049,11 +1052,15 @@ export async function syncAdminAgencyState(state: AppState): Promise<void> {
       'NETWORK_TIMEOUT: Agency sync timeout ho gaya. 1 baar dubara Sync IDs dabayein.'
     );
     const approxBytes =
-      1024 +
+      1280 +
       String(state.winningRaw['1PM'] || '').length +
       String(state.winningRaw['6PM'] || '').length +
       String(state.winningRaw['8PM'] || '').length;
     recordFirestoreWriteUnits(approxBytes, 1, 'agency');
+    const audience = getActiveCloudAudienceCount();
+    if (audience.total > 0) {
+      recordFirestoreFanoutReads(approxBytes, audience.total, 'agency', 1);
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -1786,9 +1793,10 @@ export async function pushAdminSheetRowsForParty(
         'NETWORK_TIMEOUT: Sheet create timeout ho gaya. 1 baar dubara Sync IDs dabayein.'
       );
     }
-    // Ultra-compact 1-letter row encoding averages ~55 B/row protobuf
-    const approxBytes = (e1.length + e6.length + e8.length) * 55 + 600;
+    const approxBytes = (e1.length + e6.length + e8.length) * 110 + 900;
     recordFirestoreWriteUnits(approxBytes, 1, 'sheets');
+    const listenerFanout = 1 + (party.ancestorMasterIds?.length || (party.parentMasterId ? 1 : 0));
+    recordFirestoreFanoutReads(approxBytes, listenerFanout, 'sheets', 1);
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -2379,9 +2387,11 @@ export async function saveSellerOwnSheet(
     } else {
       await setDoc(sheetRef, buildCreatePayload());
     }
-    // Ultra-compact 1-letter row encoding averages ~55 B/row protobuf
-    const approxBytes = (e1.length + e6.length + e8.length) * 55 + 600;
+    const approxBytes = (e1.length + e6.length + e8.length) * 110 + 900;
     recordFirestoreWriteUnits(approxBytes, 1, 'sheets');
+    // Push delivered to Seller + any parent/ancestor Master live listeners + security rule check
+    const listenerFanout = 1 + (party.ancestorMasterIds?.length || (party.parentMasterId ? 1 : 0));
+    recordFirestoreFanoutReads(approxBytes, listenerFanout, 'sheets', 1);
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -2404,7 +2414,7 @@ export function subscribeAdminParties(
     q,
     (snap) => {
       const changed = snap.docChanges().length || snap.docs.length;
-      if (changed > 0) recordFirestoreReadUnits(changed * 700, changed);
+      if (changed > 0) recordFirestoreReadUnits(changed * 900, changed, 'agency');
       onData(snap.docs.map((d) => d.data() as CloudPartyDoc));
     },
     (err) => {
@@ -2428,7 +2438,7 @@ export function subscribeAdminPartyPrivates(
     q,
     (snap) => {
       const changed = snap.docChanges().length || snap.docs.length;
-      if (changed > 0) recordFirestoreReadUnits(changed * 600, changed);
+      if (changed > 0) recordFirestoreReadUnits(changed * 750, changed, 'agency');
       onData(snap.docs.map((d) => d.data() as CloudPartyPrivateDoc));
     },
     (err) => {
@@ -2465,21 +2475,26 @@ export function subscribeAdminSheets(
             (Array.isArray(d.entries1PM) ? d.entries1PM.length : 0) +
             (Array.isArray(d.entries6PM) ? d.entries6PM.length : 0) +
             (Array.isArray(d.entries8PM) ? d.entries8PM.length : 0);
-          const docBytes = rowCount * 60 + 640;
+          const docBytes = rowCount * 110 + 900;
           approxBytes += docBytes;
           // After initial snapshot hydration, when a Seller/Master phone saves their sheet live,
-          // also account for their write + security-rule reads in Admin's live daily quota meter
+          // also account for their write + security-rule reads + ancestor Master push in Admin's live meter
           // (zero extra Firestore ops — piggybacks on the snapshot Admin already receives!).
           if (initialDelivered && d.updatedByUid && myUid && d.updatedByUid !== myUid) {
             remoteSellerWriteBytes += docBytes;
             remoteSellerWriteCount += 1;
           }
         }
-        recordFirestoreReadUnits(approxBytes, changedDocs.length);
+        recordFirestoreReadUnits(approxBytes, changedDocs.length, 'sheets');
         if (remoteSellerWriteCount > 0) {
           recordFirestoreWriteUnits(remoteSellerWriteBytes, remoteSellerWriteCount, 'sheets');
           // Security rule verification on seller save reads member + party + agency docs (~3 docs / ~12 KiB)
-          recordFirestoreReadUnits(remoteSellerWriteCount * 12288, remoteSellerWriteCount * 3);
+          // plus live push back to Seller / Master phones (~1-2 listeners).
+          recordFirestoreReadUnits(
+            remoteSellerWriteCount * 12288 + remoteSellerWriteBytes,
+            remoteSellerWriteCount * 4,
+            'sheets'
+          );
         }
       }
       initialDelivered = true;
@@ -2524,9 +2539,9 @@ export async function fetchAdminPartiesAndSheetsOnce(
         (Array.isArray(data.entries1PM) ? data.entries1PM.length : 0) +
         (Array.isArray(data.entries6PM) ? data.entries6PM.length : 0) +
         (Array.isArray(data.entries8PM) ? data.entries8PM.length : 0);
-      sheetBytes += rows * 60 + 640;
+      sheetBytes += rows * 110 + 900;
     }
-    recordFirestoreReadUnits(partiesSnap.docs.length * 700 + sheetBytes, totalDocs);
+    recordFirestoreReadUnits(partiesSnap.docs.length * 900 + sheetBytes, totalDocs, 'sheets');
   }
   return {
     parties: partiesSnap.docs.map((d) => d.data() as CloudPartyDoc),
@@ -2551,7 +2566,7 @@ export async function fetchAdminPartiesOnlyOnce(
         10000
       );
       if (snap.docs.length > 0) {
-        recordFirestoreReadUnits(snap.docs.length * 700, snap.docs.length);
+        recordFirestoreReadUnits(snap.docs.length * 900, snap.docs.length, 'agency');
         return snap.docs.map((d) => d.data() as CloudPartyDoc);
       }
     } catch {
@@ -2561,7 +2576,7 @@ export async function fetchAdminPartiesOnlyOnce(
   try {
     const snap = await withNetworkTimeout(getDocsLite(partiesCol), 10000);
     if (snap.docs.length > 0) {
-      recordFirestoreReadUnits(snap.docs.length * 700, snap.docs.length);
+      recordFirestoreReadUnits(snap.docs.length * 900, snap.docs.length, 'agency');
     }
     return snap.docs.map((d) => d.data() as CloudPartyDoc);
   } catch {
@@ -2585,6 +2600,9 @@ export function subscribeSellerPortal(
   const unsubAgency = onSnapshot(
     doc(db, 'agencies', agencyId),
     (snap) => {
+      if (snap.exists()) {
+        recordFirestoreReadUnits(estimateFirestoreDocBytes(snap.data(), 512), 1, 'agency');
+      }
       callbacks.onAgency(snap.exists() ? (snap.data() as CloudAgencyDoc) : null);
     },
     (err) => {
@@ -2606,6 +2624,7 @@ export function subscribeSellerPortal(
         return;
       }
       const p = snap.data() as CloudPartyDoc;
+      recordFirestoreReadUnits(900, 1, 'agency');
       if (!p.active) {
         callbacks.onAccessRevoked('Admin ne aapka Seller ID pause kar diya hai.');
         return;
@@ -2625,7 +2644,17 @@ export function subscribeSellerPortal(
   const unsubSheet = onSnapshot(
     doc(db, 'agencies', agencyId, 'sheets', partyId),
     (snap) => {
-      callbacks.onSheet(snap.exists() ? hydrateCloudSheetDoc(snap.data() as CloudPartySheetDoc) : null);
+      if (snap.exists()) {
+        const raw = snap.data() as Partial<CloudPartySheetDoc>;
+        const rows =
+          (Array.isArray(raw.entries1PM) ? raw.entries1PM.length : 0) +
+          (Array.isArray(raw.entries6PM) ? raw.entries6PM.length : 0) +
+          (Array.isArray(raw.entries8PM) ? raw.entries8PM.length : 0);
+        recordFirestoreReadUnits(rows * 110 + 900, 1, 'sheets');
+        callbacks.onSheet(hydrateCloudSheetDoc(raw as CloudPartySheetDoc));
+      } else {
+        callbacks.onSheet(null);
+      }
     },
     (err) => {
       const msg = err instanceof Error ? err.message : String(err);
@@ -3606,6 +3635,19 @@ export function subscribeMasterSubChain(
         where('parentMasterId', '==', masterPartyId)
       ),
       (snap) => {
+        const changed = snap.docChanges();
+        if (changed.length > 0) {
+          let bytes = 0;
+          for (const ch of changed) {
+            const raw = ch.doc.data() as Partial<CloudPartySheetDoc>;
+            const rows =
+              (Array.isArray(raw.entries1PM) ? raw.entries1PM.length : 0) +
+              (Array.isArray(raw.entries6PM) ? raw.entries6PM.length : 0) +
+              (Array.isArray(raw.entries8PM) ? raw.entries8PM.length : 0);
+            bytes += rows * 110 + 900;
+          }
+          recordFirestoreReadUnits(bytes, changed.length, 'sheets');
+        }
         directSheetMap.clear();
         snap.docs.forEach((d) => {
           const s = hydrateCloudSheetDoc(d.data() as CloudPartySheetDoc);
@@ -3812,9 +3854,11 @@ export async function purgeExpiredPartyArchivesCloud(
       12000
     );
     const expiredIds: string[] = [];
+    let purgeReadBytes = 0;
     for (const d of snap.docs) {
       const data = d.data() as CloudPartyArchiveDoc;
       if (!data) continue;
+      purgeReadBytes += estimateFirestoreDocBytes(data, 1024);
       const expired = isArchiveSnapshotExpired(
         {
           date: data.date || data.payload?.date || '',
@@ -3826,7 +3870,7 @@ export async function purgeExpiredPartyArchivesCloud(
       if (expired) expiredIds.push(d.id);
     }
     if (snap.docs.length > 0) {
-      recordFirestoreReadUnits(snap.docs.length * 4096, snap.docs.length);
+      recordFirestoreReadUnits(purgeReadBytes, snap.docs.length, 'archives');
     }
     const CONCURRENCY = 4;
     for (let i = 0; i < expiredIds.length; i += CONCURRENCY) {
@@ -4294,6 +4338,14 @@ export function subscribePartyArchives(
       }
       const nowMs = Date.now();
       const list: DaySnapshot[] = [];
+      let totalArchiveReadBytes = 0;
+      const changedDocs = snap.docChanges();
+      for (const ch of changedDocs) {
+        totalArchiveReadBytes += estimateFirestoreDocBytes(ch.doc.data(), 1024);
+      }
+      if (changedDocs.length > 0) {
+        recordFirestoreReadUnits(totalArchiveReadBytes, changedDocs.length, 'archives');
+      }
       for (const d of snap.docs) {
         const data = d.data() as CloudPartyArchiveDoc;
         if (!data || !data.payload) continue;
@@ -4344,9 +4396,11 @@ export async function fetchPartyArchivesOnce(
     const snap = await withNetworkTimeout(getDocsLite(q), 12000);
     const nowMs = Date.now();
     const list: DaySnapshot[] = [];
+    let totalBytes = 0;
     for (const d of snap.docs) {
       const data = d.data() as CloudPartyArchiveDoc;
       if (!data || !data.payload) continue;
+      totalBytes += estimateFirestoreDocBytes(data, 1024);
       const rawEntries = data.payload.entries || { '1PM': [], '6PM': [], '8PM': [] };
       const fallbackName = data.partyName || '';
       const hydrated: DaySnapshot = {
@@ -4363,6 +4417,9 @@ export async function fetchPartyArchivesOnce(
       };
       if (isArchiveSnapshotExpired(hydrated, nowMs, referenceIsoDate)) continue;
       list.push(hydrated);
+    }
+    if (snap.docs.length > 0) {
+      recordFirestoreReadUnits(totalBytes, snap.docs.length, 'archives');
     }
     list.sort(
       (a, b) =>
@@ -4389,6 +4446,7 @@ export async function peekAgencyUpdatedAtMs(agencyId = AGENCY_ID): Promise<numbe
     );
     if (!snap.exists()) return 0;
     const raw = snap.data() as Record<string, unknown>;
+    recordFirestoreReadUnits(estimateFirestoreDocBytes(raw, 512), 1, 'agency');
     const val = raw.updatedAt;
     if (!val) return 0;
     if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
@@ -4414,7 +4472,12 @@ export async function fetchAgencyDocOnce(agencyId = AGENCY_ID): Promise<CloudAge
       getDocLite(docLite(dbLite, 'agencies', cleanAgencyId)),
       10000
     );
-    return snap.exists() ? (snap.data() as CloudAgencyDoc) : null;
+    if (snap.exists()) {
+      const data = snap.data() as CloudAgencyDoc;
+      recordFirestoreReadUnits(estimateFirestoreDocBytes(data, 512), 1, 'agency');
+      return data;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -4539,11 +4602,16 @@ async function fetchAllAgencyPartyArchives(
 ): Promise<Array<{ docId: string; data: CloudPartyArchiveDoc }>> {
   const byDocId = new Map<string, CloudPartyArchiveDoc>();
   const addSnap = (snap: Awaited<ReturnType<typeof getDocsLite>>) => {
+    let bytesRead = 0;
     for (const d of snap.docs) {
       const data = d.data() as CloudPartyArchiveDoc;
+      bytesRead += estimateFirestoreDocBytes(data, 1024);
       if (data && data.partyId) {
         byDocId.set(d.id, data);
       }
+    }
+    if (snap.docs.length > 0) {
+      recordFirestoreReadUnits(bytesRead, snap.docs.length, 'archives');
     }
   };
 
@@ -5726,6 +5794,8 @@ export function subscribePublicAnnouncement(
         updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : '',
         updatedAtMs: parseTimestampMs(data.updatedAt) || Date.now(),
       };
+      const imgBytes = imageDataUrls.reduce((acc, u) => acc + u.length, 0);
+      recordFirestoreReadUnits(imgBytes + parsed.title.length + parsed.message.length + 512, 1, 'agency');
       writeCachedPublicAnnouncement(cleanAgencyId, parsed);
       onAnnouncement(parsed);
     },
@@ -5783,7 +5853,7 @@ export async function fetchPublicAnnouncementCached(
       updatedAtMs: parseTimestampMs(data.updatedAt) || Date.now(),
     };
     const imgBytes = imageDataUrls.reduce((acc, u) => acc + u.length, 0);
-    recordFirestoreReadUnits(imgBytes + parsed.title.length + parsed.message.length + 512, 1);
+    recordFirestoreReadUnits(imgBytes + parsed.title.length + parsed.message.length + 512, 1, 'agency');
     writeCachedPublicAnnouncement(cleanAgencyId, parsed);
     return parsed;
   } catch (err) {
@@ -6359,14 +6429,23 @@ export async function loadAdminCloudVault(
   history.sort(sortNewest);
   recycleBin.sort(sortNewest);
 
-  const vaultDocsRead =
+  const metaDocsRead =
     (agencySnap?.exists() ? 1 : 0) +
     (privateSnap?.exists() ? 1 : 0) +
-    (chunksSnap?.size || 0) +
-    (archivesSnap?.size || 0);
-  if (vaultDocsRead > 0) {
+    (chunksSnap?.size || 0);
+  if (metaDocsRead > 0) {
+    const agencyBytes = agencySnap?.exists() ? estimateFirestoreDocBytes(agencySnap.data(), 512) : 0;
+    const privateBytes = privateSnap?.exists() ? estimateFirestoreDocBytes(privateSnap.data(), 512) : 0;
     const chunkRowsTotal = entries['1PM'].length + entries['6PM'].length + entries['8PM'].length;
-    recordFirestoreReadUnits(chunkRowsTotal * 90 + vaultDocsRead * 2048, vaultDocsRead);
+    const chunkBytes = chunkRowsTotal * 110 + (chunksSnap?.size || 0) * 900;
+    recordFirestoreReadUnits(agencyBytes + privateBytes + chunkBytes, metaDocsRead, 'vault');
+  }
+  if (archivesSnap && archivesSnap.size > 0) {
+    let archivesTotalBytes = 0;
+    archivesSnap.forEach((docSnap) => {
+      archivesTotalBytes += estimateFirestoreDocBytes(docSnap.data(), 1024);
+    });
+    recordFirestoreReadUnits(archivesTotalBytes, archivesSnap.size, 'archives');
   }
 
   return {
@@ -6408,6 +6487,7 @@ export async function syncAdminPrivateConfigCloud(
     existsNow = snap.exists();
     if (existsNow) {
       existingData = snap.data() as Record<string, unknown>;
+      recordFirestoreReadUnits(estimateFirestoreDocBytes(existingData, 512), 1, 'agency');
     }
   } catch {
     existsNow = false;
@@ -6555,7 +6635,7 @@ export async function syncAdminLedgerChunksCloud(
           }
           knownChunkIds.add(chunk.chunkId);
           knownChunkSigs[chunk.chunkId] = chunk.sig;
-          recordFirestoreWriteUnits(compactRows.length * 55 + 512, 1, 'backup');
+          recordFirestoreWriteUnits(compactRows.length * 110 + 900, 1, 'backup');
         } catch (err) {
           handleFirestoreError(err, existed ? OperationType.UPDATE : OperationType.CREATE, ref.path);
         }
@@ -7097,7 +7177,7 @@ export function subscribeAdminAgents(
     q,
     (snap) => {
       const changed = snap.docChanges().length || snap.docs.length;
-      if (changed > 0) recordFirestoreReadUnits(changed * 512, changed);
+      if (changed > 0) recordFirestoreReadUnits(changed * 750, changed, 'agentSheets');
       onData(snap.docs.map((d) => d.data() as CloudAgentDoc));
     },
     (err) => {
@@ -7134,16 +7214,22 @@ export function subscribeAdminAgentSheets(
             (Array.isArray(d.entries1PM) ? d.entries1PM.length : 0) +
             (Array.isArray(d.entries6PM) ? d.entries6PM.length : 0) +
             (Array.isArray(d.entries8PM) ? d.entries8PM.length : 0);
-          const docBytes = rowCount * 60 + 640;
+          const docBytes = rowCount * 110 + 900;
           approxBytes += docBytes;
           if (initialDelivered && d.updatedByUid && myUid && d.updatedByUid !== myUid) {
             remoteWriteBytes += docBytes;
             remoteWriteCount += 1;
           }
         }
-        recordFirestoreReadUnits(approxBytes, changedDocs.length);
+        recordFirestoreReadUnits(approxBytes, changedDocs.length, 'agentSheets');
         if (remoteWriteCount > 0) {
           recordFirestoreWriteUnits(remoteWriteBytes, remoteWriteCount, 'agentSheets');
+          // Security rule verification + agent listener push
+          recordFirestoreReadUnits(
+            remoteWriteCount * 8192 + remoteWriteBytes,
+            remoteWriteCount * 3,
+            'agentSheets'
+          );
         }
       }
       initialDelivered = true;
@@ -7175,6 +7261,19 @@ export async function fetchAdminAgentsAndSheetsOnce(
       )
     ),
   ]);
+  const totalDocs = agentsSnap.docs.length + sheetsSnap.docs.length;
+  if (totalDocs > 0) {
+    let sheetBytes = 0;
+    for (const d of sheetsSnap.docs) {
+      const data = d.data() as Partial<CloudAgentSheetDoc>;
+      const rows =
+        (Array.isArray(data.entries1PM) ? data.entries1PM.length : 0) +
+        (Array.isArray(data.entries6PM) ? data.entries6PM.length : 0) +
+        (Array.isArray(data.entries8PM) ? data.entries8PM.length : 0);
+      sheetBytes += rows * 110 + 900;
+    }
+    recordFirestoreReadUnits(agentsSnap.docs.length * 750 + sheetBytes, totalDocs, 'agentSheets');
+  }
   return {
     agents: agentsSnap.docs.map((d) => d.data() as CloudAgentDoc),
     sheets: sheetsSnap.docs.map((d) => hydrateAgentSheetDoc(d.data() as CloudAgentSheetDoc)),
@@ -7280,8 +7379,9 @@ export async function pushAdminAgentSheetSyncCloud(
     } else {
       await setDoc(sheetRef, buildCreatePayload());
     }
-    const approxBytes = (e1.length + e6.length + e8.length) * 60 + 640;
+    const approxBytes = (e1.length + e6.length + e8.length) * 110 + 900;
     recordFirestoreWriteUnits(approxBytes, 1, 'agentSheets');
+    recordFirestoreFanoutReads(approxBytes, 1, 'agentSheets', 1);
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -7347,8 +7447,12 @@ export async function syncAdminAgentPreviewCloud(
         throw updateErr;
       }
     }
-    const approxBytes = packed1PM.length + packed6PM.length + packed8PM.length + 512;
+    const approxBytes = packed1PM.length + packed6PM.length + packed8PM.length + 1024;
     recordFirestoreWriteUnits(approxBytes, 1, 'agentSync');
+    const audience = getActiveCloudAudienceCount();
+    if (audience.agents > 0) {
+      recordFirestoreFanoutReads(approxBytes, audience.agents, 'agentSync', 1);
+    }
   } catch (err) {
     if (isFirestoreQuotaExceededError(err)) {
       markFirestoreQuotaExceeded();
@@ -7372,6 +7476,9 @@ export function subscribeAgentPortal(
   const unsubAgency = onSnapshot(
     doc(db, 'agencies', agencyId),
     (snap) => {
+      if (snap.exists()) {
+        recordFirestoreReadUnits(estimateFirestoreDocBytes(snap.data(), 512), 1, 'agency');
+      }
       callbacks.onAgency(snap.exists() ? (snap.data() as CloudAgencyDoc) : null);
     },
     (err) => {
@@ -7393,6 +7500,7 @@ export function subscribeAgentPortal(
         return;
       }
       const a = snap.data() as CloudAgentDoc;
+      recordFirestoreReadUnits(750, 1, 'agentSheets');
       if (!a.active) {
         callbacks.onAccessRevoked('Admin ne aapka Entry Agent link abhi pause kiya hua hai.');
         return;
@@ -7412,9 +7520,17 @@ export function subscribeAgentPortal(
   const unsubSheet = onSnapshot(
     doc(db, 'agencies', agencyId, 'agentSheets', agentId),
     (snap) => {
-      callbacks.onSheet(
-        snap.exists() ? hydrateAgentSheetDoc(snap.data() as CloudAgentSheetDoc) : null
-      );
+      if (snap.exists()) {
+        const raw = snap.data() as Partial<CloudAgentSheetDoc>;
+        const rows =
+          (Array.isArray(raw.entries1PM) ? raw.entries1PM.length : 0) +
+          (Array.isArray(raw.entries6PM) ? raw.entries6PM.length : 0) +
+          (Array.isArray(raw.entries8PM) ? raw.entries8PM.length : 0);
+        recordFirestoreReadUnits(rows * 110 + 900, 1, 'agentSheets');
+        callbacks.onSheet(hydrateAgentSheetDoc(raw as CloudAgentSheetDoc));
+      } else {
+        callbacks.onSheet(null);
+      }
     },
     (err) => {
       const msg = err instanceof Error ? err.message : String(err);
@@ -7429,7 +7545,18 @@ export function subscribeAgentPortal(
   const unsubPreview = onSnapshot(
     doc(db, 'agencies', agencyId, 'agentSync', 'preview'),
     (snap) => {
-      callbacks.onPreview(snap.exists() ? (snap.data() as CloudAgentSyncPreviewDoc) : null);
+      if (snap.exists()) {
+        const raw = snap.data() as CloudAgentSyncPreviewDoc;
+        const previewBytes =
+          (raw.packed1PM?.length || 0) +
+          (raw.packed6PM?.length || 0) +
+          (raw.packed8PM?.length || 0) +
+          1024;
+        recordFirestoreReadUnits(previewBytes, 1, 'agentSync');
+        callbacks.onPreview(raw);
+      } else {
+        callbacks.onPreview(null);
+      }
     },
     (err) => {
       const msg = err instanceof Error ? err.message : String(err);
@@ -7570,7 +7697,7 @@ export async function saveAgentOwnSheet(
     } else {
       await setDoc(sheetRef, buildCreatePayload());
     }
-    const approxBytes = (e1.length + e6.length + e8.length) * 60 + 640;
+    const approxBytes = (e1.length + e6.length + e8.length) * 110 + 900;
     recordFirestoreWriteUnits(approxBytes, 1, 'agentSheets');
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
