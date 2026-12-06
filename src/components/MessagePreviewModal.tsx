@@ -461,7 +461,7 @@ export function MessagePreviewModal({
 }: MessagePreviewModalProps) {
   const [copied, setCopied] = useState(false);
   const [activePhotoTab, setActivePhotoTab] = useState<'bill' | 'prize'>('bill');
-  const [imageBusy, setImageBusy] = useState<'share' | 'copy' | 'download' | null>(null);
+  const [imageBusy, setImageBusy] = useState<'send1' | 'send2' | 'copy' | 'download' | null>(null);
   const [imageNote, setImageNote] = useState('');
 
   const hasPrizes = Boolean(billData && billData.bill.prizes.length > 0);
@@ -518,37 +518,27 @@ export function MessagePreviewModal({
     }
   };
 
-  const handleShareBillImage = async () => {
+  const handleSendDirectPhoto = async (photoType: 'bill' | 'prize') => {
     if (!billData || imageBusy) return;
-    setImageBusy('share');
+    setImageBusy(photoType === 'prize' ? 'send2' : 'send1');
     setImageNote('');
     try {
-      const result = await sendBillCardDirectToWhatsApp(billData, 'auto');
-      if (result.method === 'cancelled') {
-        return;
-      }
+      const result = await sendBillCardDirectToWhatsApp(billData, photoType);
       AppSounds.success();
-      if (result.method === 'shared_both') {
-        setImageNote(
-          `${result.sellerName} ke dono photos (Bill + Full Prize List) share ho gaye.`
-        );
-      } else if (result.method === 'downloaded_both') {
-        setImageNote(
-          `${result.sellerName} ke dono HD PNG (Bill + Full Prize List) save ho gaye — WhatsApp chat me attach karke bhej dein.`
-        );
-      } else if (result.method === 'copied_direct') {
+      const label = result.photoType === 'prize' ? '2nd Photo (Prize List)' : '1st Photo (Bill)';
+      if (result.method === 'copied_direct') {
         setCopied(true);
         setImageNote(
           result.hasNumber
-            ? `${result.sellerName} ka Bill Card copy ho gaya — WhatsApp chat me bas Paste → Send karein.`
-            : `${result.sellerName} ka Bill Card copy ho gaya — WhatsApp me chat chunein aur Paste → Send karein.`
+            ? `${result.sellerName} ka ${label} copy ho gaya — WhatsApp chat me bas Paste → Send karein.`
+            : `${result.sellerName} ka ${label} copy ho gaya — WhatsApp me chat chunein aur Paste → Send karein.`
         );
         setTimeout(() => setCopied(false), 2200);
       } else {
-        setImageNote('HD Bill Card PNG save ho gaya — WhatsApp chat me attach karke bhej dein.');
+        setImageNote(`${label} PNG save ho gaya — WhatsApp chat me attach karke bhej dein.`);
       }
     } catch {
-      setImageNote('Card share nahi ho saka. Save PNG ya Copy Card use karein.');
+      setImageNote('Photo send nahi ho saka. Save PNG ya Copy use karein.');
     } finally {
       setImageBusy(null);
     }
@@ -694,51 +684,56 @@ export function MessagePreviewModal({
                     <span>{hasPrizes ? 'Save 2 PNG' : 'Save PNG'}</span>
                   </motion.button>
 
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.96 }}
-                    disabled={imageBusy !== null}
-                    onClick={() => void handleCopyCardImage()}
-                    className="inline-flex items-center justify-center gap-1.5 h-10 px-3 text-xs font-bold text-[var(--kk-brand)] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
-                  >
-                    {imageBusy === 'copy' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : copied ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-700" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {copied
-                        ? 'Copied'
-                        : hasPrizes
-                          ? activePhotoTab === 'prize'
-                            ? 'Copy Prize'
-                            : 'Copy Bill'
-                          : 'Copy Card'}
-                    </span>
-                  </motion.button>
+                  {!hasPrizes && (
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.96 }}
+                      disabled={imageBusy !== null}
+                      onClick={() => void handleCopyCardImage()}
+                      className="inline-flex items-center justify-center gap-1.5 h-10 px-3 text-xs font-bold text-[var(--kk-brand)] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      {imageBusy === 'copy' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : copied ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-700" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copied ? 'Copied' : 'Copy Card'}</span>
+                    </motion.button>
+                  )}
 
                   <motion.button
                     type="button"
                     whileTap={{ scale: 0.96 }}
                     disabled={imageBusy !== null}
-                    onClick={() => void handleShareBillImage()}
-                    className="inline-flex items-center justify-center gap-1.5 h-10 px-4 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    onClick={() => void handleSendDirectPhoto('bill')}
+                    className="inline-flex items-center justify-center gap-1.5 h-10 px-3.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
                   >
-                    {imageBusy === 'share' ? (
+                    {imageBusy === 'send1' ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <Send className="w-3.5 h-3.5" />
                     )}
-                    <span>
-                      {imageBusy === 'share'
-                        ? 'Preparing...'
-                        : hasPrizes
-                          ? 'Send 2 Photos'
-                          : 'Direct WhatsApp'}
-                    </span>
+                    <span>{imageBusy === 'send1' ? 'Opening...' : '1 Photo Send'}</span>
                   </motion.button>
+
+                  {hasPrizes && (
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.96 }}
+                      disabled={imageBusy !== null}
+                      onClick={() => void handleSendDirectPhoto('prize')}
+                      className="inline-flex items-center justify-center gap-1.5 h-10 px-3.5 text-xs font-bold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      {imageBusy === 'send2' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      <span>{imageBusy === 'send2' ? 'Opening...' : '2 Photo Send'}</span>
+                    </motion.button>
+                  )}
                 </div>
               ) : (
                 <div className="pt-1 flex flex-wrap items-center justify-end gap-2">

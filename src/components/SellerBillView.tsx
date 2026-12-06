@@ -115,24 +115,24 @@ export const SellerBillView = memo(function SellerBillView({
     );
   };
 
-  const handleSendBillCard = async (row: SellerBillRow) => {
+  const handleSendBillCard = async (
+    row: SellerBillRow,
+    photoType: 'bill' | 'prize' = 'bill'
+  ) => {
     if (sendingBillId) return;
     const dateStr = formatDateDDMMYYYY(date);
-    setSendingBillId(row.id);
+    const key = `${row.id}:${photoType}`;
+    setSendingBillId(key);
     try {
-      const res = await sendBillCardDirectToWhatsApp({ bill: row, dateStr });
-      if (res.method === 'cancelled') return;
+      const res = await sendBillCardDirectToWhatsApp({ bill: row, dateStr }, photoType);
       AppSounds.success();
+      const label = res.photoType === 'prize' ? '2nd Photo (Prize List)' : '1st Photo (Bill)';
       const msg =
-        res.method === 'shared_both'
-          ? `${row.name} ke dono photos (Bill + Full Prize List) share ho gaye.`
-          : res.method === 'downloaded_both'
-            ? `${row.name} ke dono HD PNG (Bill + Full Prize List) save ho gaye — WhatsApp chat me attach karke bhej dein.`
-            : res.method === 'copied_direct'
-              ? res.hasNumber
-                ? `${row.name} ka Bill Card copy ho gaya — WhatsApp chat me bas Paste → Send karein.`
-                : `${row.name} ka Bill Card copy ho gaya — WhatsApp me Paste karein (number Rate & Mob me add karein).`
-              : `${row.name} ka Bill Card PNG save ho gaya — WhatsApp chat me attach karke bhej dein.`;
+        res.method === 'copied_direct'
+          ? res.hasNumber
+            ? `${row.name} ka ${label} copy ho gaya — WhatsApp chat me bas Paste → Send karein.`
+            : `${row.name} ka ${label} copy ho gaya — WhatsApp me Paste karein (number Rate & Mob me add karein).`
+          : `${row.name} ka ${label} PNG save ho gaya — WhatsApp chat me attach karke bhej dein.`;
       setWaCardToast({ message: msg, waUrl: res.waUrl });
       window.setTimeout(() => {
         setWaCardToast((curr) => (curr?.message === msg ? null : curr));
@@ -791,17 +791,33 @@ export const SellerBillView = memo(function SellerBillView({
                           <button
                             type="button"
                             disabled={sendingBillId !== null}
-                            onClick={() => void handleSendBillCard(row)}
-                            title={`Send ${row.name} Bill Card on WhatsApp`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 sm:py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer transition-colors disabled:opacity-60"
+                            onClick={() => void handleSendBillCard(row, 'bill')}
+                            title={`1 Photo Send — ${row.name} Bill Card on WhatsApp`}
+                            className="inline-flex items-center gap-1 px-2 py-1 sm:py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer transition-colors disabled:opacity-60"
                           >
-                            {sendingBillId === row.id ? (
+                            {sendingBillId === `${row.id}:bill` ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             ) : (
                               <Send className="w-3.5 h-3.5" />
                             )}
-                            <span>Send</span>
+                            <span>{row.prizes.length > 0 ? '1 Photo' : 'Send'}</span>
                           </button>
+                          {row.prizes.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={sendingBillId !== null}
+                              onClick={() => void handleSendBillCard(row, 'prize')}
+                              title={`2 Photo Send — ${row.name} Complete Winning Prize List on WhatsApp`}
+                              className="inline-flex items-center gap-1 px-2 py-1 sm:py-1.5 text-xs font-bold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer transition-colors disabled:opacity-60"
+                            >
+                              {sendingBillId === `${row.id}:prize` ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Send className="w-3.5 h-3.5" />
+                              )}
+                              <span>2 Photo</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => requestDeleteSeller(row)}

@@ -118,24 +118,26 @@ export function MasterChainTab({
     );
   };
 
-  const handleSendSubBillCard = async (partyId: string, subName: string, bill: SellerBillRow) => {
+  const handleSendSubBillCard = async (
+    partyId: string,
+    subName: string,
+    bill: SellerBillRow,
+    photoType: 'bill' | 'prize' = 'bill'
+  ) => {
     if (sendingSubBillId) return;
     const dateStr = formatDateDDMMYYYY(billingDate);
-    setSendingSubBillId(partyId);
+    const key = `${partyId}:${photoType}`;
+    setSendingSubBillId(key);
     try {
-      const res = await sendBillCardDirectToWhatsApp({ bill, dateStr });
-      if (res.method === 'cancelled') return;
+      const res = await sendBillCardDirectToWhatsApp({ bill, dateStr }, photoType);
       AppSounds.success();
+      const label = res.photoType === 'prize' ? '2nd Photo (Prize List)' : '1st Photo (Bill)';
       const msg =
-        res.method === 'shared_both'
-          ? `${subName} ke dono photos (Bill + Full Prize List) share ho gaye.`
-          : res.method === 'downloaded_both'
-            ? `${subName} ke dono HD PNG (Bill + Full Prize List) save ho gaye — WhatsApp chat me attach karke bhej dein.`
-            : res.method === 'copied_direct'
-              ? res.hasNumber
-                ? `${subName} ka Bill Card copy ho gaya — WhatsApp chat me bas Paste → Send karein.`
-                : `${subName} ka Bill Card copy ho gaya — WhatsApp me Paste karein (number Rate & Mob me add karein).`
-              : `${subName} ka Bill Card PNG save ho gaya — WhatsApp chat me attach karke bhej dein.`;
+        res.method === 'copied_direct'
+          ? res.hasNumber
+            ? `${subName} ka ${label} copy ho gaya — WhatsApp chat me bas Paste → Send karein.`
+            : `${subName} ka ${label} copy ho gaya — WhatsApp me Paste karein (number Rate & Mob me add karein).`
+          : `${subName} ka ${label} PNG save ho gaya — WhatsApp chat me attach karke bhej dein.`;
       setWaCardToast({ message: msg, waUrl: res.waUrl });
       window.setTimeout(() => {
         setWaCardToast((curr) => (curr?.message === msg ? null : curr));
@@ -867,17 +869,37 @@ export function MasterChainTab({
                             <button
                               type="button"
                               disabled={sendingSubBillId !== null}
-                              onClick={() => void handleSendSubBillCard(sub.partyId, sub.name, bill)}
-                              title={`Send ${sub.name} Bill Card on WhatsApp`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer transition-colors disabled:opacity-60"
+                              onClick={() =>
+                                void handleSendSubBillCard(sub.partyId, sub.name, bill, 'bill')
+                              }
+                              title={`1 Photo Send — ${sub.name} Bill Card on WhatsApp`}
+                              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer transition-colors disabled:opacity-60"
                             >
-                              {sendingSubBillId === sub.partyId ? (
+                              {sendingSubBillId === `${sub.partyId}:bill` ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : (
                                 <Send className="w-3.5 h-3.5" />
                               )}
-                              <span>Send</span>
+                              <span>{bill.prizes.length > 0 ? '1 Photo' : 'Send'}</span>
                             </button>
+                            {bill.prizes.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={sendingSubBillId !== null}
+                                onClick={() =>
+                                  void handleSendSubBillCard(sub.partyId, sub.name, bill, 'prize')
+                                }
+                                title={`2 Photo Send — ${sub.name} Complete Winning Prize List on WhatsApp`}
+                                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-bold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer transition-colors disabled:opacity-60"
+                              >
+                                {sendingSubBillId === `${sub.partyId}:prize` ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Send className="w-3.5 h-3.5" />
+                                )}
+                                <span>2 Photo</span>
+                              </button>
+                            )}
                             {!adminPreviewMode && (
                               <button
                                 type="button"
@@ -1172,17 +1194,37 @@ export function MasterChainTab({
                           <button
                             type="button"
                             disabled={sendingSubBillId !== null}
-                            onClick={() => void handleSendSubBillCard(sub.partyId, sub.name, bill)}
-                            title={`Send ${sub.name} Bill Card on WhatsApp`}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl cursor-pointer transition-colors disabled:opacity-60"
+                            onClick={() =>
+                              void handleSendSubBillCard(sub.partyId, sub.name, bill, 'bill')
+                            }
+                            title={`1 Photo Send — ${sub.name} Bill Card on WhatsApp`}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl cursor-pointer transition-colors disabled:opacity-60"
                           >
-                            {sendingSubBillId === sub.partyId ? (
+                            {sendingSubBillId === `${sub.partyId}:bill` ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             ) : (
                               <Send className="w-3.5 h-3.5" />
                             )}
-                            <span>Send Card</span>
+                            <span>{bill.prizes.length > 0 ? '1 Photo' : 'Send Card'}</span>
                           </button>
+                          {bill.prizes.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={sendingSubBillId !== null}
+                              onClick={() =>
+                                void handleSendSubBillCard(sub.partyId, sub.name, bill, 'prize')
+                              }
+                              title={`2 Photo Send — ${sub.name} Complete Winning Prize List on WhatsApp`}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-800 rounded-xl cursor-pointer transition-colors disabled:opacity-60"
+                            >
+                              {sendingSubBillId === `${sub.partyId}:prize` ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Send className="w-3.5 h-3.5" />
+                              )}
+                              <span>2 Photo</span>
+                            </button>
+                          )}
                           {!adminPreviewMode && (
                             <button
                               type="button"
@@ -1586,19 +1628,40 @@ export function MasterChainTab({
                       </button>
 
                       {bill && (
-                        <button
-                          type="button"
-                          disabled={sendingSubBillId !== null}
-                          onClick={() => void handleSendSubBillCard(sub.partyId, sub.name, bill)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
-                        >
-                          {sendingSubBillId === sub.partyId ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Send className="w-3.5 h-3.5" />
+                        <>
+                          <button
+                            type="button"
+                            disabled={sendingSubBillId !== null}
+                            onClick={() =>
+                              void handleSendSubBillCard(sub.partyId, sub.name, bill, 'bill')
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                          >
+                            {sendingSubBillId === `${sub.partyId}:bill` ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Send className="w-3.5 h-3.5" />
+                            )}
+                            <span>{bill.prizes.length > 0 ? '1 Photo' : 'Bill Card'}</span>
+                          </button>
+                          {bill.prizes.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={sendingSubBillId !== null}
+                              onClick={() =>
+                                void handleSendSubBillCard(sub.partyId, sub.name, bill, 'prize')
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                            >
+                              {sendingSubBillId === `${sub.partyId}:prize` ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Send className="w-3.5 h-3.5" />
+                              )}
+                              <span>2 Photo</span>
+                            </button>
                           )}
-                          <span>Bill Card</span>
-                        </button>
+                        </>
                       )}
 
                       <a

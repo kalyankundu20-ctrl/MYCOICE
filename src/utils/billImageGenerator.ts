@@ -916,115 +916,33 @@ export async function downloadBillAndPrizeImages(
 }
 
 export interface DirectWhatsAppCardResult {
-  method:
-    | 'shared_both'
-    | 'copied_direct'
-    | 'downloaded_both'
-    | 'downloaded_direct'
-    | 'cancelled';
-  photoCount: 1 | 2;
+  method: 'copied_direct' | 'downloaded_direct';
+  photoType: 'bill' | 'prize';
   waUrl: string;
   hasNumber: boolean;
   sellerName: string;
 }
 
 /**
- * When the seller has winning prizes, generates BOTH Photo 1 (Bill up to Net Payable)
- * and Photo 2 (Complete Winning Prize List) and sends BOTH together via native Share Sheet
- * (iOS/Android WhatsApp 2-photo delivery), or downloads both + opens WhatsApp on desktop.
- * When there are no winning prizes (or single-photo mode), sends the single Bill Card directly.
+ * Directly copies Photo 1 (Bill Card up to Net Payable) OR Photo 2 (Complete Winning Prize List)
+ * straight to clipboard (NO OS Share Sheet) and immediately opens that Seller's exact WhatsApp chat.
  */
 export async function sendBillCardDirectToWhatsApp(
   payload: BillReceiptPayload,
-  mode: 'auto' | 'bill_only' | 'prize_only' = 'auto'
+  photoType: 'bill' | 'prize' = 'bill'
 ): Promise<DirectWhatsAppCardResult> {
   const wa = buildDirectWhatsAppNumberUrl(payload.bill.mobile);
-  const hasPrizes = payload.bill.prizes.length > 0;
+  const usePrize = photoType === 'prize' && payload.bill.prizes.length > 0;
+  const resolvedType: 'bill' | 'prize' = usePrize ? 'prize' : 'bill';
 
-  // 2-photo flow when prizes exist
-  if (mode === 'auto' && hasPrizes) {
-    const [billBlob, prizeBlob] = await Promise.all([
-      renderBillReceiptPngBlob(payload),
-      renderPrizeListReceiptPngBlob(payload),
-    ]);
-    const billFile = new File(
-      [billBlob],
-      buildBillImageFilename(payload.bill.name, payload.dateStr),
-      { type: 'image/png' }
-    );
-    const prizeFile = new File(
-      [prizeBlob],
-      buildPrizeListImageFilename(payload.bill.name, payload.dateStr),
-      { type: 'image/png' }
-    );
-
-    const nav = navigator as Navigator & {
-      canShare?: (data?: ShareData) => boolean;
-    };
-
-    if (
-      typeof nav.share === 'function' &&
-      (!nav.canShare || nav.canShare({ files: [billFile, prizeFile] }))
-    ) {
-      try {
-        await nav.share({ files: [billFile, prizeFile] });
-        return {
-          method: 'shared_both',
-          photoCount: 2,
-          waUrl: wa.url,
-          hasNumber: wa.hasNumber,
-          sellerName: payload.bill.name,
-        };
-      } catch (err) {
-        const name = err instanceof Error ? err.name : '';
-        if (name === 'AbortError') {
-          return {
-            method: 'cancelled',
-            photoCount: 2,
-            waUrl: wa.url,
-            hasNumber: wa.hasNumber,
-            sellerName: payload.bill.name,
-          };
-        }
-      }
-    }
-
-    // Desktop / non-multi-share fallback: download BOTH PNGs cleanly & open WhatsApp chat
-    triggerBlobDownload(
-      billBlob,
-      buildBillImageFilename(payload.bill.name, payload.dateStr)
-    );
-    window.setTimeout(() => {
-      triggerBlobDownload(
-        prizeBlob,
-        buildPrizeListImageFilename(payload.bill.name, payload.dateStr)
-      );
-    }, 240);
-
-    if (isMobileDevice()) {
-      openExternalLinkSafe(wa.deepLinkUrl, true);
-    } else {
-      openExternalLinkSafe(wa.url, false);
-    }
-
-    return {
-      method: 'downloaded_both',
-      photoCount: 2,
-      waUrl: wa.url,
-      hasNumber: wa.hasNumber,
-      sellerName: payload.bill.name,
-    };
-  }
-
-  // Single-photo flow (no prizes, or user explicitly chose Bill-only / Prize-only)
-  const isPrizeOnly = mode === 'prize_only' && hasPrizes;
-  const filename = isPrizeOnly
+  const filename = usePrize
     ? buildPrizeListImageFilename(payload.bill.name, payload.dateStr)
     : buildBillImageFilename(payload.bill.name, payload.dateStr);
-  const blobPromise = isPrizeOnly
+  const blobPromise = usePrize
     ? renderPrizeListReceiptPngBlob(payload)
     : renderBillReceiptPngBlob(payload);
 
+  // Pass Promise<Blob> synchronously inside the tap gesture so iOS Safari honors clipboard image write
   const copyOutcome = await copyBlobToClipboardOrDownload(blobPromise, filename);
 
   if (isMobileDevice()) {
@@ -1035,7 +953,7 @@ export async function sendBillCardDirectToWhatsApp(
 
   return {
     method: copyOutcome === 'copied' ? 'copied_direct' : 'downloaded_direct',
-    photoCount: 1,
+    photoType: resolvedType,
     waUrl: wa.url,
     hasNumber: wa.hasNumber,
     sellerName: payload.bill.name,

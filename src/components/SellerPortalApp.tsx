@@ -251,7 +251,7 @@ export function SellerPortalApp({
   const [portalRetryNonce, setPortalRetryNonce] = useState(0);
   const [syncState, setSyncState] = useState<'synced' | 'saving' | 'error'>('synced');
   const [syncErrorMsg, setSyncErrorMsg] = useState<string>('');
-  const [sendingMyBillCard, setSendingMyBillCard] = useState(false);
+  const [sendingMyBillCard, setSendingMyBillCard] = useState<'bill' | 'prize' | null>(null);
   const [waCardToast, setWaCardToast] = useState<{ message: string; waUrl: string } | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
 
@@ -2206,22 +2206,18 @@ export function SellerPortalApp({
     });
   };
 
-  const handleSendMyBillCard = async () => {
+  const handleSendMyBillCard = async (photoType: 'bill' | 'prize' = 'bill') => {
     if (!myBill || sendingMyBillCard) return;
     const dateStr = formatDateDDMMYYYY(effectiveBillingDate);
-    setSendingMyBillCard(true);
+    setSendingMyBillCard(photoType);
     try {
-      const res = await sendBillCardDirectToWhatsApp({ bill: myBill, dateStr });
-      if (res.method === 'cancelled') return;
+      const res = await sendBillCardDirectToWhatsApp({ bill: myBill, dateStr }, photoType);
       AppSounds.success();
+      const label = res.photoType === 'prize' ? '2nd Photo (Prize List)' : '1st Photo (Bill)';
       const msg =
-        res.method === 'shared_both'
-          ? 'Dono photos (Bill + Full Prize List) share ho gaye.'
-          : res.method === 'downloaded_both'
-            ? 'Dono HD PNG (Bill + Full Prize List) save ho gaye — WhatsApp chat me attach karke bhej dein.'
-            : res.method === 'copied_direct'
-              ? 'Bill Card copy ho gaya — WhatsApp chat me bas Paste → Send karein.'
-              : 'Bill Card PNG save ho gaya — WhatsApp chat me attach karke bhej dein.';
+        res.method === 'copied_direct'
+          ? `${label} copy ho gaya — WhatsApp chat me bas Paste → Send karein.`
+          : `${label} PNG save ho gaya — WhatsApp chat me attach karke bhej dein.`;
       setWaCardToast({ message: msg, waUrl: res.waUrl });
       window.setTimeout(() => {
         setWaCardToast((curr) => (curr?.message === msg ? null : curr));
@@ -2229,7 +2225,7 @@ export function SellerPortalApp({
     } catch {
       openMyBillCardModal();
     } finally {
-      setSendingMyBillCard(false);
+      setSendingMyBillCard(null);
     }
   };
 
@@ -2864,17 +2860,32 @@ export function SellerPortalApp({
                       </button>
                       <button
                         type="button"
-                        disabled={sendingMyBillCard}
-                        onClick={() => void handleSendMyBillCard()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg cursor-pointer transition-colors disabled:opacity-60"
+                        disabled={sendingMyBillCard !== null}
+                        onClick={() => void handleSendMyBillCard('bill')}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg cursor-pointer transition-colors disabled:opacity-60"
                       >
-                        {sendingMyBillCard ? (
+                        {sendingMyBillCard === 'bill' ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
                         ) : (
                           <Send className="w-3.5 h-3.5" />
                         )}
-                        <span>Send Card</span>
+                        <span>{myBill.prizes.length > 0 ? '1 Photo' : 'Send Card'}</span>
                       </button>
+                      {myBill.prizes.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={sendingMyBillCard !== null}
+                          onClick={() => void handleSendMyBillCard('prize')}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold bg-teal-600 hover:bg-teal-500 text-white rounded-lg cursor-pointer transition-colors disabled:opacity-60"
+                        >
+                          {sendingMyBillCard === 'prize' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
+                          )}
+                          <span>2 Photo</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
