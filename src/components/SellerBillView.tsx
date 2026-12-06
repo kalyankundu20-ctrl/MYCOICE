@@ -657,11 +657,21 @@ export const SellerBillView = memo(function SellerBillView({
                       } hover:bg-indigo-50/40 dark:hover:bg-indigo-500/15`}
                     >
                       <td
-                        className={`bill-col-name sticky left-0 z-10 sm:min-w-[128px] px-1 sm:px-3 py-1.5 sm:py-3 text-center border-r-2 border-slate-300/90 dark:border-slate-500/60 font-sans font-extrabold sm:text-[14.5px] tracking-[-0.02em] sm:tracking-normal text-slate-900 dark:text-slate-100 whitespace-nowrap shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)] dark:shadow-[2px_0_8px_-2px_rgba(2,6,23,0.45)] ${
+                        className={`bill-col-name sticky left-0 z-10 sm:min-w-[128px] px-[2px] sm:px-3 py-1.5 sm:py-3 text-center border-r-2 border-slate-300/90 dark:border-slate-500/60 font-sans font-extrabold sm:text-[14.5px] tracking-[-0.02em] sm:tracking-normal text-slate-900 dark:text-slate-100 whitespace-nowrap shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)] dark:shadow-[2px_0_8px_-2px_rgba(2,6,23,0.45)] ${
                           idx % 2 === 1 ? 'bg-slate-50 dark:bg-[#162440]' : 'bg-white dark:bg-[#0E182D]'
                         }`}
                       >
-                        <span className="block truncate sm:overflow-visible whitespace-nowrap">{row.name}</span>
+                        <span
+                          className={`block truncate sm:overflow-visible whitespace-nowrap ${
+                            row.name.trim().length >= 10
+                              ? 'text-[8px] tracking-[-0.055em] sm:text-[14.5px] sm:tracking-normal'
+                              : row.name.trim().length >= 7
+                                ? 'text-[9.5px] tracking-[-0.045em] sm:text-[14.5px] sm:tracking-normal'
+                                : ''
+                          }`}
+                        >
+                          {row.name}
+                        </span>
                       </td>
                       <td className={`bill-col-sess px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center font-extrabold sm:text-[14.5px] bg-orange-50/45 dark:bg-[#FF9933]/[0.07] border-r border-slate-300/80 dark:border-slate-600/65 whitespace-nowrap ${row.mor > 0 ? 'text-[#D96000] dark:text-[#FF9933]' : 'text-slate-400 dark:text-slate-500'}`}>{formatINR(row.mor)}</td>
                       <td className={`bill-col-day px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center font-extrabold sm:text-[14.5px] bg-slate-100/50 dark:bg-white/[0.04] border-r border-slate-300/80 dark:border-slate-600/65 whitespace-nowrap ${row.day > 0 ? 'text-slate-900 dark:text-white' : 'text-slate-400 dark:text-slate-500'}`}>{formatINR(row.day)}</td>
