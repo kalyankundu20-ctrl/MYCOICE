@@ -1904,8 +1904,12 @@ export async function pushAdminSheetRowsForParty(
     }
     const approxBytes = (e1.length + e6.length + e8.length) * 110 + 900;
     recordFirestoreWriteUnits(approxBytes, 1, 'sheets');
-    const listenerFanout = 1 + (party.ancestorMasterIds?.length || (party.parentMasterId ? 1 : 0));
-    recordFirestoreFanoutReads(approxBytes, listenerFanout, 'sheets', 1);
+    const activePartyListener = party.assignedUid ? 1 : 0;
+    const ancestorListeners = party.ancestorMasterIds?.length || (party.parentMasterId ? 1 : 0);
+    const listenerFanout = activePartyListener + ancestorListeners;
+    if (listenerFanout > 0) {
+      recordFirestoreFanoutReads(approxBytes, listenerFanout, 'sheets', 1);
+    }
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -2498,9 +2502,13 @@ export async function saveSellerOwnSheet(
     }
     const approxBytes = (e1.length + e6.length + e8.length) * 110 + 900;
     recordFirestoreWriteUnits(approxBytes, 1, 'sheets');
-    // Push delivered to Seller + any parent/ancestor Master live listeners + security rule check
-    const listenerFanout = 1 + (party.ancestorMasterIds?.length || (party.parentMasterId ? 1 : 0));
-    recordFirestoreFanoutReads(approxBytes, listenerFanout, 'sheets', 1);
+    // Push delivered only to assigned Seller device + any parent/ancestor Master live listeners
+    const activePartyListener = party.assignedUid ? 1 : 0;
+    const ancestorListeners = party.ancestorMasterIds?.length || (party.parentMasterId ? 1 : 0);
+    const listenerFanout = activePartyListener + ancestorListeners;
+    if (listenerFanout > 0) {
+      recordFirestoreFanoutReads(approxBytes, listenerFanout, 'sheets', 1);
+    }
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -2531,6 +2539,26 @@ export function subscribeAdminParties(
       handleFirestoreError(err, OperationType.LIST, path);
     }
   );
+}
+
+export async function fetchAdminPartyPrivatesOnce(
+  ownerUid: string
+): Promise<CloudPartyPrivateDoc[]> {
+  const path = `agencies/${AGENCY_ID}/partyPrivate`;
+  try {
+    const q = queryLite(
+      collectionLite(dbLite, 'agencies', AGENCY_ID, 'partyPrivate'),
+      whereLite('ownerUid', '==', ownerUid)
+    );
+    const snap = await getDocsLite(q);
+    if (snap.docs.length > 0) {
+      recordFirestoreReadUnits(snap.docs.length * 750, snap.docs.length, 'agency');
+    }
+    return snap.docs.map((d) => d.data() as CloudPartyPrivateDoc);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+    return [];
+  }
 }
 
 export function subscribeAdminPartyPrivates(
@@ -6533,7 +6561,7 @@ function parseArchiveSnapshotFromDoc(
 export async function loadAdminCloudVault(
   ownerUid: string,
   agencyId = AGENCY_ID,
-  options?: { skipArchives?: boolean }
+  options?: { skipArchives?: boolean; skipChunks?: boolean }
 ): Promise<AdminCloudVaultData> {
   const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
   const agencyPath = `agencies/${cleanAgencyId}`;
@@ -6541,6 +6569,7 @@ export async function loadAdminCloudVault(
   const chunksPath = `agencies/${cleanAgencyId}/adminLedgerChunks`;
   const archivesPath = `agencies/${cleanAgencyId}/archives`;
   const skipArchives = Boolean(options?.skipArchives);
+  const skipChunks = Boolean(options?.skipChunks);
 
   const [agencySnap, privateSnap, chunksSnap, archivesSnap] = await Promise.all([
     getDoc(doc(db, 'agencies', cleanAgencyId)).catch((err) => {
@@ -6549,14 +6578,16 @@ export async function loadAdminCloudVault(
     getDoc(doc(db, 'agencies', cleanAgencyId, 'private', 'config')).catch((err) => {
       handleFirestoreError(err, OperationType.GET, privatePath);
     }),
-    getDocs(
-      query(
-        collection(db, 'agencies', cleanAgencyId, 'adminLedgerChunks'),
-        where('ownerUid', '==', ownerUid)
-      )
-    ).catch((err) => {
-      handleFirestoreError(err, OperationType.LIST, chunksPath);
-    }),
+    skipChunks
+      ? Promise.resolve(null)
+      : getDocs(
+          query(
+            collection(db, 'agencies', cleanAgencyId, 'adminLedgerChunks'),
+            where('ownerUid', '==', ownerUid)
+          )
+        ).catch((err) => {
+          handleFirestoreError(err, OperationType.LIST, chunksPath);
+        }),
     skipArchives
       ? Promise.resolve(null)
       : getDocs(

@@ -55,6 +55,7 @@ import {
   fetchAdminAgentsAndSheetsOnce,
   fetchAdminPartiesAndSheetsOnce,
   fetchAdminPartiesOnlyOnce,
+  fetchAdminPartyPrivatesOnce,
   fetchAgentAccountOnce,
   fetchPublicAnnouncementCached,
   fetchSellerPartyDocOnce,
@@ -72,7 +73,6 @@ import {
   makeUniquePartyArchiveId,
   normalizeLoginId,
   packRowsForAgentPreview,
-  purgeExpiredPartyArchivesCloud,
   removeAdminArchiveFromPartiesCloud,
   pushAdminAgentSheetSyncCloud,
   pushAdminSheetRowsForParty,
@@ -90,7 +90,6 @@ import {
   subscribeAdminAgents,
   subscribeAdminAgentSheets,
   subscribeAdminParties,
-  subscribeAdminPartyPrivates,
   subscribeAdminSheets,
   syncAdminAgencyState,
   syncAdminAgencyTheme,
@@ -1724,19 +1723,29 @@ export default function App() {
     []
   );
 
-  // Admin Real-time Subscriptions: parties, private contacts, live seller sheets, and entry agents!
+  // Admin Real-time Subscriptions: parties, live seller sheets, and entry agents.
+  // Ultra-Low-Read: partyPrivate (mobiles/login IDs) is cached in localStorage and fetched one-shot
+  // only on cold start, missing partyId, credential edit, Sync IDs, or IDs modal open — saving
+  // constant Config/IDs reads on every reload/reconnect!
+  // agentSheets listener ONLY attaches when at least 1 active Share Admin exists!
   const adminSubKind = cloudSession.kind;
   const adminSubOwnerUid = cloudSession.kind === 'admin' ? cloudSession.ownerUid : '';
   const authUserUid = authUser?.uid || '';
+  const privatesFetchedAtRef = useRef<number>(0);
+  const refreshAdminPrivatesRef = useRef<((force?: boolean) => Promise<void>) | null>(null);
+
   useEffect(() => {
     if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) {
       setCloudHydrated(false);
       sheetsHydratedOnceRef.current = false;
       agentSheetsHydratedOnceRef.current = false;
       subSheetMergedSigRef.current = {};
+      refreshAdminPrivatesRef.current = null;
       return;
     }
     const ownerUid = adminSubOwnerUid;
+    const privCacheKey = `kk-admin-privates-cache:v1:${ownerUid}`;
+    let cancelled = false;
     let gotParties = false;
     let gotPrivates = false;
     let gotSheets = false;
@@ -1748,6 +1757,49 @@ export default function App() {
       }
     };
 
+    const loadPrivatesOnce = async (force = false) => {
+      if (cancelled) return;
+      if (!force && Date.now() - privatesFetchedAtRef.current < 15_000) return;
+      privatesFetchedAtRef.current = Date.now();
+      try {
+        const privates = await fetchAdminPartyPrivatesOnce(ownerUid);
+        if (cancelled) return;
+        cloudPrivatesRef.current = privates;
+        setCloudPrivates(privates);
+        try {
+          window.localStorage.setItem(privCacheKey, JSON.stringify(privates));
+        } catch {
+          // Ignore storage quota errors
+        }
+      } catch {
+        // Keep cached privates if offline or quota cooldown
+      } finally {
+        if (!cancelled) {
+          gotPrivates = true;
+          markHydrated();
+        }
+      }
+    };
+    refreshAdminPrivatesRef.current = loadPrivatesOnce;
+
+    // 0-read instant boot from localStorage cache for partyPrivate docs
+    try {
+      const rawCachedPrivs = window.localStorage.getItem(privCacheKey);
+      if (rawCachedPrivs) {
+        const parsed = JSON.parse(rawCachedPrivs) as CloudPartyPrivateDoc[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          cloudPrivatesRef.current = parsed;
+          setCloudPrivates(parsed);
+          gotPrivates = true;
+        }
+      }
+    } catch {
+      // Fall through to one-shot fetch
+    }
+    if (!gotPrivates) {
+      void loadPrivatesOnce(true);
+    }
+
     const unsubParties = subscribeAdminParties(ownerUid, (parties) => {
       cloudPartiesRef.current = parties;
       setCloudParties(parties);
@@ -1755,13 +1807,16 @@ export default function App() {
         parties.filter((p) => p.active !== false && p.role !== 'admin').length,
         cloudAgentsRef.current.filter((a) => a.active !== false).length
       );
+      // If a Master created a new Sub-Seller or any partyId is missing from cached privates,
+      // run a single one-shot refresh so loginId/mobile stay in sync.
+      const cachedPrivIds = new Set(cloudPrivatesRef.current.map((pr) => pr.partyId));
+      const hasUnknownParty = parties.some(
+        (p) => p.role !== 'admin' && p.active !== false && !cachedPrivIds.has(p.partyId)
+      );
+      if (hasUnknownParty) {
+        void loadPrivatesOnce(false);
+      }
       gotParties = true;
-      markHydrated();
-    });
-    const unsubPrivates = subscribeAdminPartyPrivates(ownerUid, (privates) => {
-      cloudPrivatesRef.current = privates;
-      setCloudPrivates(privates);
-      gotPrivates = true;
       markHydrated();
     });
     const unsubSheets = subscribeAdminSheets(ownerUid, (sheets) => {
@@ -1779,20 +1834,46 @@ export default function App() {
         agents.filter((a) => a.active !== false).length
       );
     });
-    const unsubAgentSheets = subscribeAdminAgentSheets(ownerUid, (agentSheets) => {
+
+    return () => {
+      cancelled = true;
+      refreshAdminPrivatesRef.current = null;
+      unsubParties();
+      unsubSheets();
+      unsubAgents();
+    };
+  }, [adminSubKind, adminSubOwnerUid, authUserUid]);
+
+  // Attach live agentSheets listener ONLY when at least 1 active Share Admin exists (0 reads otherwise!)
+  const hasActiveCloudAgents = useMemo(
+    () => cloudAgents.some((a) => a.active !== false),
+    [cloudAgents]
+  );
+  useEffect(() => {
+    if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid || !hasActiveCloudAgents) {
+      if (!hasActiveCloudAgents) {
+        cloudAgentSheetsRef.current = [];
+        setCloudAgentSheets([]);
+      }
+      return;
+    }
+    const unsubAgentSheets = subscribeAdminAgentSheets(adminSubOwnerUid, (agentSheets) => {
       agentSheetsSnapshotSeqRef.current += 1;
       cloudAgentSheetsRef.current = agentSheets;
       setCloudAgentSheets(agentSheets);
     });
-
     return () => {
-      unsubParties();
-      unsubPrivates();
-      unsubSheets();
-      unsubAgents();
       unsubAgentSheets();
     };
-  }, [adminSubKind, adminSubOwnerUid, authUserUid]);
+  }, [adminSubKind, adminSubOwnerUid, authUserUid, hasActiveCloudAgents]);
+
+  // Refresh partyPrivate cache on demand when Admin opens the Seller IDs manager modal
+  useEffect(() => {
+    if (!sellerIdsOpen || adminSubKind !== 'admin') return;
+    if (Date.now() - privatesFetchedAtRef.current > 2 * 60_000) {
+      void refreshAdminPrivatesRef.current?.(true);
+    }
+  }, [sellerIdsOpen, adminSubKind]);
 
   // If Admin opened a Seller/Master ?id= link directly, open Preview Mode once parties/privates hydrate
   useEffect(() => {
@@ -2525,12 +2606,15 @@ export default function App() {
         // Fast-path: by this point localIdbReady is true so IndexedDB already holds 100% of local
         // live entries & archive history (even when localStorage trimmed history via historyTruncated!).
         // Skip downloading multi-MB archives & adminLedgerChunks whenever IndexedDB is already up to date!
-        const localSnapshotCount = local.history.length + (local.recycleBin?.length || 0);
         const deletedTombstones = readDeletedArchiveTombstones();
         let cachedMetaArchiveCount = 0;
         let cachedMetaArchiveSigs: Record<string, string> = {};
         let cachedMetaArchiveDocIds: string[] = [];
+        let cachedMetaChunkSigs: Record<string, string> = {};
+        let cachedMetaChunkIds: string[] = [];
         let hasValidVaultMeta = false;
+        const remoteAgency = cloudAgencyRef.current;
+        const sameAgencyDate = !remoteAgency?.date || remoteAgency.date === local.date;
         if (!isFreshLocalDevice && vaultRetryNonce === 0) {
           try {
             const rawMeta = window.localStorage.getItem(`kk-admin-vault-meta:v1:${agencyId}`);
@@ -2549,6 +2633,8 @@ export default function App() {
               cachedMetaArchiveCount = metaDocIds.length;
               cachedMetaArchiveSigs = meta?.archiveSigs || {};
               cachedMetaArchiveDocIds = metaDocIds;
+              cachedMetaChunkSigs = meta?.chunkSigs || {};
+              cachedMetaChunkIds = Array.isArray(meta?.chunkIds) ? meta.chunkIds : [];
               const hasPendingTombstoneCleanup = metaDocIds.some(
                 (docId) => deletedTombstones.docIdSet.has(docId) || deletedTombstones.idSet.has(docId)
               );
@@ -2560,26 +2646,28 @@ export default function App() {
                 meta.syncedAtMs > 0
               ) {
                 hasValidVaultMeta = true;
-                if (!hasPendingTombstoneCleanup && localSnapshotCount >= cachedMetaArchiveCount) {
+                if (!hasPendingTombstoneCleanup && (localHasHistory || cachedMetaArchiveCount === 0)) {
                   // Reuse the already-loaded cloudAgencyRef.current timestamp (0 extra Firestore reads!)
-                  const remoteAgency = cloudAgencyRef.current;
                   const remoteAgencyUpdatedAtMs = getFirestoreTimestampMs(
                     (remoteAgency as (CloudAgencyDoc & { updatedAt?: unknown }) | null)?.updatedAt
                   );
-                  const sameAgencyDate = !remoteAgency?.date || remoteAgency.date === local.date;
                   const sameAgencyWinning =
                     !remoteAgency ||
                     ((remoteAgency.winning1PM || '') === (local.winningRaw['1PM'] || '') &&
                       (remoteAgency.winning6PM || '') === (local.winningRaw['6PM'] || '') &&
                       (remoteAgency.winning8PM || '') === (local.winningRaw['8PM'] || ''));
                   const localWatermark = Math.max(meta.syncedAtMs, localUpdatedAt);
+                  // On warm reloads of the same billing date, live sheets & agency doc already stream
+                  // updates in real time — never waste 500-1,500 Read Units re-scanning vault archives/chunks!
                   if (
                     sameAgencyDate &&
                     sameAgencyWinning &&
-                    (remoteAgencyUpdatedAtMs === 0 || remoteAgencyUpdatedAtMs <= localWatermark + 5_000)
+                    (localFilledCount > 0 ||
+                      remoteAgencyUpdatedAtMs === 0 ||
+                      remoteAgencyUpdatedAtMs <= localWatermark + 60_000)
                   ) {
-                    adminChunkSigsRef.current = { ...(meta.chunkSigs || {}) };
-                    adminChunkIdsRef.current = new Set(Array.isArray(meta.chunkIds) ? meta.chunkIds : []);
+                    adminChunkSigsRef.current = { ...cachedMetaChunkSigs };
+                    adminChunkIdsRef.current = new Set(cachedMetaChunkIds);
                     adminArchiveSigsRef.current = { ...cachedMetaArchiveSigs };
                     adminArchiveDocIdsRef.current = new Set(metaDocIds);
                     if (typeof meta.privateConfigSig === 'string' && meta.privateConfigSig) {
@@ -2598,19 +2686,31 @@ export default function App() {
         }
 
         // Even on a partial vault sync (e.g. agency date/winning changed), skip re-downloading
-        // multi-MB immutable 7-day archives (~500-2,000 Read Units!) when IndexedDB already has them all.
+        // multi-MB immutable 7-day archives (~500-2,000 Read Units!) and same-day ledger chunks
+        // whenever IndexedDB already holds them on this warm device.
         const canSkipArchivesScan =
           !isFreshLocalDevice &&
           vaultRetryNonce === 0 &&
           hasValidVaultMeta &&
-          localSnapshotCount >= cachedMetaArchiveCount;
+          (localHasHistory || cachedMetaArchiveCount === 0);
+        const canSkipChunksScan =
+          !isFreshLocalDevice &&
+          vaultRetryNonce === 0 &&
+          hasValidVaultMeta &&
+          sameAgencyDate &&
+          localFilledCount > 0;
         const vault = await loadAdminCloudVault(ownerUid, agencyId, {
           skipArchives: canSkipArchivesScan,
+          skipChunks: canSkipChunksScan,
         });
         if (cancelled) return;
         if (canSkipArchivesScan) {
           vault.archiveSigs = { ...cachedMetaArchiveSigs };
           vault.archiveDocIds = [...cachedMetaArchiveDocIds];
+        }
+        if (canSkipChunksScan) {
+          vault.chunkSigs = { ...cachedMetaChunkSigs };
+          vault.chunkIds = [...cachedMetaChunkIds];
         }
 
         // Filter out any locally permanently-deleted archives that still existed in Firestore
@@ -3172,7 +3272,7 @@ export default function App() {
       previewFiltered['6PM'].length +
       previewFiltered['8PM'].length;
     // Ultra-low Firebase quota quiet window: local IndexedDB already saves in <250ms!
-    const debounceMs = totalOwnRows > 2000 ? 180000 : totalOwnRows > 500 ? 120000 : 90000;
+    const debounceMs = totalOwnRows > 2000 ? 240000 : totalOwnRows > 500 ? 180000 : 120000;
 
     let pendingTimer: number | null = null;
     const runLedgerChunkSync = () => {
@@ -3223,7 +3323,13 @@ export default function App() {
     pendingTimer = window.setTimeout(runLedgerChunkSync, debounceMs);
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'hidden' && pendingTimer !== null) {
+      // Avoid flushing heavy Backup chunks every time Admin switches briefly to WhatsApp
+      // to send seller bills (local IndexedDB already persisted in <250ms; pagehide still flushes!).
+      if (
+        document.visibilityState === 'hidden' &&
+        pendingTimer !== null &&
+        Date.now() - lastOwnLedgerFlushAtRef.current >= 180_000
+      ) {
         runLedgerChunkSync();
       }
     };
@@ -3345,21 +3451,8 @@ export default function App() {
         // device & cloud load, so no heavy Firestore archive rewrites are needed here.
       }
 
-      // Once per active ledger/calendar day, Admin also cleans up expired (>previous day) partyArchives in Firestore
-      if (cloudSession.kind === 'admin' && adminVaultHydratedRef.current) {
-        const agencyId = cloudSession.agencyId;
-        const todayKey = getTodayIsoDate();
-        const stampDate = refDate > todayKey ? refDate : todayKey;
-        const purgeStampKey = `kk-party-archive-2d-purge:v2:${agencyId}`;
-        try {
-          if (window.localStorage.getItem(purgeStampKey) !== stampDate) {
-            window.localStorage.setItem(purgeStampKey, stampDate);
-            void purgeExpiredPartyArchivesCloud(agencyId, refDate);
-          }
-        } catch {
-          // Ignore storage error
-        }
-      }
+      // Zero-Read Party Archive Expiration: expired (>previous day) partyArchives are already
+      // filtered out client-side at 0 Firestore reads, and Admin has manual Remove IDs when needed.
     };
 
     pruneExpiredArchives();
@@ -3634,62 +3727,9 @@ export default function App() {
         }
 
         if (isManual) {
-          // Ultra-Low-Read Archive Reconcile: ONLY sync up to 3 recent archive dates whose signature
-          // hasn't already been synced to Master/Sub-Master partyArchives (0 reads when already synced!).
-          const partyArchCacheKey = `kk-synced-party-archive-dates:v1:${cloudSession.agencyId}`;
-          let syncedDateMap: Record<string, string> = {};
-          try {
-            const raw = window.localStorage.getItem(partyArchCacheKey);
-            if (raw) syncedDateMap = JSON.parse(raw) as Record<string, string>;
-          } catch {
-            syncedDateMap = {};
-          }
-          const partyKey = cloudPartiesRef.current
-            .filter((p) => p.active !== false && p.role !== 'admin')
-            .map((p) => `${p.partyId}:${p.name}:${p.role}:${p.parentMasterId}`)
-            .sort()
-            .join(',');
-          const unsyncedRecent: Array<{ snap: DaySnapshot; sig: string }> = [];
-          const seenDates = new Set<string>();
-          const syncNowMs = Date.now();
-          const activeRefDate = currState.date || getTodayIsoDate();
-          for (const h of currState.history || []) {
-            if (!h?.date || seenDates.has(h.date)) continue;
-            seenDates.add(h.date);
-            if (isPartyArchiveExpired(h, syncNowMs, activeRefDate)) continue;
-            const snapSig = `${h.date}:${h.totalSold}:${h.totalBill}:${h.totalPrize}:${h.totalNetPayable}:${(h.sellerSummaries || []).map((s) => `${s.name}=${s.sold}/${s.due}/${s.joma}/${s.total}`).join(',')}##${partyKey}`;
-            if (syncedDateMap[h.date] !== snapSig) {
-              unsyncedRecent.push({ snap: h, sig: snapSig });
-            }
-            if (unsyncedRecent.length >= 1) break;
-          }
-          if (unsyncedRecent.length > 0 && cloudPartiesRef.current.length > 0) {
-            const partialFailed: string[] = [];
-            void syncAdminArchivesBatchToPartiesCloud(
-              cloudSession.agencyId,
-              agencyDoc.ownerUid || cloudSession.ownerUid,
-              authUser.uid,
-              unsyncedRecent.map((u) => u.snap),
-              cloudPartiesRef.current,
-              currState.config,
-              false,
-              (names) => partialFailed.push(...names),
-              activeRefDate
-            )
-              .then(() => {
-                if (partialFailed.length === 0) {
-                  for (const u of unsyncedRecent) {
-                    syncedDateMap[u.snap.date] = u.sig;
-                  }
-                  try {
-                    window.localStorage.setItem(partyArchCacheKey, JSON.stringify(syncedDateMap));
-                  } catch {
-                    // Ignore storage quota errors
-                  }
-                }
-              })
-              .catch(() => {});
-          }
+          // Refresh cached partyPrivate credentials once on manual Sync IDs (0 archive scans —
+          // Close Day, Restore, and Archive tab's Sync IDs button handle partyArchives directly!).
+          void refreshAdminPrivatesRef.current?.(true);
           const totalSyncedIds = Math.max(
             currState.sellers.length,
             cloudPartiesRef.current.filter((p) => p.role !== 'admin').length
@@ -4476,15 +4516,15 @@ export default function App() {
       partyLastQueuedSigRef.current[party.partyId] = queuedKey;
 
       // Smart quota-saving coalescing debounce (still flushes instantly on minimize/pagehide/Preview)
-      // so heavy 500+ row sheets coalesce rapid edits into 1 compact Firestore write instead of 15+.
+      // so heavy sheets coalesce rapid edits into 1 compact Firestore write + fanout instead of 15+.
       const partyDebounceMs =
         partyRowCount > 350
-          ? 30000
+          ? 45000
           : partyRowCount > 150
-            ? 20000
+            ? 32000
             : partyRowCount > 50
-              ? 12000
-              : 6000;
+              ? 20000
+              : 12000;
 
       partyPushTimersRef.current[party.partyId] = window.setTimeout(() => {
         pushSinglePartyNow(party.partyId);
@@ -5230,6 +5270,7 @@ export default function App() {
       const exists = cloudSheetsRef.current.some((s) => s.partyId === party.partyId);
       const existingPriv = cloudPrivatesRef.current.find((pr) => pr.partyId === party.partyId);
       const updated = await resetSellerAccessKey(authUser.uid, party, exists, existingPriv);
+      void refreshAdminPrivatesRef.current?.(true);
       showToast(
         `${party.name} New Password ready — ID: ${updated.loginId} · Pass: ${updated.loginPassword}`
       );
@@ -5257,6 +5298,7 @@ export default function App() {
         exists,
         false
       );
+      void refreshAdminPrivatesRef.current?.(true);
       showToast(`${party.name} updated — ID: ${updated.loginId} · Pass: ${updated.loginPassword}`);
     } catch (err) {
       setCloudError(err instanceof Error ? err.message : 'Failed to update Login ID & Password.');
@@ -5306,6 +5348,7 @@ export default function App() {
         cloudPartiesRef.current,
         usedLoginIds
       );
+      void refreshAdminPrivatesRef.current?.(true);
       showToast(
         `${created.name} under ${parentMaster.name} — ID: ${created.loginId} · Pass: ${created.loginPassword}`
       );
@@ -6111,6 +6154,19 @@ export default function App() {
           showToast('Cloud sync retry pending — network check karein', 4200);
         } else {
           setRestoredSyncState('synced');
+          // Stamp all cascaded snapshots as already synced so background reconcile won't re-scan!
+          try {
+            const partyArchCacheKey = `kk-synced-party-archive-dates:v1:${agencyId}`;
+            const rawExisting = window.localStorage.getItem(partyArchCacheKey);
+            const map = rawExisting ? (JSON.parse(rawExisting) as Record<string, string>) : {};
+            for (const snap of cascadedSnapshots) {
+              if (!snap?.date) continue;
+              map[snap.date] = `${snap.date}:${snap.totalSold}:${snap.totalBill}:${snap.totalPrize}:${snap.totalNetPayable}:${(snap.sellerSummaries || []).map((s) => `${s.name}=${s.sold}/${s.due}/${s.joma}/${s.total}`).join(',')}`;
+            }
+            window.localStorage.setItem(partyArchCacheKey, JSON.stringify(map));
+          } catch {
+            // Ignore storage errors
+          }
           if (syncedPartyDocs > 0) {
             reconciledHistorySigRef.current = '';
           }

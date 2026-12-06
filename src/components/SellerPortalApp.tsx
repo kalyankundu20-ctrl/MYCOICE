@@ -472,7 +472,8 @@ export function SellerPortalApp({
   // Ultra-Low-Read Archive Sync (Strictly Current Day + Previous Day, No Recycle Bin):
   // 1. Cached archives from localStorage render immediately at 0ms & 0 Firestore reads.
   // 2. When Archive tab (or a restored archive) is opened, run a SINGLE stateless one-shot
-  //    fetchPartyArchivesOnce — skip if already synced for the current billing date within 3 min.
+  //    fetchPartyArchivesOnce — skip if already synced for the current billing date within 60 min
+  //    (manual Refresh button always bypasses cache!).
   //    Avoids holding a permanent onSnapshot over archive docs across active Seller/Master phones.
   useEffect(() => {
     const refDate = liveAgencyDateStr || undefined;
@@ -524,8 +525,8 @@ export function SellerPortalApp({
         !mutatedByAdminAfterFetch &&
         sameDate &&
         lastFetchedAt > 0 &&
-        Date.now() - lastFetchedAt < 3 * 60_000;
-      if (isFreshCache && partyArchives.length > 0) {
+        Date.now() - lastFetchedAt < 60 * 60_000;
+      if (isFreshCache) {
         setArchiveCloudError('');
         return;
       }
@@ -1125,17 +1126,17 @@ export function SellerPortalApp({
       const totalFilledRows = clean1.length + clean6.length + clean8.length;
       const debounceMs = instantDiscrete
         ? totalFilledRows > 250
-          ? 5000
+          ? 7000
           : totalFilledRows > 100
-            ? 3000
-            : 1500
+            ? 4500
+            : 2500
         : totalFilledRows > 300
-          ? 22000
+          ? 30000
           : totalFilledRows > 150
-            ? 14000
+            ? 20000
             : totalFilledRows > 50
-              ? 8000
-              : 4000;
+              ? 12000
+              : 7000;
 
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
