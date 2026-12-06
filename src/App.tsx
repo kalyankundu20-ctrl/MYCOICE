@@ -62,6 +62,7 @@ import {
   generateEasyPassword,
   getFirestoreTimestampMs,
   isArchiveSnapshotExpired,
+  isPartyArchiveExpired,
   loadAdminCloudVault,
   loadUserCloudSession,
   loginSellerWithIdPassword,
@@ -3343,12 +3344,12 @@ export default function App() {
         // device & cloud load, so no heavy Firestore archive rewrites are needed here.
       }
 
-      // Once per active ledger/calendar day, Admin also cleans up >7-day expired partyArchives in Firestore
+      // Once per active ledger/calendar day, Admin also cleans up expired (>previous day) partyArchives in Firestore
       if (cloudSession.kind === 'admin' && adminVaultHydratedRef.current) {
         const agencyId = cloudSession.agencyId;
         const todayKey = getTodayIsoDate();
         const stampDate = refDate > todayKey ? refDate : todayKey;
-        const purgeStampKey = `kk-party-archive-7d-purge:v1:${agencyId}`;
+        const purgeStampKey = `kk-party-archive-2d-purge:v2:${agencyId}`;
         try {
           if (window.localStorage.getItem(purgeStampKey) !== stampDate) {
             window.localStorage.setItem(purgeStampKey, stampDate);
@@ -3649,9 +3650,12 @@ export default function App() {
             .join(',');
           const unsyncedRecent: Array<{ snap: DaySnapshot; sig: string }> = [];
           const seenDates = new Set<string>();
+          const syncNowMs = Date.now();
+          const activeRefDate = currState.date || getTodayIsoDate();
           for (const h of currState.history || []) {
             if (!h?.date || seenDates.has(h.date)) continue;
             seenDates.add(h.date);
+            if (isPartyArchiveExpired(h, syncNowMs, activeRefDate)) continue;
             const snapSig = `${h.date}:${h.totalSold}:${h.totalBill}:${h.totalPrize}:${h.totalNetPayable}:${(h.sellerSummaries || []).map((s) => `${s.name}=${s.sold}/${s.due}/${s.joma}/${s.total}`).join(',')}##${partyKey}`;
             if (syncedDateMap[h.date] !== snapSig) {
               unsyncedRecent.push({ snap: h, sig: snapSig });
@@ -3668,7 +3672,8 @@ export default function App() {
               cloudPartiesRef.current,
               currState.config,
               false,
-              (names) => partialFailed.push(...names)
+              (names) => partialFailed.push(...names),
+              activeRefDate
             )
               .then(() => {
                 if (partialFailed.length === 0) {
@@ -6048,8 +6053,12 @@ export default function App() {
           console.error('[KK Agency] Restored Admin archive vault sync failed:', err);
         }
 
-        // 2. Propagate every edited/cascaded archive date to ALL Master, Sub-Master & Seller partyArchives
+        // 2. Propagate edited/cascaded archive dates (only current + previous day) to Master, Sub-Master & Seller partyArchives
         try {
+          const liveBillingDate =
+            adminRestoredModeRef.current?.liveBackup?.date ||
+            latestStateRef.current.date ||
+            getTodayIsoDate();
           syncedPartyDocs = await syncAdminArchivesBatchToPartiesCloud(
             agencyId,
             ownerUid,
@@ -6057,7 +6066,9 @@ export default function App() {
             cascadedSnapshots,
             cloudPartiesRef.current,
             configSnapshot,
-            true
+            true,
+            undefined,
+            liveBillingDate
           );
         } catch (err) {
           hadFailure = true;
@@ -6183,6 +6194,16 @@ export default function App() {
       }
       const agencyId = cloudSession.agencyId;
       const ownerUid = cloudAgencyRef.current.ownerUid || cloudSession.ownerUid;
+      const liveBillingDate =
+        adminRestoredModeRef.current?.liveBackup?.date ||
+        latestStateRef.current.date ||
+        getTodayIsoDate();
+      if (isPartyArchiveExpired(snap, Date.now(), liveBillingDate)) {
+        showToast(
+          `Master / Sub-Master Archive me sirf current day aur pichle din ka data rehta hai (${formatDateDDMM(snap.date)} sirf Admin ke paas safe hai)`
+        );
+        return;
+      }
       try {
         let partiesToSync = cloudPartiesRef.current;
         if (partiesToSync.length === 0) {
@@ -6267,13 +6288,16 @@ export default function App() {
       return;
     }
 
+    const activeRefDate = state.date || getTodayIsoDate();
+    const nowMs = Date.now();
     const recentUnique: DaySnapshot[] = [];
     const seenDates = new Set<string>();
     for (const h of state.history) {
       if (!h?.date || seenDates.has(h.date)) continue;
       seenDates.add(h.date);
+      if (isPartyArchiveExpired(h, nowMs, activeRefDate)) continue;
       recentUnique.push(h);
-      if (recentUnique.length >= 14) break;
+      if (recentUnique.length >= 2) break;
     }
     if (recentUnique.length === 0) return;
 
@@ -6287,9 +6311,8 @@ export default function App() {
       syncedDateMap = {};
     }
 
-    // Ultra-Low-Read & Ultra-Low-Write: ONLY reconcile historical archive dates whose snapshot
-    // content actually changed or is newly created (NEVER re-sync all 3 past days across every
-    // Master/Sub-Master just because a brand-new Seller was added today!).
+    // Ultra-Low-Read & Ultra-Low-Write: ONLY reconcile current/previous-day archive dates whose snapshot
+    // content actually changed or is newly created (NEVER sync >1-day-old dates to Master/Sub-Master!).
     const unsyncedItems: Array<{ snap: DaySnapshot; sig: string }> = [];
     for (const h of recentUnique) {
       const snapSig = `${h.date}:${h.totalSold}:${h.totalBill}:${h.totalPrize}:${h.totalNetPayable}:${(h.sellerSummaries || []).map((s) => `${s.name}=${s.sold}/${s.due}/${s.joma}/${s.total}`).join(',')}`;
@@ -6325,7 +6348,8 @@ export default function App() {
         cloudPartiesRef.current,
         latestStateRef.current.config,
         true,
-        (names) => partialFailed.push(...names)
+        (names) => partialFailed.push(...names),
+        activeRefDate
       )
         .then((syncedCount) => {
           if (partialFailed.length === 0) {

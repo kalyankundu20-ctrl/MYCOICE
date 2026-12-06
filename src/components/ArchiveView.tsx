@@ -1354,7 +1354,7 @@ export function ArchiveView({
                           AppSounds.warning();
                           setPendingDeleteSnap(snap);
                         }}
-                        title="Move archived record to Recycle Bin"
+                        title={onRecoverFromBin ? 'Move archived record to Recycle Bin' : 'Delete archived record'}
                         className="p-1.5 text-slate-600 dark:text-slate-300 hover:text-red-700 dark:hover:text-rose-300 hover:bg-red-50 dark:hover:bg-rose-500/20 border border-slate-200 dark:border-slate-600/70 rounded-xl transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />

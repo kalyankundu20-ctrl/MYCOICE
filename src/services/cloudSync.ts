@@ -3934,9 +3934,50 @@ export function isArchiveSnapshotExpired(
   return false;
 }
 
+export const PARTY_ARCHIVE_RETENTION_DAYS = 1; // Current day (0) + previous day (1) = strictly 2 days
+export const PARTY_ARCHIVE_RETENTION_MS = (PARTY_ARCHIVE_RETENTION_DAYS + 1) * 24 * 60 * 60 * 1000;
+
+function resolvePartyArchiveReferenceIsoDate(nowMs: number, referenceIsoDate?: string): string {
+  const cleanRef = String(referenceIsoDate || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(cleanRef)) {
+    return cleanRef;
+  }
+  return getLocalIsoDateFromMs(nowMs);
+}
+
 /**
- * Admin-only background cleanup: permanently deletes partyArchives older than 7 days
- * from Firestore so Seller/Master/Sub-Seller archive storage stays lean and fast.
+ * Master / Sub-Master / Seller Archive retention:
+ * Keeps ONLY current day (diffDays === 0) and previous day (diffDays === 1) — no Recycle Bin.
+ * Any snapshot older than the previous day (diffDays > 1) is expired and auto-dropped.
+ * (Admin's own 7-day archive + Recycle Bin uses `isArchiveSnapshotExpired` and stays untouched.)
+ */
+export function isPartyArchiveExpired(
+  snap: Pick<DaySnapshot, 'date' | 'savedAt'> | null | undefined,
+  nowMs = Date.now(),
+  referenceIsoDate?: string
+): boolean {
+  if (!snap) return true;
+  const snapDateStr = String(snap.date || '').trim();
+  const snapDayMs = parseIsoDateUtcMs(snapDateStr);
+  if (Number.isFinite(snapDayMs)) {
+    const refIso = resolvePartyArchiveReferenceIsoDate(nowMs, referenceIsoDate);
+    const refDayMs = parseIsoDateUtcMs(refIso);
+    if (Number.isFinite(refDayMs)) {
+      const diffDays = Math.floor((refDayMs - snapDayMs) / (24 * 60 * 60 * 1000));
+      return diffDays > PARTY_ARCHIVE_RETENTION_DAYS;
+    }
+  }
+  const parsedTs = Date.parse(snap.savedAt || '');
+  if (Number.isFinite(parsedTs)) {
+    return nowMs - parsedTs >= PARTY_ARCHIVE_RETENTION_MS;
+  }
+  return false;
+}
+
+/**
+ * Admin-only background cleanup: permanently deletes partyArchives older than previous day
+ * (retaining ONLY current day + previous day) from Firestore so Master/Sub-Master/Seller
+ * archive storage stays ultra-lean and minimizes Firestore reads & writes.
  */
 export async function purgeExpiredPartyArchivesCloud(
   agencyId = AGENCY_ID,
@@ -3945,13 +3986,13 @@ export async function purgeExpiredPartyArchivesCloud(
   if (isFirestoreQuotaCooldownActive()) return;
   const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
   try {
-    // Ultra-Low-Read cleanup: query ONLY docs strictly older than 7 calendar days from active/today date
+    // Ultra-Low-Read cleanup: query ONLY docs strictly older than previous day (current day - 1)
     const nowMs = Date.now();
-    const refIso = resolveArchiveReferenceIsoDate(nowMs, referenceIsoDate);
+    const refIso = resolvePartyArchiveReferenceIsoDate(nowMs, referenceIsoDate);
     const refDayMs = parseIsoDateUtcMs(refIso);
     const cutoffIso = Number.isFinite(refDayMs)
-      ? new Date(refDayMs - ARCHIVE_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
-      : new Date(nowMs - (ARCHIVE_RETENTION_DAYS + 1) * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      ? new Date(refDayMs - PARTY_ARCHIVE_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+      : new Date(nowMs - PARTY_ARCHIVE_RETENTION_MS).toISOString().slice(0, 10);
     const snap = await withNetworkTimeout(
       getDocsLite(
         queryLite(
@@ -3967,7 +4008,7 @@ export async function purgeExpiredPartyArchivesCloud(
       const data = d.data() as CloudPartyArchiveDoc;
       if (!data) continue;
       purgeReadBytes += estimateFirestoreDocBytes(data, 1024);
-      const expired = isArchiveSnapshotExpired(
+      const expired = isPartyArchiveExpired(
         {
           date: data.date || data.payload?.date || '',
           savedAt: data.savedAt || data.payload?.savedAt || '',
@@ -4495,7 +4536,7 @@ export function subscribePartyArchives(
             '8PM': hydrateCloudRows(rawEntries['8PM'], fallbackName),
           },
         };
-        if (isArchiveSnapshotExpired(hydrated, nowMs, referenceIsoDate)) continue;
+        if (isPartyArchiveExpired(hydrated, nowMs, referenceIsoDate)) continue;
         list.push(hydrated);
       }
       list.sort(
@@ -4503,7 +4544,7 @@ export function subscribePartyArchives(
           (b.date || '').localeCompare(a.date || '') ||
           (b.savedAt || '').localeCompare(a.savedAt || '')
       );
-      onSnapshots(list.slice(0, 30));
+      onSnapshots(list.slice(0, 10));
     },
     () => {
       // Keep local cached archives visible if offline or permission refresh pending
@@ -4547,7 +4588,7 @@ export async function fetchPartyArchivesOnce(
           '8PM': hydrateCloudRows(rawEntries['8PM'], fallbackName),
         },
       };
-      if (isArchiveSnapshotExpired(hydrated, nowMs, referenceIsoDate)) continue;
+      if (isPartyArchiveExpired(hydrated, nowMs, referenceIsoDate)) continue;
       list.push(hydrated);
     }
     if (snap.docs.length > 0) {
@@ -4558,7 +4599,7 @@ export async function fetchPartyArchivesOnce(
         (b.date || '').localeCompare(a.date || '') ||
         (b.savedAt || '').localeCompare(a.savedAt || '')
     );
-    return list.slice(0, 30);
+    return list.slice(0, 10);
   } catch {
     return [];
   }
@@ -5682,18 +5723,24 @@ export async function syncAdminArchivesBatchToPartiesCloud(
   parties: CloudPartyDoc[],
   config: AgencyConfig,
   createMissing = false,
-  onPartialFailure?: (failedNames: string[]) => void
+  onPartialFailure?: (failedNames: string[]) => void,
+  referenceIsoDate?: string
 ): Promise<number> {
   const activeParties = parties.filter((p) => p.active !== false && p.role !== 'admin');
   if (activeParties.length === 0 || snapshots.length === 0) return 0;
 
   // Deduplicate by date (keep the newest/first Admin snapshot per date)
+  // AND skip dates older than Master/Sub-Master's 2-day window (current day + previous day)
+  const nowMs = Date.now();
   const seenDates = new Set<string>();
   const uniqueSnaps: DaySnapshot[] = [];
   for (const snap of snapshots) {
     const cleanDate = sanitizeIsoDate(snap.date);
     if (seenDates.has(cleanDate)) continue;
     seenDates.add(cleanDate);
+    if (referenceIsoDate && isPartyArchiveExpired({ date: cleanDate, savedAt: snap.savedAt }, nowMs, referenceIsoDate)) {
+      continue;
+    }
     uniqueSnaps.push(snap);
   }
   if (uniqueSnaps.length === 0) return 0;

@@ -51,7 +51,7 @@ import {
   fetchPartyArchivesOnce,
   fetchSellerPartyAndSheetOnce,
   getFirestoreTimestampMs,
-  isArchiveSnapshotExpired,
+  isPartyArchiveExpired,
   sanitizeSheetEntriesForCloud,
   savePartyArchiveCloud,
   saveSellerOwnSheet,
@@ -264,9 +264,8 @@ export function SellerPortalApp({
   const prevSubSheetSigsRef = useRef<Record<string, string>>({});
   const subSheetsHydratedRef = useRef<boolean>(false);
 
-  // Per-Party Daily Archive Records & Recycle Bin (Master, Sub-Master & Sub-Seller)
+  // Per-Party Daily Archive Records (Master, Sub-Master & Sub-Seller: current day + previous day only, no Recycle Bin)
   const [partyArchives, setPartyArchives] = useState<DaySnapshot[]>([]);
-  const [partyRecycleBin, setPartyRecycleBin] = useState<DaySnapshot[]>([]);
   const [restoredSnapshot, setRestoredSnapshot] = useState<DaySnapshot | null>(null);
   const [archiveToast, setArchiveToast] = useState<string>('');
   const [archiveBusy, setArchiveBusy] = useState<boolean>(false);
@@ -430,7 +429,6 @@ export function SellerPortalApp({
   );
 
   const archiveStorageKey = `kk-party-archives:${agencyId}:${partyId}`;
-  const recycleBinStorageKey = `kk-party-recycle-bin:${agencyId}:${partyId}`;
   const liveAgencyDateStr = agency?.date || '';
 
   useEffect(() => {
@@ -439,97 +437,53 @@ export function SellerPortalApp({
 
   useEffect(() => {
     let parsedArchives: DaySnapshot[] = [];
-    let parsedBin: DaySnapshot[] = [];
     try {
       const raw = window.localStorage.getItem(archiveStorageKey);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) parsedArchives = parsed;
       }
+      // Clean up any legacy party Recycle Bin cache (Master/Sub-Master keeps only current + previous day, no Recycle Bin)
+      window.localStorage.removeItem(`kk-party-recycle-bin:${agencyId}:${partyId}`);
     } catch {
       parsedArchives = [];
     }
 
-    try {
-      const rawBin = window.localStorage.getItem(recycleBinStorageKey);
-      if (rawBin) {
-        const parsed = JSON.parse(rawBin);
-        if (Array.isArray(parsed)) parsedBin = parsed;
-      }
-    } catch {
-      parsedBin = [];
-    }
-
     const nowMs = Date.now();
     const refDate = liveAgencyDateStr || undefined;
-    const expiredToBin = parsedArchives
-      .filter((item) => item && item.id && isArchiveSnapshotExpired(item, nowMs, refDate))
-      .map((item) => ({
-        ...item,
-        deletedAt: item.deletedAt || new Date(nowMs).toISOString(),
-      }));
     const validArchives = parsedArchives.filter(
-      (item) => item && item.id && !isArchiveSnapshotExpired(item, nowMs, refDate)
+      (item) => item && item.id && !isPartyArchiveExpired(item, nowMs, refDate)
     );
-    const binById = new Map<string, DaySnapshot>();
-    for (const item of [...expiredToBin, ...parsedBin]) {
-      if (item && item.id && !binById.has(item.id)) {
-        binById.set(item.id, item);
-      }
-    }
-    const nextBin = Array.from(binById.values()).slice(0, 60);
     setPartyArchives(validArchives);
-    setPartyRecycleBin(nextBin);
-    if (expiredToBin.length > 0) {
+    if (validArchives.length !== parsedArchives.length) {
       try {
         savePartyArchiveCacheSafe(archiveStorageKey, validArchives);
-        window.localStorage.setItem(recycleBinStorageKey, JSON.stringify(nextBin.slice(0, 8)));
       } catch {
         // Ignore storage errors
       }
     }
-  }, [archiveStorageKey, recycleBinStorageKey, liveAgencyDateStr]);
+  }, [agencyId, partyId, archiveStorageKey, liveAgencyDateStr]);
 
   const archiveSyncedDateKey = `kk-party-archives-synced-date:v1:${agencyId}:${partyId}`;
   const isArchiveViewOpen = activeTab === 'Archive' || Boolean(restoredSnapshot);
 
-  // Ultra-Low-Read Archive Sync:
+  // Ultra-Low-Read Archive Sync (Strictly Current Day + Previous Day, No Recycle Bin):
   // 1. Cached archives from localStorage render immediately at 0ms & 0 Firestore reads.
   // 2. When Archive tab (or a restored archive) is opened, run a SINGLE stateless one-shot
   //    fetchPartyArchivesOnce — skip if already synced for the current billing date within 3 min.
-  //    Avoids holding a permanent onSnapshot over large archive docs (eliminates mobile wake-up
-  //    re-read storms and cuts Archive Read Units by 85%+ across all active Seller/Master phones!).
+  //    Avoids holding a permanent onSnapshot over archive docs across active Seller/Master phones.
   useEffect(() => {
     const refDate = liveAgencyDateStr || undefined;
     const archiveFetchedAtKey = `${archiveSyncedDateKey}:ts`;
     const applyCloudArchives = (cloudSnaps: DaySnapshot[]) => {
       const nowMs = Date.now();
-      const expiredNow = cloudSnaps
-        .filter((s) => s && s.id && isArchiveSnapshotExpired(s, nowMs, refDate))
-        .map((s) => ({ ...s, deletedAt: s.deletedAt || new Date(nowMs).toISOString() }));
       const activeSnaps = cloudSnaps.filter(
-        (s) => s && s.id && !isArchiveSnapshotExpired(s, nowMs, refDate)
+        (s) => s && s.id && !isPartyArchiveExpired(s, nowMs, refDate)
       );
       setPartyArchives(activeSnaps);
-      if (expiredNow.length > 0) {
-        setPartyRecycleBin((prev) => {
-          const byId = new Map<string, DaySnapshot>();
-          for (const item of [...expiredNow, ...prev]) {
-            if (item && item.id && !byId.has(item.id)) byId.set(item.id, item);
-          }
-          const nextBin = Array.from(byId.values()).slice(0, 60);
-          scheduleIdlePersistence(() => {
-            try {
-              window.localStorage.setItem(recycleBinStorageKey, JSON.stringify(nextBin.slice(0, 8)));
-            } catch {
-              // Ignore storage quota errors
-            }
-          });
-          return nextBin;
-        });
-      }
       setRestoredSnapshot((curr) => {
         if (!curr) return null;
+        if (isPartyArchiveExpired(curr, nowMs, refDate)) return null;
         const fresh =
           activeSnaps.find((s) => s.id === curr.id) ||
           activeSnaps.find((s) => s.date === curr.date);
@@ -574,14 +528,13 @@ export function SellerPortalApp({
       };
     }
 
-    // Ultra-Low-Read: Do NOT eagerly download 7 days of cloud partyArchives in the background
+    // Ultra-Low-Read: Do NOT eagerly download cloud partyArchives in the background
     // on every Seller/Master phone boot when Archive tab is closed.
     return;
   }, [
     agencyId,
     partyId,
     archiveStorageKey,
-    recycleBinStorageKey,
     archiveSyncedDateKey,
     isArchiveViewOpen,
     liveAgencyDateStr,
@@ -2256,20 +2209,12 @@ export function SellerPortalApp({
   const isSubSeller = Boolean(party.parentMasterId);
 
   const persistLocalPartyArchives = (next: DaySnapshot[]) => {
-    setPartyArchives(next);
+    const nowMs = Date.now();
+    const refDate = liveAgencyDateStr || undefined;
+    const filtered = next.filter((s) => s && s.id && !isPartyArchiveExpired(s, nowMs, refDate));
+    setPartyArchives(filtered);
     scheduleIdlePersistence(() => {
-      savePartyArchiveCacheSafe(archiveStorageKey, next);
-    });
-  };
-
-  const persistPartyRecycleBin = (next: DaySnapshot[]) => {
-    setPartyRecycleBin(next);
-    scheduleIdlePersistence(() => {
-      try {
-        window.localStorage.setItem(recycleBinStorageKey, JSON.stringify(next.slice(0, 8)));
-      } catch {
-        // Ignore storage quota errors
-      }
+      savePartyArchiveCacheSafe(archiveStorageKey, filtered);
     });
   };
 
@@ -2481,13 +2426,7 @@ export function SellerPortalApp({
     const nextList = partyArchives.filter((s) => s.id !== snapshotId);
     persistLocalPartyArchives(nextList);
     if (target) {
-      const binned: DaySnapshot = { ...target, deletedAt: new Date().toISOString() };
-      persistPartyRecycleBin(
-        [binned, ...partyRecycleBin.filter((s) => s.id !== snapshotId)].slice(0, 60)
-      );
-      showArchiveNotice(
-        `${formatDateDDMMYYYY(target.date)} Recycle Bin me move ho gaya`
-      );
+      showArchiveNotice(`${formatDateDDMMYYYY(target.date)} archive delete ho gaya`);
     }
     if (restoredSnapshot?.id === snapshotId) {
       setRestoredSnapshot(null);
@@ -2497,41 +2436,6 @@ export function SellerPortalApp({
     } catch {
       // Keep local delete visible
     }
-  };
-
-  const handleRecoverPartyArchiveFromBin = async (snapshotId: string) => {
-    const target = partyRecycleBin.find((s) => s.id === snapshotId);
-    if (!target) return;
-    const { deletedAt: _removed, ...withoutDeleted } = target;
-    const cleanSnap: DaySnapshot = {
-      ...withoutDeleted,
-      recoveredAt: new Date().toISOString(),
-    };
-    persistPartyRecycleBin(partyRecycleBin.filter((s) => s.id !== snapshotId));
-    persistLocalPartyArchives(
-      [cleanSnap, ...partyArchives.filter((s) => s.id !== cleanSnap.id)].slice(0, 60)
-    );
-    showArchiveNotice(`${formatDateDDMMYYYY(cleanSnap.date)} Recycle Bin se Recover ho gaya!`);
-    try {
-      await savePartyArchiveCloud(uid, party, cleanSnap, adminPreviewMode);
-    } catch {
-      // Keep recovered record locally visible
-    }
-  };
-
-  const handlePermanentDeletePartyFromBin = (snapshotId: string) => {
-    persistPartyRecycleBin(partyRecycleBin.filter((s) => s.id !== snapshotId));
-    void deletePartyArchiveCloud(agencyId, snapshotId).catch(() => {});
-    showArchiveNotice('Archive Recycle Bin se permanently delete ho gaya');
-  };
-
-  const handleEmptyPartyRecycleBin = () => {
-    const ids = partyRecycleBin.map((s) => s.id).filter(Boolean);
-    persistPartyRecycleBin([]);
-    for (const id of ids) {
-      void deletePartyArchiveCloud(agencyId, id).catch(() => {});
-    }
-    showArchiveNotice('Recycle Bin khali ho gaya');
   };
 
   const renderSessionLockNotice = (sid: SessionId) => {
@@ -3239,7 +3143,6 @@ export function SellerPortalApp({
                         )
                       : partyArchives
                   }
-                  recycleBin={partyRecycleBin}
                   sellerMobileMap={(() => {
                     const map: Record<string, string> = {};
                     const privByPartyId = new Map(subPrivates.map((pr) => [pr.partyId, pr.mobile]));
@@ -3255,9 +3158,6 @@ export function SellerPortalApp({
                   onRestoreSnapshot={handleRestorePartySnapshot}
                   onUpdateSnapshotDate={(id, nextDate) => void handleUpdatePartyArchiveDate(id, nextDate)}
                   onDeleteSnapshot={(id) => void handleDeletePartyArchive(id)}
-                  onRecoverFromBin={(id) => void handleRecoverPartyArchiveFromBin(id)}
-                  onPermanentDeleteFromBin={handlePermanentDeletePartyFromBin}
-                  onEmptyRecycleBin={handleEmptyPartyRecycleBin}
                   title={`${party.name} — Daily Archive (${
                     restoredSnapshot
                       ? partyArchives.filter(
@@ -3268,8 +3168,8 @@ export function SellerPortalApp({
                   partyOwnerName={party.name}
                   subtitle={
                     isMasterSeller && subParties.length > 0
-                      ? 'Close Day par har din ka Bill, 1PM/6PM/8PM Sheet, Sub-Sellers aur Prize snapshot 7 din tak yahan rehta hai (7 days baad Recycle Bin me move ho jata hai). Restore dabakar purane din ka details dekh sakte hain.'
-                      : 'Close Day par aapka roz ka Bill, 1PM/6PM/8PM Sheet aur Prize record 7 din tak yahan rehta hai (7 days baad Recycle Bin me move ho jata hai). Restore dabakar purane din ka details dekh sakte hain.'
+                      ? 'Yahan sirf current day aur pichle din (2 din) ka Bill, 1PM/6PM/8PM Sheet, Sub-Sellers aur Prize archive rehta hai. Purane din apne aap hat jate hain. Restore dabakar details dekh sakte hain.'
+                      : 'Yahan sirf current day aur pichle din (2 din) ka Bill, 1PM/6PM/8PM Sheet aur Prize archive rehta hai. Purane din apne aap hat jate hain. Restore dabakar details dekh sakte hain.'
                   }
                   archiveButtonLabel={archiveBusy ? 'Saving...' : 'Save Archive'}
                   secondaryActionLabel={
