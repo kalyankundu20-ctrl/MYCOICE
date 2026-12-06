@@ -30,6 +30,7 @@ import {
   auth,
   db,
   dbLite,
+  detectFirestoreQuotaType,
   estimateFirestoreDocBytes,
   getActiveCloudAudienceCount,
   handleFirestoreError,
@@ -3952,11 +3953,14 @@ function resolvePartyArchiveReferenceIsoDate(nowMs: number, referenceIsoDate?: s
  * (Admin's own 7-day archive + Recycle Bin uses `isArchiveSnapshotExpired` and stays untouched.)
  */
 export function isPartyArchiveExpired(
-  snap: Pick<DaySnapshot, 'date' | 'savedAt'> | null | undefined,
+  snap: Pick<DaySnapshot, 'date' | 'savedAt' | 'adminShared'> | null | undefined,
   nowMs = Date.now(),
   referenceIsoDate?: string
 ): boolean {
   if (!snap) return true;
+  // If Admin explicitly shared this archive date to Masters/Sub-Masters via Sync IDs,
+  // keep it visible until Admin explicitly removes it via Remove IDs.
+  if (snap.adminShared === true) return false;
   const snapDateStr = String(snap.date || '').trim();
   const snapDayMs = parseIsoDateUtcMs(snapDateStr);
   if (Number.isFinite(snapDayMs)) {
@@ -3976,8 +3980,8 @@ export function isPartyArchiveExpired(
 
 /**
  * Admin-only background cleanup: permanently deletes partyArchives older than previous day
- * (retaining ONLY current day + previous day) from Firestore so Master/Sub-Master/Seller
- * archive storage stays ultra-lean and minimizes Firestore reads & writes.
+ * (retaining ONLY current day + previous day, plus any date explicitly shared by Admin)
+ * from Firestore so Master/Sub-Master/Seller archive storage stays ultra-lean.
  */
 export async function purgeExpiredPartyArchivesCloud(
   agencyId = AGENCY_ID,
@@ -4012,6 +4016,7 @@ export async function purgeExpiredPartyArchivesCloud(
         {
           date: data.date || data.payload?.date || '',
           savedAt: data.savedAt || data.payload?.savedAt || '',
+          adminShared: Boolean(data.payload?.adminShared),
         },
         nowMs,
         referenceIsoDate
@@ -4188,6 +4193,7 @@ function sanitizePartyArchivePayload(snapshot: DaySnapshot, cleanId: string, cle
     },
     sellerSummaries: summaries,
     ...(adminAccountSummary ? { adminAccountSummary } : {}),
+    ...(snapshot.adminShared ? { adminShared: true } : {}),
     limitPrizeGroups: [] as DaySnapshot['limitPrizeGroups'],
     sellers,
     winningRaw,
@@ -4560,7 +4566,7 @@ export async function fetchPartyArchivesOnce(
   agencyId: string,
   partyId: string,
   referenceIsoDate?: string
-): Promise<DaySnapshot[]> {
+): Promise<DaySnapshot[] | null> {
   try {
     const q = queryLite(
       collectionLite(dbLite, 'agencies', agencyId, 'partyArchives'),
@@ -4599,9 +4605,13 @@ export async function fetchPartyArchivesOnce(
         (b.date || '').localeCompare(a.date || '') ||
         (b.savedAt || '').localeCompare(a.savedAt || '')
     );
-    return list.slice(0, 10);
-  } catch {
-    return [];
+    return list.slice(0, 15);
+  } catch (err) {
+    if (isFirestoreQuotaExceededError(err)) {
+      markFirestoreQuotaExceeded(5 * 60_000, detectFirestoreQuotaType(err));
+    }
+    // Return null on cloud/quota error so callers preserve cached local archives instead of wiping them!
+    return null;
   }
 }
 
@@ -4801,7 +4811,11 @@ async function fetchAllAgencyPartyArchives(
       );
       addSnap(await withNetworkTimeout(getDocsLite(qDate), 14000));
       fetchedPrimary = true;
-    } catch {
+    } catch (err) {
+      if (isFirestoreQuotaExceededError(err)) {
+        markFirestoreQuotaExceeded(5 * 60_000, detectFirestoreQuotaType(err));
+        throw err;
+      }
       // Non-bootstrap co-admin fallback: try ownerUid / adminUids query below
     }
   }
@@ -4814,7 +4828,11 @@ async function fetchAllAgencyPartyArchives(
       );
       addSnap(await withNetworkTimeout(getDocsLite(qOwner), 14000));
       fetchedPrimary = true;
-    } catch {
+    } catch (err) {
+      if (isFirestoreQuotaExceededError(err)) {
+        markFirestoreQuotaExceeded(5 * 60_000, detectFirestoreQuotaType(err));
+        throw err;
+      }
       // Fallback to adminUids / per-party query below
     }
   }
@@ -4827,7 +4845,11 @@ async function fetchAllAgencyPartyArchives(
       );
       addSnap(await withNetworkTimeout(getDocsLite(qAdmin), 14000));
       fetchedPrimary = true;
-    } catch {
+    } catch (err) {
+      if (isFirestoreQuotaExceededError(err)) {
+        markFirestoreQuotaExceeded(5 * 60_000, detectFirestoreQuotaType(err));
+        throw err;
+      }
       // Fallback to per-party query below
     }
   }
@@ -4835,8 +4857,9 @@ async function fetchAllAgencyPartyArchives(
   if (!fetchedPrimary && activeParties.length > 0) {
     const slice = activeParties.slice(0, 40);
     let idx = 0;
+    let quotaErr: unknown = null;
     const workers = Array.from({ length: Math.min(4, slice.length) }, async () => {
-      while (idx < slice.length) {
+      while (idx < slice.length && !quotaErr) {
         const p = slice[idx++];
         try {
           const qParty = queryLite(
@@ -4844,12 +4867,18 @@ async function fetchAllAgencyPartyArchives(
             whereLite('partyId', '==', p.partyId)
           );
           addSnap(await withNetworkTimeout(getDocsLite(qParty), 12000));
-        } catch {
+        } catch (err) {
+          if (isFirestoreQuotaExceededError(err)) {
+            markFirestoreQuotaExceeded(5 * 60_000, detectFirestoreQuotaType(err));
+            quotaErr = err;
+            return;
+          }
           // Ignore individual party query failure when no docs exist or restricted
         }
       }
     });
     await Promise.all(workers);
+    if (quotaErr) throw quotaErr;
   }
 
   return Array.from(byDocId.entries()).map(([docId, data]) => ({ docId, data }));
@@ -4864,7 +4893,8 @@ async function syncSingleAdminArchiveAgainstExisting(
   config: AgencyConfig,
   allPartyArchiveDocs: Array<{ docId: string; data: CloudPartyArchiveDoc }>,
   createMissing = true,
-  onPartialFailure?: (failedNames: string[]) => void
+  onPartialFailure?: (failedNames: string[]) => void,
+  markAdminShared = false
 ): Promise<number> {
   const cleanDate = sanitizeIsoDate(restoredDate);
   if (activeParties.length === 0) return 0;
@@ -5385,6 +5415,7 @@ async function syncSingleAdminArchiveAgainstExisting(
         overLimitTotals: { '1PM': 0, '6PM': 0, '8PM': 0 },
         sellerSummaries: updatedSummaries,
         ...(attachAdminAccountSummary ? { adminAccountSummary: adminSummary } : {}),
+        ...(markAdminShared || existingSnap?.adminShared ? { adminShared: true } : {}),
         prizeList: updatedPrizes,
         limitPrizeGroups: [],
         sellers: updatedSellers,
@@ -5684,7 +5715,8 @@ export async function syncAdminRestoredArchiveToPartiesCloud(
   parties: CloudPartyDoc[],
   config: AgencyConfig,
   actorUid?: string,
-  onPartialFailure?: (failedNames: string[]) => void
+  onPartialFailure?: (failedNames: string[]) => void,
+  markAdminShared = false
 ): Promise<number> {
   const activeParties = parties.filter((p) => p.active !== false && p.role !== 'admin');
   if (activeParties.length === 0) return 0;
@@ -5707,8 +5739,65 @@ export async function syncAdminRestoredArchiveToPartiesCloud(
     config,
     allDocs,
     true,
-    onPartialFailure
+    onPartialFailure,
+    markAdminShared
   );
+}
+
+/**
+ * Admin-only: Removes a specific archive date from ALL Master, Sub-Master & Seller `partyArchives`
+ * in Firestore while keeping Admin's own Archive 100% safe and untouched.
+ */
+export async function removeAdminArchiveFromPartiesCloud(
+  agencyId: string,
+  ownerUid: string,
+  actorUid: string,
+  targetDate: string,
+  parties: CloudPartyDoc[]
+): Promise<number> {
+  const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const cleanDate = sanitizeIsoDate(targetDate);
+  const activeParties = parties.filter((p) => p.active !== false && p.role !== 'admin');
+
+  const docs = await fetchAllAgencyPartyArchives(
+    cleanAgencyId,
+    ownerUid,
+    actorUid,
+    activeParties,
+    cleanDate
+  );
+  const matching = docs.filter(
+    (item) => (item.data.date || item.data.payload?.date || '') === cleanDate
+  );
+  if (matching.length === 0) return 0;
+
+  let deletedCount = 0;
+  let lastQuotaErr: unknown = null;
+  const CONCURRENCY = 4;
+  for (let i = 0; i < matching.length; i += CONCURRENCY) {
+    const slice = matching.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      slice.map(async (item) => {
+        try {
+          await withNetworkTimeout(
+            deleteDocLite(docLite(dbLite, 'agencies', cleanAgencyId, 'partyArchives', item.docId)),
+            12000
+          );
+          recordFirestoreWriteUnits(1024, 1, 'archives');
+          deletedCount++;
+        } catch (err) {
+          if (isFirestoreQuotaExceededError(err)) {
+            markFirestoreQuotaExceeded(5 * 60_000, detectFirestoreQuotaType(err));
+            lastQuotaErr = err;
+          }
+        }
+      })
+    );
+  }
+  if (deletedCount === 0 && lastQuotaErr) {
+    throw lastQuotaErr;
+  }
+  return deletedCount;
 }
 
 /**

@@ -268,7 +268,9 @@ export function SellerPortalApp({
   const [partyArchives, setPartyArchives] = useState<DaySnapshot[]>([]);
   const [restoredSnapshot, setRestoredSnapshot] = useState<DaySnapshot | null>(null);
   const [archiveToast, setArchiveToast] = useState<string>('');
+  const [archiveCloudError, setArchiveCloudError] = useState<string>('');
   const [archiveBusy, setArchiveBusy] = useState<boolean>(false);
+  const [archiveRefreshNonce, setArchiveRefreshNonce] = useState<number>(0);
 
   const [entries, setEntries] = useState<Record<SessionId, TicketEntryRow[]>>(
     () =>
@@ -505,22 +507,41 @@ export function SellerPortalApp({
     if (isArchiveViewOpen) {
       let lastSyncedDate = '';
       let lastFetchedAt = 0;
+      let adminMutationTs = 0;
       try {
         lastSyncedDate = window.localStorage.getItem(archiveSyncedDateKey) || '';
         lastFetchedAt = Number(window.localStorage.getItem(archiveFetchedAtKey) || '0') || 0;
+        adminMutationTs =
+          Number(window.localStorage.getItem(`kk-admin-party-archive-mutation-ts:${agencyId}`) || '0') ||
+          0;
       } catch {
         // Ignore storage errors
       }
       const sameDate = !liveAgencyDateStr || lastSyncedDate === liveAgencyDateStr;
+      const mutatedByAdminAfterFetch = adminMutationTs > lastFetchedAt;
       const isFreshCache =
-        sameDate && lastFetchedAt > 0 && Date.now() - lastFetchedAt < 3 * 60_000;
+        archiveRefreshNonce === 0 &&
+        !mutatedByAdminAfterFetch &&
+        sameDate &&
+        lastFetchedAt > 0 &&
+        Date.now() - lastFetchedAt < 3 * 60_000;
       if (isFreshCache && partyArchives.length > 0) {
+        setArchiveCloudError('');
         return;
       }
 
       let cancelled = false;
       void fetchPartyArchivesOnce(agencyId, partyId, refDate).then((restSnaps) => {
         if (cancelled) return;
+        if (restSnaps === null) {
+          setArchiveCloudError(
+            isFirestoreQuotaCooldownActive()
+              ? 'Firebase Daily Read Limit full hai (1:30 PM IST par reset hoga) — abhi cloud se archive load nahi ho pa raha.'
+              : 'Cloud se archive load nahi ho paya — network check karke Refresh dabayein.'
+          );
+          return;
+        }
+        setArchiveCloudError('');
         applyCloudArchives(restSnaps);
       });
       return () => {
@@ -538,6 +559,7 @@ export function SellerPortalApp({
     archiveSyncedDateKey,
     isArchiveViewOpen,
     liveAgencyDateStr,
+    archiveRefreshNonce,
   ]);
 
   // Persist latest Seller Portal snapshot to localStorage immediately on updates for 0ms relaunch & zero data loss on iOS minimize
@@ -3129,6 +3151,22 @@ export function SellerPortalApp({
             )}
             {activeTab === 'Archive' && (
               <div className="space-y-3">
+                {archiveCloudError && (
+                  <div className="bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-400/40 text-amber-950 dark:text-amber-100 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-bold shadow-xs">
+                    <span>{archiveCloudError}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        AppSounds.tap();
+                        setArchiveCloudError('');
+                        setArchiveRefreshNonce((n) => n + 1);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                    >
+                      Refresh
+                    </button>
+                  </div>
+                )}
                 {archiveToast && (
                   <div className="bg-emerald-50 border border-emerald-200 text-emerald-950 rounded-2xl px-3.5 py-2.5 text-xs font-bold shadow-xs">
                     {archiveToast}

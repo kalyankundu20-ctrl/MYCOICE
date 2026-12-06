@@ -13,6 +13,7 @@ import {
   Send,
   Share2,
   Trash2,
+  UserMinus,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useMemo, useState } from 'react';
@@ -35,6 +36,7 @@ interface ArchiveViewProps {
   onArchiveNow?: () => void;
   onRestoreSnapshot?: (snapshot: DaySnapshot) => void;
   onSyncSnapshotToParties?: (snapshot: DaySnapshot) => Promise<void> | void;
+  onRemoveSnapshotFromParties?: (snapshot: DaySnapshot) => Promise<void> | void;
   onUpdateSnapshotDate: (snapshotId: string, newDate: string) => void;
   onDeleteSnapshot: (snapshotId: string) => void;
   onRecoverFromBin?: (snapshotId: string) => void;
@@ -57,6 +59,7 @@ export function ArchiveView({
   recycleBin = [],
   onRestoreSnapshot,
   onSyncSnapshotToParties,
+  onRemoveSnapshotFromParties,
   onUpdateSnapshotDate,
   onDeleteSnapshot,
   onRecoverFromBin,
@@ -88,6 +91,8 @@ export function ArchiveView({
   const [pendingPermDeleteSnap, setPendingPermDeleteSnap] = useState<DaySnapshot | null>(null);
   const [confirmEmptyBin, setConfirmEmptyBin] = useState<boolean>(false);
   const [syncingSnapId, setSyncingSnapId] = useState<string | null>(null);
+  const [removingSnapId, setRemovingSnapId] = useState<string | null>(null);
+  const [pendingRemoveFromIdsSnap, setPendingRemoveFromIdsSnap] = useState<DaySnapshot | null>(null);
 
   const resolvedMobileByUpperName = useMemo(() => {
     const map: Record<string, string> = {};
@@ -1294,7 +1299,7 @@ export function ArchiveView({
                   </button>
 
                   {!readOnly && (
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
                       <button
                         type="button"
                         title="Customize archived date"
@@ -1312,8 +1317,8 @@ export function ArchiveView({
                       {onSyncSnapshotToParties && (
                         <button
                           type="button"
-                          disabled={syncingSnapId === snap.id}
-                          title="Sync this date to all Master & Sub-Master archives"
+                          disabled={syncingSnapId === snap.id || removingSnapId === snap.id}
+                          title="Send / Sync this date to all Master & Sub-Master archives"
                           onClick={async (e) => {
                             e.stopPropagation();
                             AppSounds.tap();
@@ -1331,6 +1336,22 @@ export function ArchiveView({
                             className={`w-3.5 h-3.5 ${syncingSnapId === snap.id ? 'animate-spin' : ''}`}
                           />
                           <span>{syncingSnapId === snap.id ? 'Syncing' : 'Sync IDs'}</span>
+                        </button>
+                      )}
+                      {onRemoveSnapshotFromParties && (
+                        <button
+                          type="button"
+                          disabled={removingSnapId === snap.id || syncingSnapId === snap.id}
+                          title="Remove this date from Master & Sub-Master archives (Admin archive stays safe)"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            AppSounds.warning();
+                            setPendingRemoveFromIdsSnap(snap);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-500/20 hover:bg-amber-100 dark:hover:bg-amber-500/30 border border-amber-200 dark:border-amber-400/45 rounded-xl transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          <UserMinus className="w-3.5 h-3.5" />
+                          <span>{removingSnapId === snap.id ? 'Removing' : 'Remove IDs'}</span>
                         </button>
                       )}
                       {!hideRestore && onRestoreSnapshot && (
@@ -2245,6 +2266,78 @@ export function ArchiveView({
                     className="px-3.5 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl cursor-pointer"
                   >
                     Yes, Empty Bin
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {/* Remove from Master / Sub-Master IDs Confirmation Modal */}
+      <AnimatePresence>
+        {pendingRemoveFromIdsSnap && onRemoveSnapshotFromParties && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setPendingRemoveFromIdsSnap(null)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              transition={{ duration: 0.16 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm bg-white dark:bg-[#0D1A32] rounded-2xl border border-amber-200 dark:border-amber-500/40 shadow-2xl overflow-hidden"
+            >
+              <div className="px-5 py-4 bg-amber-50/90 dark:bg-amber-950/35 border-b border-amber-200 dark:border-amber-500/30 flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-600 text-white flex items-center justify-center shrink-0">
+                  <UserMinus className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-amber-950 dark:text-amber-100">
+                    Remove from Master / Sub-Master IDs?
+                  </h3>
+                  <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-200/90">
+                    Admin ka Archive bilkul safe rahega
+                  </p>
+                </div>
+              </div>
+              <div className="p-5 space-y-4">
+                <p className="text-xs font-medium text-slate-700 dark:text-slate-200 leading-relaxed">
+                  Kya aap{' '}
+                  <strong className="text-slate-950 dark:text-white">
+                    {formatDateDDMMYYYY(pendingRemoveFromIdsSnap.date)}
+                  </strong>{' '}
+                  ko sabhi Master / Sub-Master / Seller IDs ke Archive se remove karna chahte hain?
+                  Admin ke paas yeh data safe rahega aur aap jab chahein{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-300">Sync IDs</strong> dabakar
+                  wapas de sakte hain.
+                </p>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPendingRemoveFromIdsSnap(null)}
+                    className="px-3.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl cursor-pointer transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const target = pendingRemoveFromIdsSnap;
+                      setPendingRemoveFromIdsSnap(null);
+                      setRemovingSnapId(target.id);
+                      try {
+                        await onRemoveSnapshotFromParties(target);
+                      } finally {
+                        setRemovingSnapId((cur) => (cur === target.id ? null : cur));
+                      }
+                    }}
+                    className="px-4 py-2 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-xl cursor-pointer transition-colors"
+                  >
+                    Yes, Remove from IDs
                   </button>
                 </div>
               </div>

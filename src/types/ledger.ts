@@ -197,6 +197,7 @@ export interface DaySnapshot {
   savedAt: string;
   deletedAt?: string;
   recoveredAt?: string;
+  adminShared?: boolean;
   trigger: 'manual' | 'daily-auto' | 'day-close';
   totalSold: number;
   totalBill: number;

@@ -73,6 +73,7 @@ import {
   normalizeLoginId,
   packRowsForAgentPreview,
   purgeExpiredPartyArchivesCloud,
+  removeAdminArchiveFromPartiesCloud,
   pushAdminAgentSheetSyncCloud,
   pushAdminSheetRowsForParty,
   readCachedPublicAnnouncement,
@@ -6198,12 +6199,14 @@ export default function App() {
         adminRestoredModeRef.current?.liveBackup?.date ||
         latestStateRef.current.date ||
         getTodayIsoDate();
-      if (isPartyArchiveExpired(snap, Date.now(), liveBillingDate)) {
-        showToast(
-          `Master / Sub-Master Archive me sirf current day aur pichle din ka data rehta hai (${formatDateDDMM(snap.date)} sirf Admin ke paas safe hai)`
-        );
-        return;
-      }
+      // Default Master/Sub-Master retention is current day + previous day (2 days).
+      // If Admin explicitly pushes an older date via Sync IDs, mark `adminShared: true`
+      // so it stays visible on Master/Sub-Master portals until Admin clicks Remove IDs.
+      const isOlderThanDefaultWindow = isPartyArchiveExpired(
+        { date: snap.date, savedAt: snap.savedAt },
+        Date.now(),
+        liveBillingDate
+      );
       try {
         let partiesToSync = cloudPartiesRef.current;
         if (partiesToSync.length === 0) {
@@ -6225,7 +6228,8 @@ export default function App() {
             partiesToSync,
             latestStateRef.current.config,
             authUser.uid,
-            (names) => failedNames.push(...names)
+            (names) => failedNames.push(...names),
+            isOlderThanDefaultWindow
           ),
           shouldSyncAgencyDate
             ? syncAdminAgencyState(latestStateRef.current).catch(() => {})
@@ -6238,10 +6242,28 @@ export default function App() {
           );
           return;
         }
+        // Clear any previous Admin-removed flag for this date and notify local preview caches to refresh
+        try {
+          const removedKey = `kk-admin-removed-party-archive-dates:v1:${agencyId}`;
+          const rawRemoved = window.localStorage.getItem(removedKey);
+          if (rawRemoved) {
+            const arr = JSON.parse(rawRemoved) as string[];
+            if (Array.isArray(arr)) {
+              const filtered = arr.filter((d) => d !== snap.date);
+              window.localStorage.setItem(removedKey, JSON.stringify(filtered));
+            }
+          }
+          window.localStorage.setItem(
+            `kk-admin-party-archive-mutation-ts:${agencyId}`,
+            String(Date.now())
+          );
+        } catch {
+          // Ignore storage error
+        }
         AppSounds.success();
         if (updatedCount > 0) {
           showToast(
-            `${formatDateDDMM(snap.date)} synced to ${updatedCount} Master / Seller archive${updatedCount === 1 ? '' : 's'} ✓`
+            `${formatDateDDMM(snap.date)} ${updatedCount} Master / Sub-Master ID${updatedCount === 1 ? '' : 's'} ko de diya gaya ✓`
           );
         } else {
           showToast(`${formatDateDDMM(snap.date)} already up to date on all Master / Seller IDs ✓`);
@@ -6249,7 +6271,10 @@ export default function App() {
       } catch (err) {
         console.error('[KK Agency] Manual archive sync failed:', err);
         if (isFirestoreQuotaExceededError(err)) {
-          showToast('Firestore daily limit reached — please retry shortly', 5000);
+          showToast(
+            'Firebase Daily Limit full hai — 1:30 PM IST reset ya Upgrade ke baad Sync IDs dabayein',
+            5200
+          );
           return;
         }
         let reason = '';
@@ -6265,6 +6290,84 @@ export default function App() {
           reason = rawMsg.slice(0, 90);
         }
         showToast(reason ? `Sync failed: ${reason}` : 'Sync failed — please try again', 4500);
+      }
+    },
+    [cloudSession, authUser, showToast]
+  );
+
+  const handleRemoveSingleArchiveFromParties = useCallback(
+    async (snap: DaySnapshot) => {
+      if (cloudSession.kind !== 'admin' || !authUser || !cloudAgencyRef.current) {
+        showToast('Cloud Admin sign-in required to remove Master/Sub-Master archives');
+        return;
+      }
+      const agencyId = cloudSession.agencyId;
+      const ownerUid = cloudAgencyRef.current.ownerUid || cloudSession.ownerUid;
+      try {
+        let partiesToSync = cloudPartiesRef.current;
+        if (partiesToSync.length === 0) {
+          partiesToSync = await fetchAdminPartiesOnlyOnce(ownerUid, agencyId);
+        }
+        const deletedCount = await removeAdminArchiveFromPartiesCloud(
+          agencyId,
+          ownerUid,
+          authUser.uid,
+          snap.date,
+          partiesToSync
+        );
+        // Remember removed date so automatic background reconcile does not re-push it,
+        // and purge this date from same-device Admin Preview localStorage caches.
+        try {
+          const removedKey = `kk-admin-removed-party-archive-dates:v1:${agencyId}`;
+          const rawRemoved = window.localStorage.getItem(removedKey);
+          const existing = rawRemoved ? (JSON.parse(rawRemoved) as string[]) : [];
+          const nextRemoved = Array.from(
+            new Set([...(Array.isArray(existing) ? existing : []), snap.date])
+          ).slice(-30);
+          window.localStorage.setItem(removedKey, JSON.stringify(nextRemoved));
+          window.localStorage.setItem(
+            `kk-admin-party-archive-mutation-ts:${agencyId}`,
+            String(Date.now())
+          );
+          const prefix = `kk-party-archives:${agencyId}:`;
+          for (let i = 0; i < window.localStorage.length; i++) {
+            const k = window.localStorage.key(i);
+            if (!k || !k.startsWith(prefix)) continue;
+            const rawVal = window.localStorage.getItem(k);
+            if (!rawVal) continue;
+            const parsed = JSON.parse(rawVal) as DaySnapshot[];
+            if (Array.isArray(parsed)) {
+              const cleaned = parsed.filter((item) => item && item.date !== snap.date);
+              if (cleaned.length !== parsed.length) {
+                window.localStorage.setItem(k, JSON.stringify(cleaned));
+              }
+            }
+          }
+        } catch {
+          // Ignore storage error
+        }
+        AppSounds.success();
+        if (deletedCount > 0) {
+          showToast(
+            `${formatDateDDMM(snap.date)} ${deletedCount} Master / Sub-Master ID${deletedCount === 1 ? '' : 's'} se remove ho gaya (Admin me safe hai) ✓`
+          );
+        } else {
+          showToast(
+            `${formatDateDDMM(snap.date)} Master / Sub-Master IDs me maujood nahi tha (Admin me safe hai) ✓`
+          );
+        }
+      } catch (err) {
+        if (isFirestoreQuotaExceededError(err)) {
+          showToast(
+            'Firebase Daily Limit full hai — 1:30 PM IST reset ya Upgrade ke baad Remove IDs dabayein',
+            5200
+          );
+          return;
+        }
+        showToast(
+          `Remove IDs failed (${formatDateDDMM(snap.date)}) — internet check karke dubara try karein`,
+          4500
+        );
       }
     },
     [cloudSession, authUser, showToast]
@@ -6288,6 +6391,18 @@ export default function App() {
       return;
     }
 
+    const agencyId = cloudSession.agencyId;
+    const removedDatesSet = new Set<string>();
+    try {
+      const rawRemoved = window.localStorage.getItem(`kk-admin-removed-party-archive-dates:v1:${agencyId}`);
+      if (rawRemoved) {
+        const parsed = JSON.parse(rawRemoved) as string[];
+        if (Array.isArray(parsed)) parsed.forEach((d) => removedDatesSet.add(d));
+      }
+    } catch {
+      // Ignore storage error
+    }
+
     const activeRefDate = state.date || getTodayIsoDate();
     const nowMs = Date.now();
     const recentUnique: DaySnapshot[] = [];
@@ -6295,13 +6410,13 @@ export default function App() {
     for (const h of state.history) {
       if (!h?.date || seenDates.has(h.date)) continue;
       seenDates.add(h.date);
+      if (removedDatesSet.has(h.date)) continue;
       if (isPartyArchiveExpired(h, nowMs, activeRefDate)) continue;
       recentUnique.push(h);
       if (recentUnique.length >= 2) break;
     }
     if (recentUnique.length === 0) return;
 
-    const agencyId = cloudSession.agencyId;
     const partyArchCacheKey = `kk-synced-party-archive-dates:v1:${agencyId}`;
     let syncedDateMap: Record<string, string> = {};
     try {
@@ -8839,6 +8954,7 @@ export default function App() {
           })()}
           onRestoreSnapshot={handleRestoreSnapshot}
           onSyncSnapshotToParties={handleSyncSingleArchiveToParties}
+          onRemoveSnapshotFromParties={handleRemoveSingleArchiveFromParties}
           onUpdateSnapshotDate={(snapshotId, newDate) => {
             setState((prev) => ({
               ...prev,
