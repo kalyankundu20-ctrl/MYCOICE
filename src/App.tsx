@@ -3339,29 +3339,8 @@ export default function App() {
         lastSavedAtRef.current = ts;
         setRawState(nextState);
         flushPersistNow();
-        if (
-          cloudSession.kind === 'admin' &&
-          adminVaultHydratedRef.current &&
-          cloudAgencyRef.current
-        ) {
-          const agencyId = cloudSession.agencyId;
-          const ownerUid = cloudSession.ownerUid;
-          void syncAdminArchivesCloud(
-            ownerUid,
-            cloudAgencyRef.current.adminUids,
-            nextHistory,
-            nextRecycleBin,
-            adminArchiveSigsRef.current,
-            adminArchiveDocIdsRef.current,
-            agencyId,
-            false,
-            refDate
-          )
-            .then(() => {
-              persistAdminVaultMetaLocal(agencyId, ownerUid);
-            })
-            .catch(() => {});
-        }
+        // Zero-Write Auto-Recycle: 7-day expiration is applied deterministically by date on every
+        // device & cloud load, so no heavy Firestore archive rewrites are needed here.
       }
 
       // Once per active ledger/calendar day, Admin also cleans up >7-day expired partyArchives in Firestore
@@ -3677,7 +3656,7 @@ export default function App() {
             if (syncedDateMap[h.date] !== snapSig) {
               unsyncedRecent.push({ snap: h, sig: snapSig });
             }
-            if (unsyncedRecent.length >= 3) break;
+            if (unsyncedRecent.length >= 1) break;
           }
           if (unsyncedRecent.length > 0 && cloudPartiesRef.current.length > 0) {
             const partialFailed: string[] = [];
@@ -3688,7 +3667,7 @@ export default function App() {
               unsyncedRecent.map((u) => u.snap),
               cloudPartiesRef.current,
               currState.config,
-              true,
+              false,
               (names) => partialFailed.push(...names)
             )
               .then(() => {
