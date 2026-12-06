@@ -152,39 +152,42 @@
     transform-origin: top left !important;
   }
 
-  /* All Cols Screen 1 fit: NAME -> FRESH = 100% of card width with crisp uncut figures (16 + 10.5 + 9.5 + 10.5 + 12 + 20 + 21.5 = 100%) */
+  /* All Cols Screen 1 fit: NAME -> FRESH = 100% of card width with 13px data size matching 1PM ₹ (15.5 + 10.5 + 10 + 10.5 + 12.5 + 20 + 21 = 100%) */
   .bill-col-name {
-    width: calc((100vw - 18px) * 0.16);
-    min-width: calc((100vw - 18px) * 0.16);
-    max-width: calc((100vw - 18px) * 0.165);
-    font-size: clamp(10px, 2.65vw, 12px);
+    width: calc((100vw - 18px) * 0.155);
+    min-width: calc((100vw - 18px) * 0.155);
+    max-width: calc((100vw - 18px) * 0.16);
+    font-size: clamp(11px, 3vw, 12.5px);
   }
   .bill-col-sess {
     width: calc((100vw - 18px) * 0.105);
     min-width: calc((100vw - 18px) * 0.105);
-    font-size: clamp(10px, 2.6vw, 11.75px);
+    font-size: 13px;
+    letter-spacing: -0.04em;
   }
   .bill-col-day {
-    width: calc((100vw - 18px) * 0.095);
-    min-width: calc((100vw - 18px) * 0.095);
-    font-size: clamp(10px, 2.6vw, 11.75px);
+    width: calc((100vw - 18px) * 0.1);
+    min-width: calc((100vw - 18px) * 0.1);
+    font-size: 13px;
+    letter-spacing: -0.04em;
   }
   .bill-col-sold {
-    width: calc((100vw - 18px) * 0.12);
-    min-width: calc((100vw - 18px) * 0.12);
-    font-size: clamp(10.25px, 2.7vw, 12px);
+    width: calc((100vw - 18px) * 0.125);
+    min-width: calc((100vw - 18px) * 0.125);
+    font-size: 13px;
+    letter-spacing: -0.04em;
   }
   .bill-col-bill {
     width: calc((100vw - 18px) * 0.2);
     min-width: calc((100vw - 18px) * 0.2);
-    font-size: clamp(10px, 2.6vw, 12px);
-    letter-spacing: -0.03em;
+    font-size: 13px;
+    letter-spacing: -0.045em;
   }
   .bill-col-fresh {
-    width: calc((100vw - 18px) * 0.215);
-    min-width: calc((100vw - 18px) * 0.215);
-    font-size: clamp(10px, 2.6vw, 12px);
-    letter-spacing: -0.03em;
+    width: calc((100vw - 18px) * 0.21);
+    min-width: calc((100vw - 18px) * 0.21);
+    font-size: 13px;
+    letter-spacing: -0.045em;
   }
   thead .bill-col-name,
   thead .bill-col-sess,
@@ -193,21 +196,21 @@
   thead .bill-col-bill,
   thead .bill-col-fresh {
     font-size: clamp(9.5px, 2.5vw, 11px);
+    letter-spacing: -0.01em;
   }
   tfoot .bill-col-name {
-    font-size: clamp(9.25px, 2.45vw, 11px);
+    font-size: clamp(9.5px, 2.5vw, 11px);
   }
   tfoot .bill-col-sess,
-  tfoot .bill-col-day {
-    font-size: clamp(9.75px, 2.55vw, 11.5px);
-  }
+  tfoot .bill-col-day,
   tfoot .bill-col-sold {
-    font-size: clamp(10px, 2.65vw, 11.75px);
+    font-size: 13px;
+    letter-spacing: -0.04em;
   }
   tfoot .bill-col-bill,
   tfoot .bill-col-fresh {
-    font-size: clamp(9.75px, 2.55vw, 11.75px);
-    letter-spacing: -0.035em;
+    font-size: 13px;
+    letter-spacing: -0.045em;
   }
 }
 

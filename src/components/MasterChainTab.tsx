@@ -634,12 +634,12 @@ export function MasterChainTab({
                   <th className="bill-col-name sticky left-0 z-20 bg-[var(--kk-brand)] sm:min-w-[124px] px-1 sm:px-3 py-3 text-center border-r border-white/15 whitespace-nowrap shadow-[2px_0_6px_-2px_rgba(0,0,0,0.28)]">
                     NAME
                   </th>
-                  <th className="bill-col-sess px-[2px] sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">MOR</th>
-                  <th className="bill-col-day px-[2px] sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">DAY</th>
-                  <th className="bill-col-sess px-[2px] sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">EVE</th>
-                  <th className="bill-col-sold px-[2.5px] sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">SOLD</th>
-                  <th className="bill-col-bill px-[2.5px] sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">BILL</th>
-                  <th className="bill-col-fresh px-[2.5px] sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">FRESH</th>
+                  <th className="bill-col-sess px-[1px] sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">MOR</th>
+                  <th className="bill-col-day px-[1px] sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">DAY</th>
+                  <th className="bill-col-sess px-[1px] sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">EVE</th>
+                  <th className="bill-col-sold px-[1px] sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">SOLD</th>
+                  <th className="bill-col-bill px-[1px] sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">BILL</th>
+                  <th className="bill-col-fresh px-[1px] sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">FRESH</th>
                   <th className="px-2 sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">1PM ₹</th>
                   <th className="px-2 sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">6PM ₹</th>
                   <th className="px-2 sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">8PM ₹</th>
@@ -694,23 +694,23 @@ export function MasterChainTab({
                         >
                           <span className="block truncate sm:overflow-visible whitespace-nowrap">{sub.name}</span>
                         </td>
-                        <td className="bill-col-sess px-[2px] sm:px-2.5 py-3 text-center font-extrabold text-slate-900 dark:text-slate-100 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                        <td className="bill-col-sess px-[1px] sm:px-2.5 py-3 text-center font-extrabold text-slate-900 dark:text-slate-100 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
                           {formatINR(bill.mor)}
                         </td>
-                        <td className="bill-col-day px-[2px] sm:px-2.5 py-3 text-center font-extrabold text-slate-900 dark:text-slate-100 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                        <td className="bill-col-day px-[1px] sm:px-2.5 py-3 text-center font-extrabold text-slate-900 dark:text-slate-100 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
                           {formatINR(bill.day)}
                         </td>
-                        <td className="bill-col-sess px-[2px] sm:px-2.5 py-3 text-center font-extrabold text-slate-900 dark:text-slate-100 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                        <td className="bill-col-sess px-[1px] sm:px-2.5 py-3 text-center font-extrabold text-slate-900 dark:text-slate-100 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
                           {formatINR(bill.eve)}
                         </td>
-                        <td className="bill-col-sold px-[2.5px] sm:px-2.5 py-3 text-center font-extrabold text-[var(--kk-brand)] bg-indigo-50/40 border-r border-slate-200/70 whitespace-nowrap">
+                        <td className="bill-col-sold px-[1px] sm:px-2.5 py-3 text-center font-extrabold text-[var(--kk-brand)] bg-indigo-50/40 border-r border-slate-200/70 whitespace-nowrap">
                           {formatINR(bill.sold)}
                         </td>
-                        <td className="bill-col-bill px-[2.5px] sm:px-2.5 py-3 text-center font-bold border-r border-slate-200/70 whitespace-nowrap">
+                        <td className="bill-col-bill px-[1px] sm:px-2.5 py-3 text-center font-bold border-r border-slate-200/70 whitespace-nowrap">
                           {formatINR(bill.bill)}
                         </td>
                         <td
-                          className={`bill-col-fresh px-[2.5px] sm:px-2.5 py-3 text-center font-extrabold border-r border-slate-200/70 whitespace-nowrap ${
+                          className={`bill-col-fresh px-[1px] sm:px-2.5 py-3 text-center font-extrabold border-r border-slate-200/70 whitespace-nowrap ${
                             bill.fresh > 0
                               ? 'text-emerald-700'
                               : bill.fresh < 0
