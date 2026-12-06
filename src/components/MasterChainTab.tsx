@@ -880,26 +880,32 @@ export function MasterChainTab({
                               ) : (
                                 <Send className="w-3.5 h-3.5" />
                               )}
-                              <span>{bill.prizes.length > 0 ? '1 Photo' : 'Send'}</span>
+                              <span>1 Photo</span>
                             </button>
-                            {bill.prizes.length > 0 && (
-                              <button
-                                type="button"
-                                disabled={sendingSubBillId !== null}
-                                onClick={() =>
-                                  void handleSendSubBillCard(sub.partyId, sub.name, bill, 'prize')
-                                }
-                                title={`2 Photo Send — ${sub.name} Complete Winning Prize List on WhatsApp`}
-                                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-bold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer transition-colors disabled:opacity-60"
-                              >
-                                {sendingSubBillId === `${sub.partyId}:prize` ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Send className="w-3.5 h-3.5" />
-                                )}
-                                <span>2 Photo</span>
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              disabled={sendingSubBillId !== null || bill.prizes.length === 0}
+                              onClick={() =>
+                                void handleSendSubBillCard(sub.partyId, sub.name, bill, 'prize')
+                              }
+                              title={
+                                bill.prizes.length > 0
+                                  ? `2 Photo Send — ${sub.name} Complete Winning Prize List on WhatsApp`
+                                  : `${sub.name} — Koi winning prize nahi hai`
+                              }
+                              className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-bold rounded-lg transition-colors ${
+                                bill.prizes.length > 0
+                                  ? 'text-white bg-teal-700 hover:bg-teal-800 cursor-pointer disabled:opacity-60'
+                                  : 'text-slate-400 dark:text-slate-500 bg-slate-200/80 dark:bg-slate-800/75 border border-slate-300/60 dark:border-slate-700/70 cursor-not-allowed opacity-55'
+                              }`}
+                            >
+                              {sendingSubBillId === `${sub.partyId}:prize` ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Send className="w-3.5 h-3.5" />
+                              )}
+                              <span>2 Photo</span>
+                            </button>
                             {!adminPreviewMode && (
                               <button
                                 type="button"
