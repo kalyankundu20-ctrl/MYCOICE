@@ -121,13 +121,18 @@ export const SellerBillView = memo(function SellerBillView({
     setSendingBillId(row.id);
     try {
       const res = await sendBillCardDirectToWhatsApp({ bill: row, dateStr });
+      if (res.method === 'cancelled') return;
       AppSounds.success();
       const msg =
-        res.method === 'copied_direct'
-          ? res.hasNumber
-            ? `${row.name} ka Bill Card copy ho gaya — WhatsApp chat me bas Paste → Send karein.`
-            : `${row.name} ka Bill Card copy ho gaya — WhatsApp me Paste karein (number Rate & Mob me add karein).`
-          : `${row.name} ka Bill Card PNG save ho gaya — WhatsApp chat me attach karke bhej dein.`;
+        res.method === 'shared_both'
+          ? `${row.name} ke dono photos (Bill + Full Prize List) share ho gaye.`
+          : res.method === 'downloaded_both'
+            ? `${row.name} ke dono HD PNG (Bill + Full Prize List) save ho gaye — WhatsApp chat me attach karke bhej dein.`
+            : res.method === 'copied_direct'
+              ? res.hasNumber
+                ? `${row.name} ka Bill Card copy ho gaya — WhatsApp chat me bas Paste → Send karein.`
+                : `${row.name} ka Bill Card copy ho gaya — WhatsApp me Paste karein (number Rate & Mob me add karein).`
+              : `${row.name} ka Bill Card PNG save ho gaya — WhatsApp chat me attach karke bhej dein.`;
       setWaCardToast({ message: msg, waUrl: res.waUrl });
       window.setTimeout(() => {
         setWaCardToast((curr) => (curr?.message === msg ? null : curr));

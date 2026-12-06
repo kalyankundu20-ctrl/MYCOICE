@@ -4,11 +4,10 @@ import { Fragment, useEffect, useState } from 'react';
 import { formatINRWhole } from '../engine/calculations';
 import {
   BillReceiptPayload,
-  buildBillImageFilename,
   copyBillCardImage,
-  renderBillReceiptPngBlob,
+  copyPrizeListCardImage,
+  downloadBillAndPrizeImages,
   sendBillCardDirectToWhatsApp,
-  triggerBlobDownload,
 } from '../utils/billImageGenerator';
 import { AppSounds } from '../utils/sound';
 
@@ -286,33 +285,160 @@ function VisualBillReceiptCard({ billData }: { billData: BillReceiptPayload }) {
             </div>
           </div>
 
-          {/* Winning Prize Breakdown */}
-          {bill.prizes.length > 0 && (
-            <div className="mt-3 pt-2.5 border-t border-emerald-200/80">
-              <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800 mb-1.5">
-                Winning Prizes ({bill.prizes.length})
+        </div>
+
+        {/* Footer */}
+        <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200/80 text-center text-[10.5px] font-semibold text-slate-500">
+          Thank you for your business · {agencyName}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function VisualPrizeListCard({ billData }: { billData: BillReceiptPayload }) {
+  const { bill, dateStr, agencyName = 'KK AGENCY' } = billData;
+  const sessionOrder: Record<string, number> = { '1PM': 0, '6PM': 1, '8PM': 2 };
+  const allPrizes = [...bill.prizes].sort(
+    (a, b) => (sessionOrder[a.time] ?? 9) - (sessionOrder[b.time] ?? 9)
+  );
+  const count1pm = allPrizes.filter((p) => p.time === '1PM').length;
+  const count6pm = allPrizes.filter((p) => p.time === '6PM').length;
+  const count8pm = allPrizes.filter((p) => p.time === '8PM').length;
+
+  return (
+    <div className="max-h-[54vh] overflow-y-auto rounded-2xl bg-emerald-50/70 p-2.5 sm:p-3.5 border border-emerald-200/70">
+      <div className="mx-auto max-w-[390px] bg-white rounded-2xl overflow-hidden border border-emerald-200/90 shadow-md">
+        {/* Executive Emerald & Gold Header */}
+        <div className="relative bg-gradient-to-br from-[#053B2F] via-[#065F46] to-[#047857] text-white px-4 pt-4 pb-3.5 border-b-[3px] border-amber-400/90">
+          <div className="flex items-center gap-3">
+            <img
+              src="/kk-logo.png"
+              alt={agencyName}
+              referrerPolicy="no-referrer"
+              className="w-11 h-11 rounded-xl object-cover shrink-0 ring-1 ring-amber-300/60 shadow-sm bg-white/10"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="text-base font-black tracking-tight leading-tight text-white">
+                {agencyName}
               </div>
-              <div className="space-y-1 font-mono-tabular text-[11px]">
-                {bill.prizes.map((p, idx) => (
-                  <div
-                    key={`${p.time}-${p.number}-${idx}`}
-                    className="flex items-center justify-between gap-2 text-slate-700"
-                  >
-                    <span className="truncate">
-                      <span className="font-bold text-slate-900">{p.time}</span> {p.number}{' '}
-                      <span className="text-slate-500">
-                        {p.rank}
-                        {p.item ? ` · ${p.item}` : ''}
-                      </span>
-                    </span>
-                    <span className="font-extrabold text-emerald-700 shrink-0">
-                      ₹{formatINRWhole(p.total)}
-                    </span>
-                  </div>
-                ))}
+              <div className="text-[10px] font-bold tracking-[0.14em] uppercase text-amber-300 mt-0.5">
+                Official Winning Prize List
               </div>
             </div>
-          )}
+          </div>
+
+          <div className="mt-3 pt-2.5 border-t border-white/15 flex items-center justify-between text-[11px] font-mono-tabular text-emerald-100">
+            <span>Date: {dateStr}</span>
+            <span className="font-bold text-white">Total Win: {allPrizes.length} entries</span>
+          </div>
+        </div>
+
+        {/* Party Header Strip */}
+        <div className="px-4 py-3 bg-slate-50 border-b border-slate-200/80 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Party / Seller
+            </div>
+            <div className="text-lg font-black tracking-tight text-[var(--kk-brand)] truncate">
+              {bill.name}
+            </div>
+          </div>
+          <div className="text-right shrink-0">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Total Winning Prize
+            </div>
+            <div className="text-base font-black font-mono-tabular text-emerald-700">
+              ₹{formatINRWhole(bill.prizeTotal)}
+            </div>
+          </div>
+        </div>
+
+        {/* 3-Column Session Prize Summary */}
+        <div className="px-4 pt-3 pb-2">
+          <div className="grid grid-cols-3 gap-1.5 text-center font-mono-tabular">
+            <div className="rounded-xl bg-amber-50/80 border border-amber-200/80 py-2 px-1">
+              <div className="font-sans text-[9.5px] font-extrabold text-amber-800">
+                1PM MOR ({count1pm})
+              </div>
+              <div className="text-xs font-black text-emerald-700 mt-0.5">
+                ₹{formatINRWhole(bill.amt1pm)}
+              </div>
+            </div>
+            <div className="rounded-xl bg-sky-50/80 border border-sky-200/80 py-2 px-1">
+              <div className="font-sans text-[9.5px] font-extrabold text-sky-800">
+                6PM DAY ({count6pm})
+              </div>
+              <div className="text-xs font-black text-emerald-700 mt-0.5">
+                ₹{formatINRWhole(bill.amt6pm)}
+              </div>
+            </div>
+            <div className="rounded-xl bg-violet-50/80 border border-violet-200/80 py-2 px-1">
+              <div className="font-sans text-[9.5px] font-extrabold text-violet-800">
+                8PM EVE ({count8pm})
+              </div>
+              <div className="text-xs font-black text-emerald-700 mt-0.5">
+                ₹{formatINRWhole(bill.amt8pm)}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Complete Winning Prize List (ALL entries) */}
+        <div className="px-4 py-2.5">
+          <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800 pb-1.5 border-b border-emerald-200">
+            Complete Winning Prize List ({allPrizes.length})
+          </div>
+          <div className="mt-1.5 divide-y divide-slate-100 font-mono-tabular text-[11px]">
+            {allPrizes.map((p, idx) => (
+              <div
+                key={`${p.time}-${p.number}-${idx}`}
+                className={`py-1 px-1 flex items-center justify-between gap-2 ${
+                  idx % 2 === 0 ? 'bg-slate-50/80' : 'bg-white'
+                }`}
+              >
+                <span className="truncate flex items-center gap-1.5 text-slate-700">
+                  <span className="text-[10px] font-bold text-slate-400 w-5 shrink-0">
+                    {idx + 1}.
+                  </span>
+                  <span
+                    className={`font-extrabold ${
+                      p.time === '1PM'
+                        ? 'text-amber-700'
+                        : p.time === '6PM'
+                          ? 'text-sky-700'
+                          : 'text-violet-700'
+                    }`}
+                  >
+                    {p.time}
+                  </span>
+                  <span className="font-black text-slate-950">{p.number}</span>
+                  <span className="text-slate-500">
+                    {p.rank}
+                    {p.item ? ` · ${p.item}` : ''}
+                  </span>
+                </span>
+                <span className="font-extrabold text-emerald-700 shrink-0">
+                  ₹{formatINRWhole(p.total)}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {/* Grand Total Winning Prize Banner */}
+          <div className="mt-3 rounded-xl px-3.5 py-3 text-white flex items-center justify-between gap-2 bg-gradient-to-r from-emerald-800 to-emerald-700">
+            <div>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-white/80">
+                Total Winning Prize ({allPrizes.length})
+              </div>
+              <div className="text-[11px] font-semibold text-amber-300 mt-0.5">
+                {bill.name} · {dateStr}
+              </div>
+            </div>
+            <div className="text-xl font-black font-mono-tabular tracking-tight">
+              ₹{formatINRWhole(bill.prizeTotal)}
+            </div>
+          </div>
         </div>
 
         {/* Footer */}
@@ -334,13 +460,17 @@ export function MessagePreviewModal({
   onClose,
 }: MessagePreviewModalProps) {
   const [copied, setCopied] = useState(false);
+  const [activePhotoTab, setActivePhotoTab] = useState<'bill' | 'prize'>('bill');
   const [imageBusy, setImageBusy] = useState<'share' | 'copy' | 'download' | null>(null);
   const [imageNote, setImageNote] = useState('');
+
+  const hasPrizes = Boolean(billData && billData.bill.prizes.length > 0);
 
   useEffect(() => {
     if (isOpen) {
       setImageNote('');
       setCopied(false);
+      setActivePhotoTab('bill');
     }
   }, [isOpen, billData]);
 
@@ -368,14 +498,18 @@ export function MessagePreviewModal({
     setImageBusy('copy');
     setImageNote('');
     try {
-      const outcome = await copyBillCardImage(billData);
+      const isPrizeTab = hasPrizes && activePhotoTab === 'prize';
+      const outcome = isPrizeTab
+        ? await copyPrizeListCardImage(billData)
+        : await copyBillCardImage(billData);
       AppSounds.success();
+      const photoLabel = isPrizeTab ? 'Prize List Photo' : 'Bill Photo';
       if (outcome === 'copied') {
         setCopied(true);
-        setImageNote('Bill Card image copied — WhatsApp chat me direct paste karein.');
+        setImageNote(`${photoLabel} copied — WhatsApp chat me direct paste karein.`);
         setTimeout(() => setCopied(false), 1800);
       } else {
-        setImageNote('HD Bill Card PNG saved — WhatsApp me send kar dein.');
+        setImageNote(`${photoLabel} PNG saved — WhatsApp me send kar dein.`);
       }
     } catch {
       setImageNote('Card copy nahi ho saka. Save PNG use karein.');
@@ -389,9 +523,20 @@ export function MessagePreviewModal({
     setImageBusy('share');
     setImageNote('');
     try {
-      const result = await sendBillCardDirectToWhatsApp(billData);
+      const result = await sendBillCardDirectToWhatsApp(billData, 'auto');
+      if (result.method === 'cancelled') {
+        return;
+      }
       AppSounds.success();
-      if (result.method === 'copied_direct') {
+      if (result.method === 'shared_both') {
+        setImageNote(
+          `${result.sellerName} ke dono photos (Bill + Full Prize List) share ho gaye.`
+        );
+      } else if (result.method === 'downloaded_both') {
+        setImageNote(
+          `${result.sellerName} ke dono HD PNG (Bill + Full Prize List) save ho gaye — WhatsApp chat me attach karke bhej dein.`
+        );
+      } else if (result.method === 'copied_direct') {
         setCopied(true);
         setImageNote(
           result.hasNumber
@@ -414,11 +559,13 @@ export function MessagePreviewModal({
     setImageBusy('download');
     setImageNote('');
     try {
-      const blob = await renderBillReceiptPngBlob(billData);
-      const filename = buildBillImageFilename(billData.bill.name, billData.dateStr);
-      triggerBlobDownload(blob, filename);
+      const count = await downloadBillAndPrizeImages(billData);
       AppSounds.success();
-      setImageNote('HD Bill Card PNG downloaded.');
+      setImageNote(
+        count === 2
+          ? 'Dono HD PNG downloaded (1. Bill Statement + 2. Complete Prize List).'
+          : 'HD Bill Card PNG downloaded.'
+      );
     } catch {
       setImageNote('PNG download failed.');
     } finally {
@@ -479,7 +626,46 @@ export function MessagePreviewModal({
             {/* Body */}
             <div className="p-3.5 sm:p-5 space-y-3 overflow-y-auto">
               {billData ? (
-                <VisualBillReceiptCard billData={billData} />
+                <>
+                  {hasPrizes && (
+                    <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 border border-slate-200">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          AppSounds.tap();
+                          setActivePhotoTab('bill');
+                        }}
+                        className={`py-2 px-2.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                          activePhotoTab === 'bill'
+                            ? 'bg-[var(--kk-brand)] text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-white/70'
+                        }`}
+                      >
+                        Photo 1 · Bill
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          AppSounds.tap();
+                          setActivePhotoTab('prize');
+                        }}
+                        className={`py-2 px-2.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                          activePhotoTab === 'prize'
+                            ? 'bg-emerald-700 text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-white/70'
+                        }`}
+                      >
+                        Photo 2 · Prize List ({billData.bill.prizes.length})
+                      </button>
+                    </div>
+                  )}
+
+                  {hasPrizes && activePhotoTab === 'prize' ? (
+                    <VisualPrizeListCard billData={billData} />
+                  ) : (
+                    <VisualBillReceiptCard billData={billData} />
+                  )}
+                </>
               ) : (
                 <WhatsAppBubblePreview message={message} />
               )}
@@ -505,7 +691,7 @@ export function MessagePreviewModal({
                     ) : (
                       <Download className="w-3.5 h-3.5" />
                     )}
-                    <span>Save PNG</span>
+                    <span>{hasPrizes ? 'Save 2 PNG' : 'Save PNG'}</span>
                   </motion.button>
 
                   <motion.button
@@ -522,7 +708,15 @@ export function MessagePreviewModal({
                     ) : (
                       <Copy className="w-3.5 h-3.5" />
                     )}
-                    <span>{copied ? 'Card Copied' : 'Copy Card'}</span>
+                    <span>
+                      {copied
+                        ? 'Copied'
+                        : hasPrizes
+                          ? activePhotoTab === 'prize'
+                            ? 'Copy Prize'
+                            : 'Copy Bill'
+                          : 'Copy Card'}
+                    </span>
                   </motion.button>
 
                   <motion.button
@@ -537,7 +731,13 @@ export function MessagePreviewModal({
                     ) : (
                       <Send className="w-3.5 h-3.5" />
                     )}
-                    <span>{imageBusy === 'share' ? 'Opening...' : 'Direct WhatsApp'}</span>
+                    <span>
+                      {imageBusy === 'share'
+                        ? 'Preparing...'
+                        : hasPrizes
+                          ? 'Send 2 Photos'
+                          : 'Direct WhatsApp'}
+                    </span>
                   </motion.button>
                 </div>
               ) : (

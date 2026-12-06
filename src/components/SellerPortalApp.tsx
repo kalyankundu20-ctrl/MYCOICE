@@ -2212,11 +2212,16 @@ export function SellerPortalApp({
     setSendingMyBillCard(true);
     try {
       const res = await sendBillCardDirectToWhatsApp({ bill: myBill, dateStr });
+      if (res.method === 'cancelled') return;
       AppSounds.success();
       const msg =
-        res.method === 'copied_direct'
-          ? 'Bill Card copy ho gaya — WhatsApp chat me bas Paste → Send karein.'
-          : 'Bill Card PNG save ho gaya — WhatsApp chat me attach karke bhej dein.';
+        res.method === 'shared_both'
+          ? 'Dono photos (Bill + Full Prize List) share ho gaye.'
+          : res.method === 'downloaded_both'
+            ? 'Dono HD PNG (Bill + Full Prize List) save ho gaye — WhatsApp chat me attach karke bhej dein.'
+            : res.method === 'copied_direct'
+              ? 'Bill Card copy ho gaya — WhatsApp chat me bas Paste → Send karein.'
+              : 'Bill Card PNG save ho gaya — WhatsApp chat me attach karke bhej dein.';
       setWaCardToast({ message: msg, waUrl: res.waUrl });
       window.setTimeout(() => {
         setWaCardToast((curr) => (curr?.message === msg ? null : curr));
