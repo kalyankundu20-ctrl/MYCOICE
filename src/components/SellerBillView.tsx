@@ -612,8 +612,8 @@ export const SellerBillView = memo(function SellerBillView({
                     NAME
                   </th>
                   <th className="bill-col-sess px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center text-amber-200 border-r border-white/15 whitespace-nowrap">MOR</th>
-                  <th className="bill-col-day px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center text-cyan-200 border-r border-white/15 whitespace-nowrap">DAY</th>
-                  <th className="bill-col-sess px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center text-violet-200 border-r-2 border-white/25 whitespace-nowrap">EVE</th>
+                  <th className="bill-col-day px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center text-lime-200 border-r border-white/15 whitespace-nowrap">DAY</th>
+                  <th className="bill-col-sess px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center text-pink-200 border-r-2 border-white/25 whitespace-nowrap">EVE</th>
                   <th className="bill-col-sold px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center text-sky-200 border-r border-white/15 whitespace-nowrap">SOLD</th>
                   <th className="bill-col-bill px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center text-white border-r border-white/15 whitespace-nowrap">BILL</th>
                   <th className="bill-col-fresh px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center text-emerald-200 border-r border-white/15 whitespace-nowrap">FRESH</th>
@@ -664,8 +664,8 @@ export const SellerBillView = memo(function SellerBillView({
                         <span className="block truncate sm:overflow-visible whitespace-nowrap">{row.name}</span>
                       </td>
                       <td className={`bill-col-sess px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center font-extrabold sm:text-[14.5px] bg-amber-50/35 dark:bg-amber-400/[0.05] border-r border-slate-300/80 dark:border-slate-600/65 whitespace-nowrap ${row.mor > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-slate-400 dark:text-slate-500'}`}>{formatINR(row.mor)}</td>
-                      <td className={`bill-col-day px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center font-extrabold sm:text-[14.5px] bg-cyan-50/35 dark:bg-cyan-400/[0.05] border-r border-slate-300/80 dark:border-slate-600/65 whitespace-nowrap ${row.day > 0 ? 'text-cyan-700 dark:text-cyan-300' : 'text-slate-400 dark:text-slate-500'}`}>{formatINR(row.day)}</td>
-                      <td className={`bill-col-sess px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center font-extrabold sm:text-[14.5px] bg-violet-50/35 dark:bg-violet-400/[0.05] border-r-2 border-slate-300/90 dark:border-slate-500/60 whitespace-nowrap ${row.eve > 0 ? 'text-violet-700 dark:text-violet-300' : 'text-slate-400 dark:text-slate-500'}`}>{formatINR(row.eve)}</td>
+                      <td className={`bill-col-day px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center font-extrabold sm:text-[14.5px] bg-lime-50/40 dark:bg-lime-400/[0.06] border-r border-slate-300/80 dark:border-slate-600/65 whitespace-nowrap ${row.day > 0 ? 'text-lime-700 dark:text-lime-300' : 'text-slate-400 dark:text-slate-500'}`}>{formatINR(row.day)}</td>
+                      <td className={`bill-col-sess px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center font-extrabold sm:text-[14.5px] bg-pink-50/40 dark:bg-pink-400/[0.06] border-r-2 border-slate-300/90 dark:border-slate-500/60 whitespace-nowrap ${row.eve > 0 ? 'text-pink-700 dark:text-pink-300' : 'text-slate-400 dark:text-slate-500'}`}>{formatINR(row.eve)}</td>
                       <td className={`bill-col-sold px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center font-extrabold sm:text-[14.5px] bg-indigo-50/45 dark:bg-sky-500/12 border-r border-slate-300/80 dark:border-slate-600/65 whitespace-nowrap ${row.sold > 0 ? 'text-[var(--kk-brand)] dark:text-sky-300' : 'text-slate-400 dark:text-slate-500'}`}>
                         {formatINR(row.sold)}
                       </td>
@@ -809,8 +809,8 @@ export const SellerBillView = memo(function SellerBillView({
                       <span className="block truncate sm:overflow-visible">TOTAL ({visibleBills.length})</span>
                     </td>
                     <td className="bill-col-sess px-[1px] sm:px-2.5 py-2 sm:py-3 text-center text-amber-300 sm:text-[14.5px] border-r border-white/15 whitespace-nowrap">{formatINR(totals.mor)}</td>
-                    <td className="bill-col-day px-[1px] sm:px-2.5 py-2 sm:py-3 text-center text-cyan-300 sm:text-[14.5px] border-r border-white/15 whitespace-nowrap">{formatINR(totals.day)}</td>
-                    <td className="bill-col-sess px-[1px] sm:px-2.5 py-2 sm:py-3 text-center text-violet-300 sm:text-[14.5px] border-r-2 border-white/25 whitespace-nowrap">{formatINR(totals.eve)}</td>
+                    <td className="bill-col-day px-[1px] sm:px-2.5 py-2 sm:py-3 text-center text-lime-300 sm:text-[14.5px] border-r border-white/15 whitespace-nowrap">{formatINR(totals.day)}</td>
+                    <td className="bill-col-sess px-[1px] sm:px-2.5 py-2 sm:py-3 text-center text-pink-300 sm:text-[14.5px] border-r-2 border-white/25 whitespace-nowrap">{formatINR(totals.eve)}</td>
                     <td className="bill-col-sold px-[1px] sm:px-2.5 py-2 sm:py-3 text-center text-sky-300 sm:text-[14.5px] border-r border-white/15 whitespace-nowrap">{formatINR(totals.sold)}</td>
                     <td className="bill-col-bill px-[1px] sm:px-2.5 py-2 sm:py-3 text-center text-white sm:text-[14.5px] border-r border-white/15 whitespace-nowrap">{formatINR(totals.bill)}</td>
                     <td
