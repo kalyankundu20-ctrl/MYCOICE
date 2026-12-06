@@ -634,9 +634,9 @@ export function MasterChainTab({
                   <th className="bill-col-name sticky left-0 z-20 bg-[var(--kk-brand)] sm:min-w-[124px] px-1 sm:px-3 py-3 text-center border-r-2 border-white/25 whitespace-nowrap shadow-[2px_0_6px_-2px_rgba(0,0,0,0.28)]">
                     NAME
                   </th>
-                  <th className="bill-col-sess px-[1px] sm:px-2.5 py-3 text-center text-amber-200 border-r border-white/15 whitespace-nowrap">MOR</th>
-                  <th className="bill-col-day px-[1px] sm:px-2.5 py-3 text-center text-lime-200 border-r border-white/15 whitespace-nowrap">DAY</th>
-                  <th className="bill-col-sess px-[1px] sm:px-2.5 py-3 text-center text-pink-200 border-r-2 border-white/25 whitespace-nowrap">EVE</th>
+                  <th className="bill-col-sess px-[1px] sm:px-2.5 py-3 text-center border-r border-white/15 whitespace-nowrap">MOR</th>
+                  <th className="bill-col-day px-[1px] sm:px-2.5 py-3 text-center border-r border-white/15 whitespace-nowrap">DAY</th>
+                  <th className="bill-col-sess px-[1px] sm:px-2.5 py-3 text-center border-r-2 border-white/25 whitespace-nowrap">EVE</th>
                   <th className="bill-col-sold px-[1px] sm:px-2.5 py-3 text-center text-sky-200 border-r border-white/15 whitespace-nowrap">SOLD</th>
                   <th className="bill-col-bill px-[1px] sm:px-2.5 py-3 text-center text-white border-r border-white/15 whitespace-nowrap">BILL</th>
                   <th className="bill-col-fresh px-[1px] sm:px-2.5 py-3 text-center text-emerald-200 border-r border-white/15 whitespace-nowrap">FRESH</th>
@@ -694,13 +694,13 @@ export function MasterChainTab({
                         >
                           <span className="block truncate sm:overflow-visible whitespace-nowrap">{sub.name}</span>
                         </td>
-                        <td className={`bill-col-sess px-[1px] sm:px-2.5 py-3 text-center font-extrabold bg-amber-50/35 dark:bg-amber-400/[0.05] border-r border-slate-300/80 dark:border-slate-600/65 whitespace-nowrap ${bill.mor > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-slate-400 dark:text-slate-500'}`}>
+                        <td className={`bill-col-sess px-[1px] sm:px-2.5 py-3 text-center font-extrabold bg-orange-50/45 dark:bg-[#FF9933]/[0.07] border-r border-slate-300/80 dark:border-slate-600/65 whitespace-nowrap ${bill.mor > 0 ? 'text-[#D96000] dark:text-[#FF9933]' : 'text-slate-400 dark:text-slate-500'}`}>
                           {formatINR(bill.mor)}
                         </td>
-                        <td className={`bill-col-day px-[1px] sm:px-2.5 py-3 text-center font-extrabold bg-lime-50/40 dark:bg-lime-400/[0.06] border-r border-slate-300/80 dark:border-slate-600/65 whitespace-nowrap ${bill.day > 0 ? 'text-lime-700 dark:text-lime-300' : 'text-slate-400 dark:text-slate-500'}`}>
+                        <td className={`bill-col-day px-[1px] sm:px-2.5 py-3 text-center font-extrabold bg-slate-100/50 dark:bg-white/[0.04] border-r border-slate-300/80 dark:border-slate-600/65 whitespace-nowrap ${bill.day > 0 ? 'text-slate-900 dark:text-white' : 'text-slate-400 dark:text-slate-500'}`}>
                           {formatINR(bill.day)}
                         </td>
-                        <td className={`bill-col-sess px-[1px] sm:px-2.5 py-3 text-center font-extrabold bg-pink-50/40 dark:bg-pink-400/[0.06] border-r-2 border-slate-300/90 dark:border-slate-500/60 whitespace-nowrap ${bill.eve > 0 ? 'text-pink-700 dark:text-pink-300' : 'text-slate-400 dark:text-slate-500'}`}>
+                        <td className={`bill-col-sess px-[1px] sm:px-2.5 py-3 text-center font-extrabold bg-green-50/45 dark:bg-[#138808]/[0.14] border-r-2 border-slate-300/90 dark:border-slate-500/60 whitespace-nowrap ${bill.eve > 0 ? 'text-[#138808] dark:text-[#2BD954]' : 'text-slate-400 dark:text-slate-500'}`}>
                           {formatINR(bill.eve)}
                         </td>
                         <td className={`bill-col-sold px-[1px] sm:px-2.5 py-3 text-center font-extrabold bg-indigo-50/45 dark:bg-sky-500/12 border-r border-slate-300/80 dark:border-slate-600/65 whitespace-nowrap ${bill.sold > 0 ? 'text-[var(--kk-brand)] dark:text-sky-300' : 'text-slate-400 dark:text-slate-500'}`}>
@@ -890,13 +890,13 @@ export function MasterChainTab({
                     <td className="bill-col-name sticky left-0 z-10 bg-[var(--kk-brand)] sm:min-w-[124px] px-1 sm:px-3 py-3 text-center font-sans sm:text-[13px] uppercase tracking-[-0.02em] sm:tracking-wide border-r-2 border-white/25 whitespace-nowrap shadow-[2px_0_6px_-2px_rgba(0,0,0,0.28)]">
                       <span className="block truncate sm:overflow-visible">TOTAL ({subBillRows.length})</span>
                     </td>
-                    <td className="bill-col-sess px-[1px] sm:px-2.5 py-3 text-center text-amber-300 border-r border-white/15 whitespace-nowrap">
+                    <td className="bill-col-sess px-[1px] sm:px-2.5 py-3 text-center text-[#FF9933] border-r border-white/15 whitespace-nowrap">
                       {formatINR(totals.mor)}
                     </td>
-                    <td className="bill-col-day px-[1px] sm:px-2.5 py-3 text-center text-lime-300 border-r border-white/15 whitespace-nowrap">
+                    <td className="bill-col-day px-[1px] sm:px-2.5 py-3 text-center text-white border-r border-white/15 whitespace-nowrap">
                       {formatINR(totals.day)}
                     </td>
-                    <td className="bill-col-sess px-[1px] sm:px-2.5 py-3 text-center text-pink-300 border-r-2 border-white/25 whitespace-nowrap">
+                    <td className="bill-col-sess px-[1px] sm:px-2.5 py-3 text-center text-[#2BD954] border-r-2 border-white/25 whitespace-nowrap">
                       {formatINR(totals.eve)}
                     </td>
                     <td className="bill-col-sold px-[1px] sm:px-2.5 py-3 text-center text-sky-300 border-r border-white/15 whitespace-nowrap">
