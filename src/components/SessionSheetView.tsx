@@ -400,19 +400,31 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
         onMouseDown={(e) => onCellMouseDown(visibleIdx, 0, e)}
         className="relative p-0.5 sm:px-1.5 sm:py-1 border-r border-slate-200/70 dark:border-slate-700/55 align-middle"
       >
-        <div className="relative min-h-[34px] sm:min-h-[36px] flex items-center">
-          <span
-            aria-hidden="true"
-            className={`block w-full px-1 sm:px-3.5 py-1 text-center text-[11px] sm:text-xs leading-[1.2] whitespace-normal break-words pointer-events-none ${
-              isAutofilled
-                ? 'text-slate-400 dark:text-sky-300/75 font-semibold'
-                : row.name
-                  ? 'text-slate-900 dark:text-white font-extrabold'
-                  : 'text-slate-400 dark:text-slate-500 font-medium'
-            }`}
-          >
-            {row.name || (isAutofilled ? `↳ ${row.resolvedName}` : '')}
-          </span>
+        <div className="relative min-h-[34px] sm:min-h-[36px] flex items-center overflow-hidden">
+          {(() => {
+            const displayName = row.name || (isAutofilled ? `↳ ${row.resolvedName}` : '');
+            const nameLen = displayName.length;
+            const mobileNameSize =
+              nameLen >= 10
+                ? 'text-[8.5px] tracking-[-0.03em]'
+                : nameLen >= 7
+                  ? 'text-[9.5px] tracking-[-0.02em]'
+                  : 'text-[11px]';
+            return (
+              <span
+                aria-hidden="true"
+                className={`block w-full px-0.5 sm:px-3.5 py-1 text-center ${mobileNameSize} sm:text-xs sm:tracking-normal leading-[1.2] whitespace-nowrap overflow-hidden text-ellipsis pointer-events-none ${
+                  isAutofilled
+                    ? 'text-slate-400 dark:text-sky-300/75 font-semibold'
+                    : row.name
+                      ? 'text-slate-900 dark:text-white font-extrabold'
+                      : 'text-slate-400 dark:text-slate-500 font-medium'
+                }`}
+              >
+                {displayName}
+              </span>
+            );
+          })()}
           {!readOnly && (
             <>
               <select
@@ -3509,19 +3521,19 @@ export const SessionSheetView = memo(function SessionSheetView({
                       <th className="w-[18.5%] sm:w-[16%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Name
                       </th>
-                      <th className="w-[10%] sm:w-[9%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[9.5%] sm:w-[9%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Item
                       </th>
-                      <th className="w-[13.5%] sm:w-[13%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[13%] sm:w-[13%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Start
                       </th>
-                      <th className="w-[13.5%] sm:w-[13%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[10.5%] sm:w-[12.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         End
                       </th>
-                      <th className="w-[8.5%] sm:w-[8.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[12.5%] sm:w-[10.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Qty
                       </th>
-                      <th className="w-[27%] sm:w-[26.5%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">
+                      <th className="w-[27%] sm:w-[25%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">
                         Limit Status
                       </th>
                       <th className="w-[4.5%] sm:w-[4.5%] px-0.5 py-2.5 sm:py-3 text-center"></th>
@@ -3609,8 +3621,21 @@ export const SessionSheetView = memo(function SessionSheetView({
                   <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2" />
                   <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2" />
                   <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2" />
-                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2 text-center font-extrabold text-slate-950 dark:text-cyan-200">
-                    {formatINR(computation.totalQty)}
+                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2 px-0.5 text-center font-extrabold text-slate-950 dark:text-cyan-200 whitespace-nowrap overflow-hidden">
+                    {(() => {
+                      const totalQtyStr = formatINR(computation.totalQty);
+                      const qtySizeClass =
+                        totalQtyStr.length >= 7
+                          ? 'text-[9px] tracking-[-0.03em]'
+                          : totalQtyStr.length >= 6
+                            ? 'text-[10px] tracking-[-0.02em]'
+                            : 'text-[11px]';
+                      return (
+                        <span className={`block w-full truncate ${qtySizeClass} sm:text-xs sm:tracking-normal`}>
+                          {totalQtyStr}
+                        </span>
+                      );
+                    })()}
                   </td>
                   <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2 text-center font-extrabold whitespace-nowrap">
                     {computation.overLimitTotal > 0 ? (
