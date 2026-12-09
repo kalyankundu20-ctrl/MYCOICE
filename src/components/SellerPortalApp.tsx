@@ -318,6 +318,7 @@ export function SellerPortalApp({
     initialBootCache?.hasUnsavedLocal ? initialBootCache.savedAt || Date.now() : 0
   );
   const inFlightFlushRef = useRef(false);
+  const lastCloudSaveAtRef = useRef<number>(0);
   const queuedFlushAfterFlightRef = useRef(false);
   const entriesDateRef = useRef<string>(initialBootCache?.date || initialBootCache?.agency?.date || '');
   const latestEntriesRef = useRef<Record<SessionId, TicketEntryRow[]>>(entries);
@@ -1060,6 +1061,7 @@ export function SellerPortalApp({
         lastSerializedRef.current = sig;
         entriesDateRef.current = effectiveSaveDate || entriesDateRef.current;
         retryAttemptRef.current = 0;
+        lastCloudSaveAtRef.current = Date.now();
         setSheetExists(true);
         const latestCleanSig = serializeSheetEntries(
           sanitizeSheetEntriesForCloud(latestEntriesRef.current['1PM'], currentParty.name),
@@ -1170,17 +1172,17 @@ export function SellerPortalApp({
       const totalFilledRows = clean1.length + clean6.length + clean8.length;
       const debounceMs = instantDiscrete
         ? totalFilledRows > 250
-          ? 7000
+          ? 12000
           : totalFilledRows > 100
-            ? 4500
-            : 2500
+            ? 8000
+            : 4000
         : totalFilledRows > 300
-          ? 30000
+          ? 45000
           : totalFilledRows > 150
-            ? 20000
+            ? 30000
             : totalFilledRows > 50
-              ? 12000
-              : 7000;
+              ? 18000
+              : 10000;
 
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
@@ -1204,10 +1206,9 @@ export function SellerPortalApp({
     return () => window.clearTimeout(timer);
   }, [agency, party, sheetHydrated, flushCloudSave]);
 
-  // Flush pending debounced seller edits IMMEDIATELY when minimizing or closing app
-  // (0 writes when nothing changed; 100% instant delivery to Admin when Master/Sub-Master switches apps!)
+  // Flush pending debounced seller edits on leave while avoiding rapid WhatsApp-switch write storms
   useEffect(() => {
-    const flushPendingBeforeLeave = () => {
+    const flushPendingBeforeLeave = (forceCloudFlush: boolean) => {
       if (partyRef.current) {
         writeSellerBootCache(
           agencyId,
@@ -1221,6 +1222,7 @@ export function SellerPortalApp({
       }
       if (!dirtyLocalRef.current) return;
       if (isFirestoreQuotaCooldownActive()) return;
+      if (!forceCloudFlush && Date.now() - lastCloudSaveAtRef.current < 40000) return;
       if (pendingSaveTimerRef.current !== null) {
         window.clearTimeout(pendingSaveTimerRef.current);
         pendingSaveTimerRef.current = null;
@@ -1229,16 +1231,17 @@ export function SellerPortalApp({
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
-        flushPendingBeforeLeave();
+        flushPendingBeforeLeave(false);
       }
     };
+    const handleHardLeave = () => flushPendingBeforeLeave(true);
     document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('pagehide', flushPendingBeforeLeave);
-    window.addEventListener('beforeunload', flushPendingBeforeLeave);
+    window.addEventListener('pagehide', handleHardLeave);
+    window.addEventListener('beforeunload', handleHardLeave);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pagehide', flushPendingBeforeLeave);
-      window.removeEventListener('beforeunload', flushPendingBeforeLeave);
+      window.removeEventListener('pagehide', handleHardLeave);
+      window.removeEventListener('beforeunload', handleHardLeave);
     };
   }, [agencyId, partyId, flushCloudSave]);
 

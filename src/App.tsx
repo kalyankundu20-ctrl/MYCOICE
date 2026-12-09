@@ -1127,6 +1127,8 @@ export default function App() {
   const lastOwnLedgerFlushAtRef = useRef<number>(0);
   const lastSheetPushFlushAtRef = useRef<number>(0);
   const partyPushTimersRef = useRef<Record<string, number>>({});
+  const lastPartyVisFlushAtRef = useRef<number>(0);
+  const lastAgentVisFlushAtRef = useRef<number>(0);
   const partyLastQueuedSigRef = useRef<Record<string, string>>({});
   const attemptedLineageSigRef = useRef<Record<string, string>>({});
 
@@ -4561,12 +4563,12 @@ export default function App() {
       const partyDebounceMs = hasAdminRemoteMutation
         ? 1500
         : partyRowCount > 350
-          ? 45000
+          ? 75000
           : partyRowCount > 150
-            ? 32000
+            ? 50000
             : partyRowCount > 50
-              ? 20000
-              : 12000;
+              ? 32000
+              : 18000;
 
       partyPushTimersRef.current[party.partyId] = window.setTimeout(() => {
         pushSinglePartyNow(party.partyId);
@@ -4723,10 +4725,20 @@ export default function App() {
       }, 1500);
     }
 
-    const flushAllPendingOnLeave = () => {
+    const flushAllPendingOnLeave = (forceAll: boolean) => {
+      const now = Date.now();
+      const allowBackgroundFlush = forceAll || now - lastPartyVisFlushAtRef.current >= 45000;
       const pendingIds = Object.keys(partyPushTimersRef.current);
+      let flushedAnyBackground = false;
       for (const pid of pendingIds) {
-        pushSinglePartyNow(pid);
+        const isPriorityMutation = adminPendingRemoteMutationPartiesRef.current.has(pid);
+        if (isPriorityMutation || allowBackgroundFlush) {
+          pushSinglePartyNow(pid);
+          if (!isPriorityMutation) flushedAnyBackground = true;
+        }
+      }
+      if (flushedAnyBackground) {
+        lastPartyVisFlushAtRef.current = now;
       }
       const pendingSubIds = Object.keys(subPartyPushTimersRef.current);
       for (const spid of pendingSubIds) {
@@ -4735,14 +4747,15 @@ export default function App() {
     };
     const handleVisibilityLeave = () => {
       if (document.visibilityState === 'hidden') {
-        flushAllPendingOnLeave();
+        flushAllPendingOnLeave(false);
       }
     };
+    const handleHardPageHide = () => flushAllPendingOnLeave(true);
     document.addEventListener('visibilitychange', handleVisibilityLeave);
-    window.addEventListener('pagehide', flushAllPendingOnLeave);
+    window.addEventListener('pagehide', handleHardPageHide);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityLeave);
-      window.removeEventListener('pagehide', flushAllPendingOnLeave);
+      window.removeEventListener('pagehide', handleHardPageHide);
     };
   }, [
     cloudSession,
@@ -4995,31 +5008,42 @@ export default function App() {
         : hasAdminAgentMutation
           ? 1500
           : agentRowCount > 200
-            ? 20000
+            ? 45000
             : agentRowCount > 60
-              ? 12000
-              : 6000;
+              ? 28000
+              : 15000;
       agentPushTimersRef.current[agent.agentId] = window.setTimeout(() => {
         pushSingleAgentNow(agent.agentId);
       }, agentDebounceMs);
     }
 
-    const flushPendingAgentsOnLeave = () => {
+    const flushPendingAgentsOnLeave = (forceAll: boolean) => {
+      const now = Date.now();
+      const allowBackgroundFlush = forceAll || now - lastAgentVisFlushAtRef.current >= 45000;
       const pendingIds = Object.keys(agentPushTimersRef.current);
+      let flushedBackground = false;
       for (const aid of pendingIds) {
-        pushSingleAgentNow(aid);
+        const isPriorityMutation = adminPendingRemoteMutationAgentsRef.current.has(aid);
+        if (isPriorityMutation || allowBackgroundFlush) {
+          pushSingleAgentNow(aid);
+          if (!isPriorityMutation) flushedBackground = true;
+        }
+      }
+      if (flushedBackground) {
+        lastAgentVisFlushAtRef.current = now;
       }
     };
     const handleAgentVisibilityLeave = () => {
       if (document.visibilityState === 'hidden') {
-        flushPendingAgentsOnLeave();
+        flushPendingAgentsOnLeave(false);
       }
     };
+    const handleAgentPageHide = () => flushPendingAgentsOnLeave(true);
     document.addEventListener('visibilitychange', handleAgentVisibilityLeave);
-    window.addEventListener('pagehide', flushPendingAgentsOnLeave);
+    window.addEventListener('pagehide', handleAgentPageHide);
     return () => {
       document.removeEventListener('visibilitychange', handleAgentVisibilityLeave);
-      window.removeEventListener('pagehide', flushPendingAgentsOnLeave);
+      window.removeEventListener('pagehide', handleAgentPageHide);
     };
   }, [
     cloudSession,
@@ -5133,18 +5157,13 @@ export default function App() {
       (state.entries['6PM']?.length || 0) +
       (state.entries['8PM']?.length || 0);
     const previewDebounceMs =
-      previewTotalRows > 500 ? 90000 : previewTotalRows > 150 ? 60000 : 30000;
+      previewTotalRows > 500 ? 180000 : previewTotalRows > 150 ? 120000 : 60000;
     timer = window.setTimeout(flushPreviewNow, previewDebounceMs);
-    const onVis = () => {
-      if (document.visibilityState === 'hidden' && timer !== null) flushPreviewNow();
-    };
     window.addEventListener('pagehide', flushPreviewNow);
-    document.addEventListener('visibilitychange', onVis);
 
     return () => {
       if (timer !== null) window.clearTimeout(timer);
       window.removeEventListener('pagehide', flushPreviewNow);
-      document.removeEventListener('visibilitychange', onVis);
     };
   }, [
     cloudSession,

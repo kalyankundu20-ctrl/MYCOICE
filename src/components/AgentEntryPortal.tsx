@@ -272,6 +272,7 @@ export function AgentEntryPortal({
   const retryAttemptRef = useRef<number>(0);
   const pendingDirtySessionsRef = useRef<Set<SessionId>>(new Set());
   const inFlightSaveRef = useRef<boolean>(false);
+  const lastCloudSaveAtRef = useRef<number>(0);
   const queuedFlushAfterFlightRef = useRef<boolean>(false);
   const latestEntriesRef = useRef<Record<SessionId, TicketEntryRow[]>>(entries);
   latestEntriesRef.current = entries;
@@ -740,6 +741,7 @@ export function AgentEntryPortal({
         const remainingDirty = pendingDirtySessionsRef.current.size > 0;
         dirtyLocalRef.current = remainingDirty;
         retryAttemptRef.current = 0;
+        lastCloudSaveAtRef.current = Date.now();
 
         if (!remainingDirty && !queuedFlushAfterFlightRef.current) {
           setSyncState('synced');
@@ -820,17 +822,17 @@ export function AgentEntryPortal({
       const totalRows = clean1.length + clean6.length + clean8.length;
       const debounceMs = instantDiscrete
         ? totalRows > 250
-          ? 5000
+          ? 12000
           : totalRows > 100
-            ? 3000
-            : 1500
+            ? 8000
+            : 4000
         : totalRows > 300
-          ? 22000
+          ? 45000
           : totalRows > 150
-            ? 14000
+            ? 30000
             : totalRows > 50
-              ? 8000
-              : 4000;
+              ? 18000
+              : 10000;
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
         void flushCloudSave(latestEntriesRef.current, changedSessionId);
@@ -854,7 +856,7 @@ export function AgentEntryPortal({
 
   // Flush pending edits when app is minimized/backgrounded
   useEffect(() => {
-    const flushPendingBeforeLeave = () => {
+    const flushPendingBeforeLeave = (forceCloudFlush: boolean) => {
       if (agentRef.current) {
         writeAgentBootCache(agencyId, agentId, {
           agency: agencyRef.current,
@@ -868,6 +870,8 @@ export function AgentEntryPortal({
         });
       }
       if (!dirtyLocalRef.current || isFirestoreQuotaCooldownActive()) return;
+      // Avoid burning extra writes every time Share Admin briefly switches to WhatsApp to copy tickets
+      if (!forceCloudFlush && Date.now() - lastCloudSaveAtRef.current < 40000) return;
       if (pendingSaveTimerRef.current !== null) {
         window.clearTimeout(pendingSaveTimerRef.current);
         pendingSaveTimerRef.current = null;
@@ -876,15 +880,16 @@ export function AgentEntryPortal({
     };
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'hidden') flushPendingBeforeLeave();
+      if (document.visibilityState === 'hidden') flushPendingBeforeLeave(false);
     };
+    const handleHardLeave = () => flushPendingBeforeLeave(true);
     document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('pagehide', flushPendingBeforeLeave);
-    window.addEventListener('beforeunload', flushPendingBeforeLeave);
+    window.addEventListener('pagehide', handleHardLeave);
+    window.addEventListener('beforeunload', handleHardLeave);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pagehide', flushPendingBeforeLeave);
-      window.removeEventListener('beforeunload', flushPendingBeforeLeave);
+      window.removeEventListener('pagehide', handleHardLeave);
+      window.removeEventListener('beforeunload', handleHardLeave);
     };
   }, [agencyId, agentId, flushCloudSave]);
 
