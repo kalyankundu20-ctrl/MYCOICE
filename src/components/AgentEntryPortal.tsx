@@ -580,7 +580,32 @@ export function AgentEntryPortal({
         return;
       }
 
-      // Skip clobbering unsaved local edits while flush completes
+      // If Main Admin edited or deleted rows on Share Admin's sheet after Share Admin's last local edit,
+      // accept Admin's authoritative rows immediately so Admin's delete/edit reflects live and isn't overwritten back!
+      const isAuthoritativeAdminEdit =
+        (sheetDoc.updatedByUid !== uid || adminPreviewMode) &&
+        sheetUpdatedMs > 0 &&
+        (!lastLocalEditAtRef.current || sheetUpdatedMs >= lastLocalEditAtRef.current);
+
+      if (dirtyLocalRef.current && isAuthoritativeAdminEdit) {
+        const effectiveDate = sheetDoc.date || activeAgencyDate;
+        resetLocalToCleanEntries(effectiveDate, next1, next6, next8, sig, {
+          sellerNames: Array.isArray(sheetDoc.sellerNames)
+            ? sheetDoc.sellerNames
+            : sellerNamesRef.current,
+          itemOptions:
+            Array.isArray(sheetDoc.itemOptions) && sheetDoc.itemOptions.length > 0
+              ? sheetDoc.itemOptions
+              : itemOptionsRef.current,
+          limitThreshold:
+            typeof sheetDoc.limitThreshold === 'number' && sheetDoc.limitThreshold >= 1
+              ? sheetDoc.limitThreshold
+              : limitThresholdRef.current,
+        });
+        return;
+      }
+
+      // Skip clobbering unsaved local edits typed strictly AFTER remote update while flush completes
       if (dirtyLocalRef.current) return;
       if (sig === lastSerializedRef.current && sheetDoc.date === entriesDateRef.current && (!isRemoteEmpty || !hasAnyLocalFilled)) {
         return;

@@ -750,8 +750,52 @@ export function SellerPortalApp({
       // Skip overwriting while seller has unsaved local entries from the same active day pending save
       if (dirtyLocalRef.current && sheetDoc.updatedByUid === uid) return;
 
-      // If Seller/Master has unsaved local entries on the SAME day (e.g. minimized before save completed),
-      // NEVER overwrite their local rows with an older remote snapshot — merge Admin's admin:: rows safely!
+      // If Main Admin edited or deleted rows on this sheet strictly after Seller/Master's last local edit,
+      // accept Admin's authoritative sheet cleanly so Admin's delete/edit reflects live and isn't overwritten back!
+      const isAuthoritativeAdminUpdate =
+        sheetDoc.updatedByUid !== uid &&
+        sheetUpdatedMs > 0 &&
+        (!lastLocalEditAtRef.current || sheetUpdatedMs >= lastLocalEditAtRef.current);
+
+      if (dirtyLocalRef.current && isAuthoritativeAdminUpdate) {
+        if (pendingSaveTimerRef.current !== null) {
+          window.clearTimeout(pendingSaveTimerRef.current);
+          pendingSaveTimerRef.current = null;
+        }
+        if (autoRetryTimerRef.current !== null) {
+          window.clearTimeout(autoRetryTimerRef.current);
+          autoRetryTimerRef.current = null;
+        }
+        pendingDirtySessionsRef.current.clear();
+        dirtyLocalRef.current = false;
+        queuedFlushAfterFlightRef.current = false;
+        lastSerializedRef.current = sig;
+        entriesDateRef.current = sheetDoc.date || agencyRef.current?.date || entriesDateRef.current;
+        const adminApplied: Record<SessionId, TicketEntryRow[]> = {
+          '1PM': next1,
+          '6PM': next6,
+          '8PM': next8,
+        };
+        latestEntriesRef.current = adminApplied;
+        setEntries(adminApplied);
+        setSyncState('synced');
+        setSyncErrorMsg('');
+        if (partyRef.current) {
+          writeSellerBootCache(
+            agencyId,
+            partyId,
+            agencyRef.current,
+            partyRef.current,
+            adminApplied,
+            false,
+            entriesDateRef.current || agencyRef.current?.date || ''
+          );
+        }
+        return;
+      }
+
+      // If Seller/Master has unsaved local entries typed AFTER Admin's last save on the SAME day,
+      // preserve their newest local rows while merging Admin's admin:: rows safely.
       if (dirtyLocalRef.current) {
         const mergeAdminIntoLocal = (
           localRows: TicketEntryRow[],
