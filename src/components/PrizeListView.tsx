@@ -481,14 +481,14 @@ export const PrizeListView = memo(function PrizeListView({
         <table className="w-full table-fixed border-collapse">
           <thead>
             <tr className="bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-800 text-emerald-50 text-[9px] sm:text-xs font-bold uppercase tracking-normal sm:tracking-[0.03em]">
-              <th className="w-[7.5%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">TIME</th>
-              <th className="w-[15%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10">NAME</th>
+              <th className="w-[7%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">TIME</th>
+              <th className="w-[17.5%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10">NAME</th>
               <th className="w-[11%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">NUMBER</th>
               <th className="w-[8%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">RANK</th>
               <th className="w-[6.5%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">ITEM</th>
-              <th className="w-[14.5%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">PRIZE</th>
-              <th className="w-[11.5%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">VC</th>
-              <th className="w-[9%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">SVC</th>
+              <th className="w-[13.5%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">PRIZE</th>
+              <th className="w-[11%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">VC</th>
+              <th className="w-[8.5%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">SVC</th>
               <th className="w-[17%] px-1 sm:px-3 py-2.5 sm:py-3 text-center truncate">TOTAL</th>
             </tr>
           </thead>
@@ -502,13 +502,26 @@ export const PrizeListView = memo(function PrizeListView({
             ) : (
               filtered.slice(0, visibleLimit).map((row, idx) => {
                 const animateRow = filtered.length <= 15;
+                const nameLen = row.name.trim().length;
+                const nameSizeClass =
+                  nameLen >= 10
+                    ? 'text-[8px] sm:text-[13px] tracking-[-0.04em] sm:tracking-normal'
+                    : nameLen >= 8
+                      ? 'text-[9px] sm:text-[13.5px] tracking-[-0.03em] sm:tracking-normal'
+                      : nameLen >= 7
+                        ? 'text-[9.5px] sm:text-[13.5px] tracking-[-0.02em] sm:tracking-normal'
+                        : '';
                 const cells = (
                   <>
                     <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-sans font-bold text-slate-600 dark:text-slate-300 border-r border-slate-200/70 dark:border-slate-700/45 truncate">
                       {row.time}
                     </td>
-                    <td className="px-1 sm:px-2.5 py-2.5 sm:py-3 text-center font-sans font-bold text-slate-950 dark:text-white border-r border-slate-200/70 dark:border-slate-700/45 whitespace-normal break-words leading-tight">
-                      {row.name}
+                    <td
+                      className={`px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-sans font-bold text-slate-950 dark:text-white border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap leading-tight ${nameSizeClass}`}
+                    >
+                      <span className="block truncate sm:overflow-visible whitespace-nowrap">
+                        {row.name}
+                      </span>
                     </td>
                     <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-extrabold text-[var(--kk-brand)] dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.02em] sm:tracking-normal whitespace-nowrap">
                       {row.number}
