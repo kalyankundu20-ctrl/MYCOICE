@@ -892,11 +892,11 @@ export const SellerBillView = memo(function SellerBillView({
         </div>
       ) : null}
 
-      {/* SEPARATE OVER-LIMIT (limit output > 10, e.g. M15, M20=61070) SECTION */}
-      {sessionComputations && (viewMode === 'limit' || overLimitSummary.grandTotal > 0) && (
+      {/* SEPARATE OVER-LIMIT (limit output > 10, e.g. M15, M20=61070) SECTION — Shown ONLY in Limit >10 tab */}
+      {sessionComputations && viewMode === 'limit' && (
         <section
           aria-label={`Limit output above ${BILL_EXCESS_LIMIT_CUTOFF}`}
-          className="bg-white border border-rose-200 rounded-2xl overflow-hidden shadow-xs"
+          className="bg-white dark:bg-slate-900/92 border border-rose-200 dark:border-rose-500/35 rounded-2xl overflow-hidden shadow-xs"
         >
           <div className="bg-rose-700 text-white px-3.5 sm:px-4 py-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -943,61 +943,77 @@ export const SellerBillView = memo(function SellerBillView({
             )}
           </div>
 
-          {overLimitSummary.grandTotal === 0 ? (
-            <div className="px-4 py-8 text-center">
-              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
-                <Check className="w-4 h-4" />
-                <span>No limit above {BILL_EXCESS_LIMIT_CUTOFF} right now</span>
-              </div>
-            </div>
-          ) : (
-            <div className="p-3 sm:p-3.5 space-y-3">
-              {/* Session Filter Tabs when multiple sessions have over-limit */}
-              {overLimitSummary.activeSessions.length > 1 && (
-                <div className="flex flex-wrap items-center gap-1.5">
+          <div className="p-3 sm:p-3.5 space-y-3">
+            {/* Always show 1PM / 6PM / 8PM / All session selector buttons inside Limit >10 */}
+            <div className="grid grid-cols-4 sm:flex sm:flex-wrap items-center gap-1.5">
+              {overLimitSummary.sessions.map((sess) => {
+                const isActive = limitSessionFilter === sess.sessionId;
+                return (
                   <button
+                    key={sess.sessionId}
                     type="button"
                     onClick={() => {
                       AppSounds.tap();
-                      setLimitSessionFilter('ALL');
+                      setLimitSessionFilter(sess.sessionId);
                     }}
-                    className={`px-2.5 py-1 text-xs font-bold rounded-xl border cursor-pointer transition-colors ${
-                      limitSessionFilter === 'ALL'
-                        ? 'bg-rose-700 text-white border-rose-700'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    className={`inline-flex items-center justify-center gap-0.5 sm:gap-1 px-1 sm:px-3 py-1.5 text-[11px] sm:text-xs font-extrabold rounded-xl border cursor-pointer transition-colors whitespace-nowrap ${
+                      isActive
+                        ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                        : sess.overLimitTotal > 0
+                          ? 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100 dark:bg-rose-500/14 dark:text-rose-200 dark:border-rose-500/35 dark:hover:bg-rose-500/22'
+                          : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 dark:hover:bg-slate-700'
                     }`}
                   >
-                    All ({formatINR(overLimitSummary.grandTotal)})
+                    <span>{sess.sessionId}</span>
+                    <span className="font-mono-tabular text-[10px] sm:text-[11px] opacity-90">
+                      ({formatINR(sess.overLimitTotal)})
+                    </span>
                   </button>
-                  {overLimitSummary.activeSessions.map((sess) => (
-                    <button
-                      key={sess.sessionId}
-                      type="button"
-                      onClick={() => {
-                        AppSounds.tap();
-                        setLimitSessionFilter(sess.sessionId);
-                      }}
-                      className={`px-2.5 py-1 text-xs font-bold rounded-xl border cursor-pointer transition-colors ${
-                        limitSessionFilter === sess.sessionId
-                          ? 'bg-rose-700 text-white border-rose-700'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      {sess.sessionId} ({formatINR(sess.overLimitTotal)})
-                    </button>
-                  ))}
-                </div>
-              )}
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => {
+                  AppSounds.tap();
+                  setLimitSessionFilter('ALL');
+                }}
+                className={`inline-flex items-center justify-center gap-0.5 sm:gap-1 px-1 sm:px-3 py-1.5 text-[11px] sm:text-xs font-extrabold rounded-xl border cursor-pointer transition-colors whitespace-nowrap ${
+                  limitSessionFilter === 'ALL'
+                    ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 dark:hover:bg-slate-700'
+                }`}
+              >
+                <span>All</span>
+                <span className="font-mono-tabular text-[10px] sm:text-[11px] opacity-90">
+                  ({formatINR(overLimitSummary.grandTotal)})
+                </span>
+              </button>
+            </div>
 
-              {/* Per-Session Separated Over-Limit Cards */}
-              {overLimitSummary.activeSessions
-                .filter(
-                  (sess) =>
-                    limitSessionFilter === 'ALL' ||
-                    overLimitSummary.activeSessions.length === 1 ||
-                    sess.sessionId === limitSessionFilter
-                )
-                .map((sess) => {
+            {(() => {
+              const displayedSessions =
+                limitSessionFilter === 'ALL'
+                  ? overLimitSummary.activeSessions
+                  : overLimitSummary.activeSessions.filter(
+                      (sess) => sess.sessionId === limitSessionFilter
+                    );
+
+              if (displayedSessions.length === 0) {
+                return (
+                  <div className="px-4 py-8 text-center">
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/35 text-emerald-800 dark:text-emerald-200 text-xs font-bold">
+                      <Check className="w-4 h-4" />
+                      <span>
+                        {limitSessionFilter === 'ALL'
+                          ? `No limit above ${BILL_EXCESS_LIMIT_CUTOFF} right now`
+                          : `${limitSessionFilter} me ${BILL_EXCESS_LIMIT_CUTOFF} limit ke upar koi number nahi hai`}
+                      </span>
+                    </div>
+                  </div>
+                );
+              }
+
+              return displayedSessions.map((sess) => {
                   const meta = SESSION_META[sess.sessionId];
                   const copyKey = `SESS-${sess.sessionId}`;
                   return (
@@ -1188,9 +1204,9 @@ export const SellerBillView = memo(function SellerBillView({
                       </div>
                     </div>
                   );
-                })}
-            </div>
-          )}
+                });
+            })()}
+          </div>
         </section>
       )}
       {/* Two-Step Double Permission Modal for Deleting a Seller */}
