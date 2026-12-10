@@ -1,9 +1,10 @@
 import { AlertTriangle, ArrowUpRight, Check, Copy, ExternalLink, Eye, EyeOff, FileText, Loader2, Plus, RotateCcw, Send, ShieldAlert, Table2, Trash2 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { formatDateDDMMYYYY, formatINR, formatLimitGroup, isMyChoiceName, round2 } from '../engine/calculations';
 import { OverLimitBreakdownGroup, Seller, SellerBillRow, SessionComputation, SessionId } from '../types/ledger';
 import { BillReceiptPayload, sendBillCardDirectToWhatsApp } from '../utils/billImageGenerator';
+import { getSellerSessionLockStatus } from '../utils/sessionLock';
 import { AppSounds } from '../utils/sound';
 import { ActiveFormulaSession, FormulaNumberInput, SheetFormulaBar } from './FormulaNumberInput';
 
@@ -67,7 +68,16 @@ export const SellerBillView = memo(function SellerBillView({
 }: SellerBillViewProps) {
   const [viewMode, setViewMode] = useState<'all' | 'limit'>('all');
   const [limitSessionFilter, setLimitSessionFilter] = useState<'ALL' | SessionId>('ALL');
+  const [istClockNow, setIstClockNow] = useState<Date>(() => new Date());
   const [copiedLimitKey, setCopiedLimitKey] = useState<string | null>(null);
+
+  // Refresh IST clock every 15s so the Limit >10 button automatically switches 1PM -> 6PM -> 8PM at exact Master cutoff times
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setIstClockNow(new Date());
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [showRateMobile, setShowRateMobile] = useState(false);
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState('');
@@ -225,6 +235,28 @@ export const SellerBillView = memo(function SellerBillView({
       combinedCopyText,
     };
   }, [sessionComputations]);
+
+  // Follow exact Master IST cutoff times (1PM: 12:58 PM, 6PM: 5:58 PM, 8PM: 7:58 PM)
+  // so All Cols button shows the current active session's Limit >10 live count
+  const activeCutoffLimitSession = useMemo(() => {
+    const s1 = getSellerSessionLockStatus('1PM', date, istClockNow);
+    const activeSid: SessionId = !s1.isLocked
+      ? '1PM'
+      : !getSellerSessionLockStatus('6PM', date, istClockNow).isLocked
+        ? '6PM'
+        : '8PM';
+    return (
+      overLimitSummary.sessions.find((s) => s.sessionId === activeSid) || {
+        sessionId: activeSid,
+        prefix: activeSid === '1PM' ? 'M' : activeSid === '6PM' ? 'D' : 'E',
+        overLimitTotal: 0,
+        groups: [],
+        numberCount: 0,
+        waMessage: '',
+        waUrl: '',
+      }
+    );
+  }, [date, istClockNow, overLimitSummary.sessions]);
 
   const handleCopyLimitText = useCallback(async (key: string, text: string) => {
     if (!text) return;
@@ -411,28 +443,43 @@ export const SellerBillView = memo(function SellerBillView({
               type="button"
               onClick={() => {
                 AppSounds.tap();
+                setLimitSessionFilter('ALL');
                 setViewMode('limit');
               }}
-              className={`inline-flex items-center justify-center gap-1.5 h-[30px] sm:h-8 px-3 text-xs font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 h-[30px] sm:h-8 px-2 sm:px-3 text-[11px] sm:text-xs font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap ${
                 viewMode === 'limit'
                   ? 'bg-rose-600 text-white shadow-xs'
-                  : overLimitSummary.grandTotal > 0
+                  : activeCutoffLimitSession.overLimitTotal > 0
                     ? 'text-rose-700 hover:text-rose-900 bg-rose-50/90 dark:text-rose-300 dark:bg-rose-500/14 dark:hover:bg-rose-500/22'
                     : 'text-slate-600 hover:text-slate-900 dark:text-rose-300/90 dark:hover:text-rose-200'
               }`}
             >
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>Limit &gt;{BILL_EXCESS_LIMIT_CUTOFF}</span>
-              {overLimitSummary.grandTotal > 0 && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-md text-[10px] leading-none font-mono-tabular font-extrabold ${
-                    viewMode === 'limit'
-                      ? 'bg-white/20 text-white'
-                      : 'bg-rose-600 text-white'
-                  }`}
-                >
-                  {formatINR(overLimitSummary.grandTotal)}
-                </span>
+              {viewMode === 'all' ? (
+                <>
+                  <span className="px-1 py-0.5 rounded bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10px] leading-none font-extrabold font-mono-tabular">
+                    {activeCutoffLimitSession.sessionId}
+                  </span>
+                  <span>Limit &gt;{BILL_EXCESS_LIMIT_CUTOFF}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] leading-none font-mono-tabular font-extrabold ${
+                      activeCutoffLimitSession.overLimitTotal > 0
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-slate-200 text-slate-700 dark:bg-white/15 dark:text-slate-200'
+                    }`}
+                  >
+                    {formatINR(activeCutoffLimitSession.overLimitTotal)}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span>Limit &gt;{BILL_EXCESS_LIMIT_CUTOFF}</span>
+                  {overLimitSummary.grandTotal > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-md text-[10px] leading-none font-mono-tabular font-extrabold bg-white/20 text-white">
+                      {formatINR(overLimitSummary.grandTotal)}
+                    </span>
+                  )}
+                </>
               )}
             </button>
           )}
@@ -883,7 +930,32 @@ export const SellerBillView = memo(function SellerBillView({
                         <td className="px-2 sm:px-2.5 py-2 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">{formatINR(totals.rate)}</td>
                       </>
                     )}
-                    <td className="px-2 sm:px-2.5 py-2 sm:py-3 text-center font-sans tracking-wide whitespace-nowrap">KK AGENCY</td>
+                    <td className="px-2 sm:px-2.5 py-2 sm:py-3 text-center font-sans whitespace-nowrap">
+                      <span className="inline-flex items-center justify-center gap-1.5">
+                        <motion.span
+                          animate={{
+                            backgroundPosition: ['0% 50%', '200% 50%'],
+                            filter: [
+                              'drop-shadow(0 0 3px rgba(251,191,36,0.35))',
+                              'drop-shadow(0 0 9px rgba(251,113,133,0.8))',
+                              'drop-shadow(0 0 3px rgba(251,191,36,0.35))',
+                            ],
+                          }}
+                          transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
+                          className="bg-gradient-to-r from-amber-200 via-rose-200 to-amber-200 bg-[length:200%_auto] bg-clip-text text-transparent font-extrabold text-[13px] sm:text-[15px] tracking-normal"
+                        >
+                          জয় মা তারা
+                        </motion.span>
+                        <motion.span
+                          aria-hidden="true"
+                          animate={{ rotate: [-10, 12, -10], scale: [1, 1.2, 1] }}
+                          transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
+                          className="inline-block text-[14px] sm:text-[16px] leading-none"
+                        >
+                          🌺
+                        </motion.span>
+                      </span>
+                    </td>
                   </tr>
                 </tfoot>
               )}
