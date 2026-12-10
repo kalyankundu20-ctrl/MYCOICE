@@ -305,6 +305,7 @@ interface VirtualSheetRowProps {
   isPastedBottom: boolean;
   isActiveSearchMatch: boolean;
   isOtherSearchMatch: boolean;
+  isMasterPortalRow: boolean;
   nextVisibleRowId: string | null;
   nameOptionNodes: ReactNode;
   onToggleCheckbox: (rowId: string, visibleIdx: number, shiftKey: boolean) => void;
@@ -331,6 +332,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
   isPastedBottom,
   isActiveSearchMatch,
   isOtherSearchMatch,
+  isMasterPortalRow,
   nextVisibleRowId,
   nameOptionNodes,
   onToggleCheckbox,
@@ -370,12 +372,20 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
               ? 'bg-blue-50/90 dark:bg-sky-500/24'
               : row.statusType === 'overlimit'
                 ? 'bg-rose-50/75 dark:bg-rose-950/60 hover:bg-rose-50 dark:hover:bg-rose-900/55'
-                : visibleIdx % 2 === 1
-                  ? 'bg-slate-50/60 dark:bg-[#12203A]/92 hover:bg-indigo-50/35 dark:hover:bg-sky-500/15'
-                  : 'bg-white dark:bg-[#0B1528]/92 hover:bg-indigo-50/35 dark:hover:bg-sky-500/15'
+                : isMasterPortalRow
+                  ? visibleIdx % 2 === 1
+                    ? 'bg-teal-100/55 dark:bg-[#113542]/95 hover:bg-teal-100/80 dark:hover:bg-[#144152]'
+                    : 'bg-teal-50/75 dark:bg-[#0D2B36]/95 hover:bg-teal-100/65 dark:hover:bg-[#113847]'
+                  : visibleIdx % 2 === 1
+                    ? 'bg-slate-50/60 dark:bg-[#12203A]/92 hover:bg-indigo-50/35 dark:hover:bg-sky-500/15'
+                    : 'bg-white dark:bg-[#0B1528]/92 hover:bg-indigo-50/35 dark:hover:bg-sky-500/15'
       }`}
     >
-      <td className="p-0.5 text-center border-r border-slate-200/70 dark:border-slate-700/55">
+      <td
+        className={`p-0.5 text-center border-r border-slate-200/70 dark:border-slate-700/55 ${
+          isMasterPortalRow ? 'border-l-[3px] border-l-teal-500 dark:border-l-teal-400' : ''
+        }`}
+      >
         <input
           type="checkbox"
           aria-label={`Select row ${row.rowIndex + 2}`}
@@ -415,9 +425,13 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
                 aria-hidden="true"
                 className={`block w-full px-0.5 sm:px-3.5 py-1 text-center ${mobileNameSize} sm:text-xs sm:tracking-normal leading-[1.2] whitespace-nowrap overflow-hidden text-ellipsis pointer-events-none ${
                   isAutofilled
-                    ? 'text-slate-400 dark:text-sky-300/75 font-semibold'
+                    ? isMasterPortalRow
+                      ? 'text-teal-700/80 dark:text-teal-300/80 font-semibold'
+                      : 'text-slate-400 dark:text-sky-300/75 font-semibold'
                     : row.name
-                      ? 'text-slate-900 dark:text-white font-extrabold'
+                      ? isMasterPortalRow
+                        ? 'text-teal-900 dark:text-teal-200 font-extrabold'
+                        : 'text-slate-900 dark:text-white font-extrabold'
                       : 'text-slate-400 dark:text-slate-500 font-medium'
                 }`}
               >
@@ -704,6 +718,7 @@ interface SessionSheetViewProps {
   readOnly?: boolean;
   lockNotice?: ReactNode;
   teamExistingRows?: TeamPreviewEntryLike[];
+  highlightMasterPortalRows?: boolean;
 }
 
 const SESSION_ACCENT: Record<
@@ -753,6 +768,7 @@ export const SessionSheetView = memo(function SessionSheetView({
   readOnly = false,
   lockNotice,
   teamExistingRows,
+  highlightMasterPortalRows = false,
 }: SessionSheetViewProps) {
   // Fit-to-screen table view so ALL columns stay visible cleanly
   const viewMode = 'table' as 'table' | 'cards';
@@ -3567,6 +3583,10 @@ export const SessionSheetView = memo(function SessionSheetView({
                         const isActiveSearchMatch = isNumberSearch && row.id === activeMatchedRowId;
                         const isOtherSearchMatch =
                           isNumberSearch && !isActiveSearchMatch && matchedRowIdSet.has(row.id);
+                        const isMasterPortalRow = Boolean(
+                          highlightMasterPortalRows &&
+                            (row.id.startsWith('seller::') || row.id.startsWith('sub::'))
+                        );
 
                         return (
                           <VirtualSheetTableRow
@@ -3583,6 +3603,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                             isPastedBottom={isPastedBottom}
                             isActiveSearchMatch={isActiveSearchMatch}
                             isOtherSearchMatch={isOtherSearchMatch}
+                            isMasterPortalRow={isMasterPortalRow}
                             nextVisibleRowId={nextVisibleRow ? nextVisibleRow.id : null}
                             nameOptionNodes={nameOptionNodes}
                             onToggleCheckbox={handleToggleRowCheckboxStable}

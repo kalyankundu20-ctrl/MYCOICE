@@ -9272,6 +9272,7 @@ export default function App() {
             }
             onClearSession={() => handleClearSession(activeTab)}
             onPreviewMessage={handleOpenPreview}
+            highlightMasterPortalRows={true}
           />
         </div>
       )}
