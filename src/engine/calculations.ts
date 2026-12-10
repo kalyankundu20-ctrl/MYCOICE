@@ -752,9 +752,12 @@ export function getSellerPrizeRates(rankStr: string, sellerName: string): {
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '');
-  const isSpecialSeller =
-    compactName === 'TAPAN' || compactName === 'SONU' || compactName === 'ROHIT';
   const isHeroSeller = compactName === 'HERO' || compactName === 'HEEO';
+  const isSpecialSeller =
+    compactName === 'TAPAN' ||
+    compactName === 'SONU' ||
+    compactName === 'ROHIT' ||
+    isHeroSeller;
 
   switch (rank) {
     case '1st':
