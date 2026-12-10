@@ -930,27 +930,35 @@ export const SellerBillView = memo(function SellerBillView({
                         <td className="px-2 sm:px-2.5 py-2 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">{formatINR(totals.rate)}</td>
                       </>
                     )}
-                    <td className="px-2 sm:px-2.5 py-2 sm:py-3 text-center font-sans whitespace-nowrap">
-                      <span className="inline-flex items-center justify-center gap-1.5">
+                    <td className="px-2 sm:px-3 py-1 sm:py-2 text-center font-sans whitespace-nowrap align-middle">
+                      <span className="inline-flex items-center justify-center gap-2 sm:gap-2.5">
+                        <motion.span
+                          aria-hidden="true"
+                          animate={{ rotate: [10, -12, 10], scale: [1, 1.22, 1] }}
+                          transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
+                          className="inline-block text-[17px] sm:text-[20px] leading-none"
+                        >
+                          🌺
+                        </motion.span>
                         <motion.span
                           animate={{
                             backgroundPosition: ['0% 50%', '200% 50%'],
                             filter: [
-                              'drop-shadow(0 0 3px rgba(251,191,36,0.35))',
-                              'drop-shadow(0 0 9px rgba(251,113,133,0.8))',
-                              'drop-shadow(0 0 3px rgba(251,191,36,0.35))',
+                              'drop-shadow(0 0 4px rgba(251,191,36,0.45))',
+                              'drop-shadow(0 0 11px rgba(251,113,133,0.9))',
+                              'drop-shadow(0 0 4px rgba(251,191,36,0.45))',
                             ],
                           }}
                           transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
-                          className="bg-gradient-to-r from-amber-200 via-rose-200 to-amber-200 bg-[length:200%_auto] bg-clip-text text-transparent font-extrabold text-[13px] sm:text-[15px] tracking-normal"
+                          className="bg-gradient-to-r from-amber-200 via-rose-200 to-amber-200 bg-[length:200%_auto] bg-clip-text text-transparent font-black text-[17px] sm:text-[21px] leading-none tracking-normal py-0.5"
                         >
                           জয় মা তারা
                         </motion.span>
                         <motion.span
                           aria-hidden="true"
-                          animate={{ rotate: [-10, 12, -10], scale: [1, 1.2, 1] }}
+                          animate={{ rotate: [-10, 12, -10], scale: [1, 1.22, 1] }}
                           transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
-                          className="inline-block text-[14px] sm:text-[16px] leading-none"
+                          className="inline-block text-[17px] sm:text-[20px] leading-none"
                         >
                           🌺
                         </motion.span>
