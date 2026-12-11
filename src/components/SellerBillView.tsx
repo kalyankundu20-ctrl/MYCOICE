@@ -930,39 +930,267 @@ export const SellerBillView = memo(function SellerBillView({
                         <td className="px-2 sm:px-2.5 py-2 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">{formatINR(totals.rate)}</td>
                       </>
                     )}
-                    <td className="px-2 sm:px-3 py-1 sm:py-2 text-center font-sans whitespace-nowrap align-middle">
-                      <span className="inline-flex items-center justify-center gap-2 sm:gap-2.5">
+                    <td className="px-1 sm:px-2 py-1 sm:py-1.5 text-center font-sans whitespace-nowrap align-middle">
+                      <motion.div
+                        animate={{
+                          boxShadow: [
+                            'inset 0 0 12px rgba(245,158,11,0.18), 0 2px 10px rgba(0,0,0,0.4)',
+                            'inset 0 0 18px rgba(251,191,36,0.34), 0 2px 14px rgba(245,158,11,0.28)',
+                            'inset 0 0 12px rgba(245,158,11,0.18), 0 2px 10px rgba(0,0,0,0.4)',
+                          ],
+                        }}
+                        transition={{ duration: 3, repeat: Infinity, ease: 'easeInOut' }}
+                        className="relative inline-flex items-center justify-center gap-1.5 sm:gap-2.5 w-full max-w-[270px] sm:max-w-[320px] rounded-xl border border-amber-400/60 bg-gradient-to-r from-[#091224] via-[#1E1324] to-[#091224] px-2.5 sm:px-4 py-1 sm:py-1.5 overflow-hidden"
+                      >
+                        {/* Sweeping Golden Shimmer Beam */}
                         <motion.span
                           aria-hidden="true"
-                          animate={{ rotate: [10, -12, 10], scale: [1, 1.22, 1] }}
-                          transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
-                          className="inline-block text-[17px] sm:text-[20px] leading-none"
+                          animate={{ x: ['-140%', '260%'] }}
+                          transition={{ duration: 3.6, repeat: Infinity, repeatDelay: 1.2, ease: 'easeInOut' }}
+                          className="pointer-events-none absolute inset-y-0 left-0 w-1/2 -skew-x-12 bg-gradient-to-r from-transparent via-amber-200/18 to-transparent"
+                        />
+
+                        {/* Inner ornate gold hairline frame */}
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-[2.5px] rounded-[9px] border border-amber-300/25"
+                        />
+
+                        {/* Left Rotating Mandala Corner Accent */}
+                        <motion.svg
+                          aria-hidden="true"
+                          viewBox="0 0 36 36"
+                          animate={{ rotate: [0, 360] }}
+                          transition={{ duration: 24, repeat: Infinity, ease: 'linear' }}
+                          className="pointer-events-none absolute -left-2 top-1/2 -translate-y-1/2 w-8 h-8 text-amber-300/25"
+                          fill="none"
                         >
-                          🌺
+                          <circle cx="18" cy="18" r="14" stroke="currentColor" strokeWidth="0.9" strokeDasharray="2 2" />
+                          <circle cx="18" cy="18" r="9" stroke="currentColor" strokeWidth="0.9" />
+                          <circle cx="18" cy="18" r="4" stroke="currentColor" strokeWidth="0.8" />
+                        </motion.svg>
+
+                        {/* Right Rotating Mandala Corner Accent */}
+                        <motion.svg
+                          aria-hidden="true"
+                          viewBox="0 0 36 36"
+                          animate={{ rotate: [360, 0] }}
+                          transition={{ duration: 24, repeat: Infinity, ease: 'linear' }}
+                          className="pointer-events-none absolute -right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-amber-300/25"
+                          fill="none"
+                        >
+                          <circle cx="18" cy="18" r="14" stroke="currentColor" strokeWidth="0.9" strokeDasharray="2 2" />
+                          <circle cx="18" cy="18" r="9" stroke="currentColor" strokeWidth="0.9" />
+                          <circle cx="18" cy="18" r="4" stroke="currentColor" strokeWidth="0.8" />
+                        </motion.svg>
+
+                        {/* Twinkling Floating Golden Sparkles */}
+                        <motion.span
+                          aria-hidden="true"
+                          animate={{ opacity: [0.25, 1, 0.25], scale: [0.7, 1.35, 0.7], y: [0, -2, 0] }}
+                          transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
+                          className="pointer-events-none absolute left-[24%] top-[3px] text-[8.5px] leading-none text-amber-200"
+                        >
+                          ✦
                         </motion.span>
+                        <motion.span
+                          aria-hidden="true"
+                          animate={{ opacity: [1, 0.25, 1], scale: [1.3, 0.7, 1.3], y: [-1, 1, -1] }}
+                          transition={{ duration: 2.3, repeat: Infinity, ease: 'easeInOut' }}
+                          className="pointer-events-none absolute right-[24%] top-[3px] text-[8.5px] leading-none text-amber-200"
+                        >
+                          ✦
+                        </motion.span>
+                        <motion.span
+                          aria-hidden="true"
+                          animate={{ opacity: [0.2, 0.95, 0.2], scale: [0.8, 1.25, 0.8] }}
+                          transition={{ duration: 2.5, repeat: Infinity, ease: 'easeInOut', delay: 0.4 }}
+                          className="pointer-events-none absolute left-[34%] bottom-[2px] text-[7.5px] leading-none text-amber-300/90"
+                        >
+                          ✦
+                        </motion.span>
+                        <motion.span
+                          aria-hidden="true"
+                          animate={{ opacity: [0.95, 0.2, 0.95], scale: [1.25, 0.8, 1.25] }}
+                          transition={{ duration: 2.5, repeat: Infinity, ease: 'easeInOut', delay: 0.4 }}
+                          className="pointer-events-none absolute right-[34%] bottom-[2px] text-[7.5px] leading-none text-amber-300/90"
+                        >
+                          ✦
+                        </motion.span>
+
+                        {/* Left Lit Clay Diya with HTML-accelerated Flickering Flame */}
+                        <span aria-hidden="true" className="relative inline-flex items-end justify-center w-6 h-7 sm:w-7 sm:h-7 shrink-0">
+                          <motion.span
+                            animate={{ opacity: [0.4, 0.95, 0.45], scale: [0.85, 1.3, 0.9] }}
+                            transition={{ duration: 1.5, repeat: Infinity, ease: 'easeInOut' }}
+                            className="absolute top-0 w-5 h-5 rounded-full bg-amber-400/55 blur-[5px]"
+                          />
+                          <motion.span
+                            animate={{
+                              scaleY: [0.9, 1.24, 0.95, 1.16, 0.9],
+                              scaleX: [1.05, 0.9, 1.04, 0.94, 1.05],
+                              rotate: [-5, 5, -3, 4, -5],
+                              y: [0, -1, 0.5, -0.5, 0],
+                            }}
+                            transition={{ duration: 1.35, repeat: Infinity, ease: 'easeInOut' }}
+                            className="absolute top-[1px] w-3 h-4 origin-bottom"
+                          >
+                            <svg viewBox="0 0 16 22" className="w-full h-full overflow-visible">
+                              <path d="M8 1 C13 8, 13.5 15.5, 8 20.5 C2.5 15.5, 3 8, 8 1 Z" fill="#F97316" />
+                              <path d="M8 5 C11.5 10, 11.8 15.5, 8 19 C4.2 15.5, 4.5 10, 8 5 Z" fill="#FACC15" />
+                              <path d="M8 9.5 C9.8 12.8, 9.8 16, 8 18 C6.2 16, 6.2 12.8, 8 9.5 Z" fill="#FEF9C3" />
+                            </svg>
+                          </motion.span>
+                          <svg viewBox="0 0 36 18" className="relative w-full h-3.5 overflow-visible">
+                            <defs>
+                              <linearGradient id="diyaBowlLeft" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stopColor="#D97706" />
+                                <stop offset="55%" stopColor="#92400E" />
+                                <stop offset="100%" stopColor="#451A03" />
+                              </linearGradient>
+                            </defs>
+                            <ellipse cx="18" cy="3.5" rx="11.5" ry="2.6" fill="#F59E0B" opacity="0.5" />
+                            <path
+                              d="M5 3.5 C7 12, 12 15, 18 15 C24 15, 29 12, 31 3.5 Q18 7.3 5 3.5 Z"
+                              fill="url(#diyaBowlLeft)"
+                              stroke="#FBBF24"
+                              strokeWidth="0.9"
+                            />
+                            <path
+                              d="M9.5 7 Q18 10 26.5 7"
+                              fill="none"
+                              stroke="#FCD34D"
+                              strokeWidth="0.8"
+                              strokeDasharray="1.5 2"
+                              opacity="0.8"
+                            />
+                          </svg>
+                        </span>
+
+                        {/* Left Crimson Hibiscus */}
+                        <motion.span
+                          aria-hidden="true"
+                          animate={{ rotate: [8, -10, 8], scale: [0.96, 1.14, 0.96], y: [0, -1, 0] }}
+                          transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
+                          className="inline-flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 shrink-0"
+                        >
+                          <svg viewBox="0 0 36 36" className="w-full h-full drop-shadow-[0_1px_5px_rgba(220,38,38,0.65)]">
+                            <g transform="translate(18,18)">
+                              {[0, 72, 144, 216, 288].map((deg) => (
+                                <path
+                                  key={deg}
+                                  transform={`rotate(${deg})`}
+                                  d="M0 0 C-5 -6, -8.5 -13, 0 -15.5 C8.5 -13, 5 -6, 0 0 Z"
+                                  fill="#DC2626"
+                                  stroke="#7F1D1D"
+                                  strokeWidth="0.6"
+                                />
+                              ))}
+                              <circle cx="0" cy="0" r="3" fill="#7F1D1D" />
+                              <line x1="0" y1="0" x2="4" y2="-6" stroke="#FDE047" strokeWidth="1.2" strokeLinecap="round" />
+                              <circle cx="4.3" cy="-6.4" r="1.2" fill="#FACC15" />
+                              <circle cx="2" cy="-5" r="0.9" fill="#FDE047" />
+                            </g>
+                          </svg>
+                        </motion.span>
+
+                        {/* Center Glowing Shimmering Golden Title */}
                         <motion.span
                           animate={{
                             backgroundPosition: ['0% 50%', '200% 50%'],
+                            scale: [1, 1.045, 1],
                             filter: [
-                              'drop-shadow(0 0 4px rgba(251,191,36,0.45))',
-                              'drop-shadow(0 0 11px rgba(251,113,133,0.9))',
-                              'drop-shadow(0 0 4px rgba(251,191,36,0.45))',
+                              'drop-shadow(0 0 4px rgba(245,158,11,0.45))',
+                              'drop-shadow(0 0 12px rgba(251,191,36,0.95))',
+                              'drop-shadow(0 0 4px rgba(245,158,11,0.45))',
                             ],
                           }}
-                          transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
-                          className="bg-gradient-to-r from-amber-200 via-rose-200 to-amber-200 bg-[length:200%_auto] bg-clip-text text-transparent font-black text-[17px] sm:text-[21px] leading-none tracking-normal py-0.5"
+                          transition={{
+                            backgroundPosition: { duration: 2.8, repeat: Infinity, ease: 'linear' },
+                            scale: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+                            filter: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+                          }}
+                          className="relative z-10 bg-gradient-to-r from-amber-200 via-yellow-100 via-amber-400 to-amber-200 bg-[length:200%_auto] bg-clip-text text-transparent font-black text-[16.5px] sm:text-[21px] leading-none tracking-wide py-0.5"
                         >
                           জয় মা তারা
                         </motion.span>
+
+                        {/* Right Crimson Hibiscus */}
                         <motion.span
                           aria-hidden="true"
-                          animate={{ rotate: [-10, 12, -10], scale: [1, 1.22, 1] }}
-                          transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
-                          className="inline-block text-[17px] sm:text-[20px] leading-none"
+                          animate={{ rotate: [-8, 10, -8], scale: [0.96, 1.14, 0.96], y: [0, -1, 0] }}
+                          transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut', delay: 0.3 }}
+                          className="inline-flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 shrink-0"
                         >
-                          🌺
+                          <svg viewBox="0 0 36 36" className="w-full h-full drop-shadow-[0_1px_5px_rgba(220,38,38,0.65)]">
+                            <g transform="translate(18,18) scale(-1,1)">
+                              {[0, 72, 144, 216, 288].map((deg) => (
+                                <path
+                                  key={deg}
+                                  transform={`rotate(${deg})`}
+                                  d="M0 0 C-5 -6, -8.5 -13, 0 -15.5 C8.5 -13, 5 -6, 0 0 Z"
+                                  fill="#DC2626"
+                                  stroke="#7F1D1D"
+                                  strokeWidth="0.6"
+                                />
+                              ))}
+                              <circle cx="0" cy="0" r="3" fill="#7F1D1D" />
+                              <line x1="0" y1="0" x2="4" y2="-6" stroke="#FDE047" strokeWidth="1.2" strokeLinecap="round" />
+                              <circle cx="4.3" cy="-6.4" r="1.2" fill="#FACC15" />
+                              <circle cx="2" cy="-5" r="0.9" fill="#FDE047" />
+                            </g>
+                          </svg>
                         </motion.span>
-                      </span>
+
+                        {/* Right Lit Clay Diya with HTML-accelerated Flickering Flame */}
+                        <span aria-hidden="true" className="relative inline-flex items-end justify-center w-6 h-7 sm:w-7 sm:h-7 shrink-0">
+                          <motion.span
+                            animate={{ opacity: [0.45, 0.95, 0.4], scale: [0.9, 1.3, 0.85] }}
+                            transition={{ duration: 1.5, repeat: Infinity, ease: 'easeInOut', delay: 0.45 }}
+                            className="absolute top-0 w-5 h-5 rounded-full bg-amber-400/55 blur-[5px]"
+                          />
+                          <motion.span
+                            animate={{
+                              scaleY: [0.9, 1.24, 0.95, 1.16, 0.9],
+                              scaleX: [1.05, 0.9, 1.04, 0.94, 1.05],
+                              rotate: [5, -5, 3, -4, 5],
+                              y: [0, -1, 0.5, -0.5, 0],
+                            }}
+                            transition={{ duration: 1.35, repeat: Infinity, ease: 'easeInOut', delay: 0.35 }}
+                            className="absolute top-[1px] w-3 h-4 origin-bottom"
+                          >
+                            <svg viewBox="0 0 16 22" className="w-full h-full overflow-visible">
+                              <path d="M8 1 C13 8, 13.5 15.5, 8 20.5 C2.5 15.5, 3 8, 8 1 Z" fill="#F97316" />
+                              <path d="M8 5 C11.5 10, 11.8 15.5, 8 19 C4.2 15.5, 4.5 10, 8 5 Z" fill="#FACC15" />
+                              <path d="M8 9.5 C9.8 12.8, 9.8 16, 8 18 C6.2 16, 6.2 12.8, 8 9.5 Z" fill="#FEF9C3" />
+                            </svg>
+                          </motion.span>
+                          <svg viewBox="0 0 36 18" className="relative w-full h-3.5 overflow-visible">
+                            <defs>
+                              <linearGradient id="diyaBowlRight" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stopColor="#D97706" />
+                                <stop offset="55%" stopColor="#92400E" />
+                                <stop offset="100%" stopColor="#451A03" />
+                              </linearGradient>
+                            </defs>
+                            <ellipse cx="18" cy="3.5" rx="11.5" ry="2.6" fill="#F59E0B" opacity="0.5" />
+                            <path
+                              d="M5 3.5 C7 12, 12 15, 18 15 C24 15, 29 12, 31 3.5 Q18 7.3 5 3.5 Z"
+                              fill="url(#diyaBowlRight)"
+                              stroke="#FBBF24"
+                              strokeWidth="0.9"
+                            />
+                            <path
+                              d="M9.5 7 Q18 10 26.5 7"
+                              fill="none"
+                              stroke="#FCD34D"
+                              strokeWidth="0.8"
+                              strokeDasharray="1.5 2"
+                              opacity="0.8"
+                            />
+                          </svg>
+                        </span>
+                      </motion.div>
                     </td>
                   </tr>
                 </tfoot>
