@@ -947,6 +947,11 @@ a[role="button"]:active {
   will-change: transform;
 }
 
+.kk-gpu-ring-pulse {
+  animation: kkGpuRingPulse 2.4s ease-in-out infinite;
+  will-change: opacity;
+}
+
 @keyframes kkGpuSpinCW {
   from {
     transform: translate3d(0, 0, 0) rotate(0deg);
@@ -1031,6 +1036,15 @@ a[role="button"]:active {
   }
 }
 
+@keyframes kkGpuRingPulse {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .kk-tab-enter,
   .kk-modal-in,
@@ -1052,6 +1066,7 @@ a[role="button"]:active {
   .kk-gpu-twinkle-delay,
   .kk-gpu-flame,
   .kk-gpu-flower,
+  .kk-gpu-ring-pulse,
   html[data-kk-theme="aurora-live"] .kk-kpi-net::after {
     animation: none !important;
     transition: none !important;

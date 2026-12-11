@@ -1051,7 +1051,7 @@ export const SellerBillView = memo(function SellerBillView({
               />
             </svg>
 
-            {/* Continuously Rotating Circular Text Ring: English on one half, Bengali on the other */}
+            {/* Continuously Rotating Circular Text Ring: Prizes + English & Bengali "কারোর হবে না" on marked side arcs */}
             <div className="kk-gpu-spin-cw pointer-events-none absolute inset-0 w-full h-full z-20">
               <svg viewBox="0 0 300 300" className="w-full h-full overflow-visible">
                 <defs>
@@ -1059,12 +1059,21 @@ export const SellerBillView = memo(function SellerBillView({
                     id="kalaJaduTopPrizeArc"
                     d="M 25.5,150 A 124.5,124.5 0 1,1 274.5,150"
                   />
+                  <path
+                    id="kalaJaduLeftNoWinArc"
+                    d="M 46.79,219.62 A 124.5,124.5 0 0,1 46.79,80.38"
+                  />
                   <linearGradient id="kalaJaduPrizeTextGrad" x1="0%" y1="0%" x2="100%" y2="0%">
                     <stop offset="0%" stopColor="#FDE68A" />
                     <stop offset="32%" stopColor="#FBBF24" />
                     <stop offset="50%" stopColor="#67E8F9" />
                     <stop offset="70%" stopColor="#E9D5FF" />
                     <stop offset="100%" stopColor="#FDE68A" />
+                  </linearGradient>
+                  <linearGradient id="kalaJaduNoWinGrad" x1="0%" y1="100%" x2="0%" y2="0%">
+                    <stop offset="0%" stopColor="#FDE68A" />
+                    <stop offset="50%" stopColor="#FBBF24" />
+                    <stop offset="100%" stopColor="#FEF08A" />
                   </linearGradient>
                 </defs>
                 <circle
@@ -1087,45 +1096,77 @@ export const SellerBillView = memo(function SellerBillView({
                 />
                 <text
                   fill="url(#kalaJaduPrizeTextGrad)"
-                  fontSize="12"
+                  fontSize="10.5"
                   fontWeight="800"
-                  letterSpacing="1.6"
+                  letterSpacing="1.05"
                 >
                   <textPath href="#kalaJaduTopPrizeArc" startOffset="50%" textAnchor="middle">
-                    ✦ 1ST PRIZE · 2ND PRIZE · 3RD PRIZE ✦
+                    1ST PRIZE · 2ND PRIZE · 3RD PRIZE
+                  </textPath>
+                </text>
+                <text
+                  fill="url(#kalaJaduNoWinGrad)"
+                  fontSize="10.5"
+                  fontWeight="900"
+                  letterSpacing="1.15"
+                  className="kk-gpu-ring-pulse"
+                >
+                  <textPath href="#kalaJaduLeftNoWinArc" startOffset="50%" textAnchor="middle">
+                    NO ONE WILL WIN
                   </textPath>
                 </text>
               </svg>
 
-              {/* Second half of rotating circular ring in Bengali (native word spans preserve conjuncts on iOS) */}
-              <span aria-hidden="true" className="absolute left-[89.7%] top-[62.1%] -translate-x-1/2 -translate-y-1/2 rotate-[107deg] text-amber-300 text-[10px] leading-none">
+              {/* Star dividers flanking Top English Prizes & Right Bengali "কারোর হবে না" */}
+              <span aria-hidden="true" className="kk-gpu-twinkle absolute left-[86.3%] top-[29.9%] -translate-x-1/2 -translate-y-1/2 rotate-[61deg] text-amber-300 text-[10px] leading-none">
                 ✦
               </span>
-              <span className="absolute left-[85.6%] top-[71.4%] -translate-x-1/2 -translate-y-1/2 rotate-[121deg] text-amber-200 font-extrabold text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+
+              {/* Right Marked Arc: Bengali "কারোর হবে না" (native word spans preserve conjuncts on iOS) */}
+              <span className="kk-gpu-ring-pulse absolute left-[90.4%] top-[40.7%] -translate-x-1/2 -translate-y-1/2 rotate-[77deg] text-amber-200 font-black text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+                কারোর
+              </span>
+              <span className="kk-gpu-ring-pulse absolute left-[91.4%] top-[52.2%] -translate-x-1/2 -translate-y-1/2 rotate-[93deg] text-yellow-200 font-black text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+                হবে
+              </span>
+              <span className="kk-gpu-ring-pulse absolute left-[89.9%] top-[61.4%] -translate-x-1/2 -translate-y-1/2 rotate-[106deg] text-amber-300 font-black text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+                না
+              </span>
+              <span aria-hidden="true" className="kk-gpu-twinkle-delay absolute left-[86.3%] top-[70.1%] -translate-x-1/2 -translate-y-1/2 rotate-[119deg] text-amber-300 text-[10px] leading-none">
+                ✦
+              </span>
+
+              {/* Bottom Arc: Bengali Prizes (native word spans preserve conjuncts on iOS) */}
+              <span className="absolute left-[82.7%] top-[75.5%] -translate-x-1/2 -translate-y-1/2 rotate-[128deg] text-amber-200 font-extrabold text-[10.5px] sm:text-[12px] leading-none whitespace-nowrap">
                 প্রথম
               </span>
-              <span className="absolute left-[76.1%] top-[82.3%] -translate-x-1/2 -translate-y-1/2 rotate-[141deg] text-amber-300 font-extrabold text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+              <span className="absolute left-[73.8%] top-[84.0%] -translate-x-1/2 -translate-y-1/2 rotate-[145deg] text-amber-300 font-extrabold text-[10.5px] sm:text-[12px] leading-none whitespace-nowrap">
                 পুরস্কার
               </span>
-              <span aria-hidden="true" className="absolute left-[67.5%] top-[87.6%] -translate-x-1/2 -translate-y-1/2 rotate-[155deg] text-cyan-300 font-bold text-[12px] leading-none">
+              <span aria-hidden="true" className="absolute left-[65.5%] top-[88.5%] -translate-x-1/2 -translate-y-1/2 rotate-[158deg] text-cyan-300 font-bold text-[11px] leading-none">
                 ·
               </span>
-              <span className="absolute left-[57.9%] top-[90.7%] -translate-x-1/2 -translate-y-1/2 rotate-[169deg] text-cyan-200 font-extrabold text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+              <span className="absolute left-[57.2%] top-[90.9%] -translate-x-1/2 -translate-y-1/2 rotate-[170deg] text-cyan-200 font-extrabold text-[10.5px] sm:text-[12px] leading-none whitespace-nowrap">
                 দ্বিতীয়
               </span>
-              <span className="absolute left-[42.8%] top-[90.9%] -translate-x-1/2 -translate-y-1/2 rotate-[190deg] text-sky-200 font-extrabold text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+              <span className="absolute left-[43.5%] top-[91.0%] -translate-x-1/2 -translate-y-1/2 rotate-[189deg] text-sky-200 font-extrabold text-[10.5px] sm:text-[12px] leading-none whitespace-nowrap">
                 পুরস্কার
               </span>
-              <span aria-hidden="true" className="absolute left-[32.5%] top-[87.6%] -translate-x-1/2 -translate-y-1/2 rotate-[205deg] text-purple-300 font-bold text-[12px] leading-none">
+              <span aria-hidden="true" className="absolute left-[34.5%] top-[88.5%] -translate-x-1/2 -translate-y-1/2 rotate-[202deg] text-purple-300 font-bold text-[11px] leading-none">
                 ·
               </span>
-              <span className="absolute left-[23.9%] top-[82.3%] -translate-x-1/2 -translate-y-1/2 rotate-[219deg] text-purple-200 font-extrabold text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+              <span className="absolute left-[26.8%] top-[84.4%] -translate-x-1/2 -translate-y-1/2 rotate-[214deg] text-purple-200 font-extrabold text-[10.5px] sm:text-[12px] leading-none whitespace-nowrap">
                 তৃতীয়
               </span>
-              <span className="absolute left-[14.4%] top-[71.4%] -translate-x-1/2 -translate-y-1/2 rotate-[239deg] text-amber-200 font-extrabold text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+              <span className="absolute left-[17.7%] top-[76.1%] -translate-x-1/2 -translate-y-1/2 rotate-[231deg] text-amber-200 font-extrabold text-[10.5px] sm:text-[12px] leading-none whitespace-nowrap">
                 পুরস্কার
               </span>
-              <span aria-hidden="true" className="absolute left-[9.9%] top-[60.7%] -translate-x-1/2 -translate-y-1/2 rotate-[255deg] text-amber-300 text-[10px] leading-none">
+
+              {/* Star dividers flanking Left English "NO ONE WILL WIN" */}
+              <span aria-hidden="true" className="kk-gpu-twinkle absolute left-[14.1%] top-[70.8%] -translate-x-1/2 -translate-y-1/2 rotate-[240deg] text-amber-300 text-[10px] leading-none">
+                ✦
+              </span>
+              <span aria-hidden="true" className="kk-gpu-twinkle-delay absolute left-[14.1%] top-[29.3%] -translate-x-1/2 -translate-y-1/2 rotate-[300deg] text-amber-300 text-[10px] leading-none">
                 ✦
               </span>
             </div>
@@ -1147,19 +1188,14 @@ export const SellerBillView = memo(function SellerBillView({
               />
             </svg>
 
-            {/* Levitating Big Kala Jadu Crest + কারোর হবে না ribbon right below BLACK MAGIC */}
-            <div className="kk-gpu-crest-float relative z-10 w-[198px] h-[198px] sm:w-[232px] sm:h-[232px] flex items-center justify-center">
+            {/* Levitating Big Kala Jadu Crest */}
+            <div className="kk-gpu-crest-float relative z-10 w-[204px] h-[204px] sm:w-[238px] sm:h-[238px] flex items-center justify-center">
               <img
                 src={kalaJaduLogo}
                 alt="Kala Jadu Black Magic"
                 decoding="async"
-                className="w-full h-full object-contain -translate-y-2 drop-shadow-[0_0_12px_rgba(168,85,247,0.7)]"
+                className="w-full h-full object-contain drop-shadow-[0_0_12px_rgba(168,85,247,0.7)]"
               />
-              <div className="absolute bottom-[1.5%] sm:bottom-[2%] left-1/2 -translate-x-1/2 px-3 py-[3px] rounded-md bg-gradient-to-r from-[#140826]/95 via-[#2a1149]/95 to-[#140826]/95 border border-amber-400/75 shadow-[0_2px_10px_rgba(0,0,0,0.9),0_0_12px_rgba(192,132,252,0.55)] whitespace-nowrap">
-                <span className="block bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-black text-[11.5px] sm:text-[13px] leading-none tracking-wide">
-                  কারোর হবে না
-                </span>
-              </div>
             </div>
           </div>
         </div>
