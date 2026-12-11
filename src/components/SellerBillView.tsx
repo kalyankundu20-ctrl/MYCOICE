@@ -1207,7 +1207,7 @@ export const SellerBillView = memo(function SellerBillView({
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-          className="relative rounded-2xl overflow-hidden border border-purple-400/35 bg-gradient-to-b from-slate-950 via-[#150c2b] to-slate-950 py-5 sm:py-6 px-4 flex items-center justify-center shadow-[0_12px_34px_rgba(88,28,135,0.32)] select-none"
+          className="relative rounded-2xl overflow-hidden border border-purple-400/35 bg-gradient-to-b from-slate-950 via-[#150c2b] to-slate-950 py-5 sm:py-6 px-4 flex flex-col items-center justify-center gap-2.5 shadow-[0_12px_34px_rgba(88,28,135,0.32)] select-none"
         >
           {/* Sweeping mystic shimmer */}
           <motion.span
@@ -1326,6 +1326,51 @@ export const SellerBillView = memo(function SellerBillView({
                 decoding="async"
                 className="w-full h-full object-contain"
               />
+            </motion.div>
+          </div>
+
+          {/* Animated Mystic Slogan alongside Kala Jadu Crest */}
+          <div className="relative z-10 flex flex-col items-center text-center gap-1.5 px-2">
+            <motion.div
+              animate={{ opacity: [0.85, 1, 0.85] }}
+              transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
+              className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[13px] sm:text-[15px] font-extrabold tracking-wide uppercase"
+            >
+              <span className="bg-gradient-to-r from-amber-200 via-yellow-300 to-amber-200 bg-clip-text text-transparent drop-shadow-[0_0_8px_rgba(251,191,36,0.45)]">
+                1st prize
+              </span>
+              <span aria-hidden="true" className="text-purple-400/80 text-xs">
+                ✦
+              </span>
+              <span className="bg-gradient-to-r from-cyan-200 via-sky-300 to-purple-300 bg-clip-text text-transparent drop-shadow-[0_0_8px_rgba(56,189,248,0.4)]">
+                2nd prize
+              </span>
+              <span aria-hidden="true" className="text-purple-400/80 text-xs">
+                ✦
+              </span>
+              <span className="bg-gradient-to-r from-purple-200 via-fuchsia-300 to-purple-200 bg-clip-text text-transparent drop-shadow-[0_0_8px_rgba(192,132,252,0.45)]">
+                3rd prize
+              </span>
+            </motion.div>
+
+            <motion.div
+              animate={{
+                backgroundPosition: ['0% 50%', '200% 50%'],
+                scale: [1, 1.04, 1],
+                filter: [
+                  'drop-shadow(0 0 6px rgba(192,132,252,0.55))',
+                  'drop-shadow(0 0 14px rgba(251,191,36,0.85))',
+                  'drop-shadow(0 0 6px rgba(192,132,252,0.55))',
+                ],
+              }}
+              transition={{
+                backgroundPosition: { duration: 3, repeat: Infinity, ease: 'linear' },
+                scale: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+                filter: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+              }}
+              className="bg-gradient-to-r from-amber-200 via-fuchsia-200 via-amber-400 to-amber-200 bg-[length:200%_auto] bg-clip-text text-transparent font-black text-[21px] sm:text-[25px] leading-snug tracking-wide"
+            >
+              কারোর হবে না
             </motion.div>
           </div>
         </motion.div>
