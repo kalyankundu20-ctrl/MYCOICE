@@ -7,6 +7,7 @@ import { BillReceiptPayload, sendBillCardDirectToWhatsApp } from '../utils/billI
 import { getSellerSessionLockStatus } from '../utils/sessionLock';
 import { AppSounds } from '../utils/sound';
 import { ActiveFormulaSession, FormulaNumberInput, SheetFormulaBar } from './FormulaNumberInput';
+import kalaJaduLogo from '../assets/kala-jadu-logo.png';
 
 /** Bill tab only separates entries whose output limit ("jo limit nikla") is strictly > 10 (e.g. M15, M20=61070; NOT M5 or M10). */
 const BILL_EXCESS_LIMIT_CUTOFF = 10;
@@ -1106,12 +1107,13 @@ export const SellerBillView = memo(function SellerBillView({
                               ],
                             }}
                             transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
-                            className="inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-white p-[1px] ring-1 ring-amber-400/90 overflow-hidden shrink-0"
+                            className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-gradient-to-b from-slate-950 via-purple-950/95 to-slate-950 p-0.5 ring-1 ring-amber-400/90 overflow-hidden shrink-0"
                           >
                             <img
-                              src="/assets/aistudio/IMG_1357_35f55733.png"
+                              src={kalaJaduLogo}
                               alt="Kala Jadu"
-                              className="w-full h-full object-contain scale-[1.15] rounded-full"
+                              decoding="async"
+                              className="w-full h-full object-contain drop-shadow-[0_0_4px_rgba(192,132,252,0.7)]"
                             />
                           </motion.span>
 
