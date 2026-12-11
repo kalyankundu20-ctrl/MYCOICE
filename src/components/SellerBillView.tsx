@@ -1095,48 +1095,26 @@ export const SellerBillView = memo(function SellerBillView({
                           </svg>
                         </motion.span>
 
-                        {/* Center Kala Jadu Emblem + Glowing Shimmering Golden Title */}
-                        <span className="relative z-10 inline-flex items-center justify-center gap-1 sm:gap-1.5">
-                          <motion.span
-                            animate={{
-                              scale: [1, 1.07, 1],
-                              boxShadow: [
-                                '0 0 6px rgba(168,85,247,0.6), 0 0 3px rgba(251,191,36,0.55)',
-                                '0 0 13px rgba(192,132,252,0.95), 0 0 8px rgba(251,191,36,0.85)',
-                                '0 0 6px rgba(168,85,247,0.6), 0 0 3px rgba(251,191,36,0.55)',
-                              ],
-                            }}
-                            transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
-                            className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-gradient-to-b from-slate-950 via-purple-950/95 to-slate-950 p-0.5 ring-1 ring-amber-400/90 overflow-hidden shrink-0"
-                          >
-                            <img
-                              src={kalaJaduLogo}
-                              alt="Kala Jadu"
-                              decoding="async"
-                              className="w-full h-full object-contain drop-shadow-[0_0_4px_rgba(192,132,252,0.7)]"
-                            />
-                          </motion.span>
-
-                          <motion.span
-                            animate={{
-                              backgroundPosition: ['0% 50%', '200% 50%'],
-                              scale: [1, 1.045, 1],
-                              filter: [
-                                'drop-shadow(0 0 4px rgba(245,158,11,0.45))',
-                                'drop-shadow(0 0 12px rgba(251,191,36,0.95))',
-                                'drop-shadow(0 0 4px rgba(245,158,11,0.45))',
-                              ],
-                            }}
-                            transition={{
-                              backgroundPosition: { duration: 2.8, repeat: Infinity, ease: 'linear' },
-                              scale: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
-                              filter: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
-                            }}
-                            className="bg-gradient-to-r from-amber-200 via-yellow-100 via-amber-400 to-amber-200 bg-[length:200%_auto] bg-clip-text text-transparent font-black text-[15px] sm:text-[20px] leading-none tracking-wide py-0.5"
-                          >
-                            জয় মা তারা
-                          </motion.span>
-                        </span>
+                        {/* Center Glowing Shimmering Golden Title */}
+                        <motion.span
+                          animate={{
+                            backgroundPosition: ['0% 50%', '200% 50%'],
+                            scale: [1, 1.045, 1],
+                            filter: [
+                              'drop-shadow(0 0 4px rgba(245,158,11,0.45))',
+                              'drop-shadow(0 0 12px rgba(251,191,36,0.95))',
+                              'drop-shadow(0 0 4px rgba(245,158,11,0.45))',
+                            ],
+                          }}
+                          transition={{
+                            backgroundPosition: { duration: 2.8, repeat: Infinity, ease: 'linear' },
+                            scale: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+                            filter: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+                          }}
+                          className="relative z-10 bg-gradient-to-r from-amber-200 via-yellow-100 via-amber-400 to-amber-200 bg-[length:200%_auto] bg-clip-text text-transparent font-black text-[17px] sm:text-[22px] leading-none tracking-wide py-0.5"
+                        >
+                          জয় মা তারা
+                        </motion.span>
 
                         {/* Right Crimson Hibiscus */}
                         <motion.span
@@ -1222,6 +1200,136 @@ export const SellerBillView = memo(function SellerBillView({
           </div>
         </div>
       ) : null}
+
+      {/* BIG ANIMATED KALA JADU CREST BELOW BILL */}
+      {viewMode !== 'limit' && (
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+          className="relative rounded-2xl overflow-hidden border border-purple-400/35 bg-gradient-to-b from-slate-950 via-[#150c2b] to-slate-950 py-5 sm:py-6 px-4 flex items-center justify-center shadow-[0_12px_34px_rgba(88,28,135,0.32)] select-none"
+        >
+          {/* Sweeping mystic shimmer */}
+          <motion.span
+            aria-hidden="true"
+            animate={{ x: ['-130%', '230%'] }}
+            transition={{ duration: 4.4, repeat: Infinity, repeatDelay: 1.6, ease: 'easeInOut' }}
+            className="pointer-events-none absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-purple-400/15 to-transparent skew-x-[-20deg]"
+          />
+
+          {/* Pulsing cosmic nebula glow behind logo */}
+          <motion.span
+            aria-hidden="true"
+            animate={{ scale: [0.9, 1.15, 0.9], opacity: [0.42, 0.85, 0.42] }}
+            transition={{ duration: 3.4, repeat: Infinity, ease: 'easeInOut' }}
+            className="pointer-events-none absolute w-48 h-48 sm:w-56 sm:h-56 rounded-full bg-radial from-purple-500/40 via-amber-400/12 to-transparent blur-2xl"
+          />
+
+          {/* Twinkling mystic sparkles */}
+          <motion.span
+            aria-hidden="true"
+            animate={{ opacity: [0.25, 1, 0.25], scale: [0.7, 1.25, 0.7] }}
+            transition={{ duration: 2.1, repeat: Infinity, ease: 'easeInOut' }}
+            className="pointer-events-none absolute left-[18%] top-4 text-purple-300 text-xs"
+          >
+            ✦
+          </motion.span>
+          <motion.span
+            aria-hidden="true"
+            animate={{ opacity: [0.2, 0.95, 0.2], scale: [0.75, 1.2, 0.75] }}
+            transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut', delay: 0.8 }}
+            className="pointer-events-none absolute right-[18%] top-5 text-amber-300 text-xs"
+          >
+            ✦
+          </motion.span>
+          <motion.span
+            aria-hidden="true"
+            animate={{ opacity: [0.2, 0.9, 0.2], scale: [0.7, 1.15, 0.7] }}
+            transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut', delay: 1.3 }}
+            className="pointer-events-none absolute left-[24%] bottom-4 text-cyan-300 text-[11px]"
+          >
+            ✦
+          </motion.span>
+          <motion.span
+            aria-hidden="true"
+            animate={{ opacity: [0.25, 0.95, 0.25], scale: [0.75, 1.2, 0.75] }}
+            transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut', delay: 0.4 }}
+            className="pointer-events-none absolute right-[24%] bottom-4 text-purple-300 text-[11px]"
+          >
+            ✦
+          </motion.span>
+
+          {/* Outer rotating arcane ring + inner counter-rotating gold halo */}
+          <div className="relative inline-flex items-center justify-center w-44 h-44 sm:w-52 sm:h-52">
+            <motion.svg
+              aria-hidden="true"
+              viewBox="0 0 200 200"
+              animate={{ rotate: 360 }}
+              transition={{ duration: 24, repeat: Infinity, ease: 'linear' }}
+              className="pointer-events-none absolute inset-0 w-full h-full opacity-55"
+            >
+              <circle
+                cx="100"
+                cy="100"
+                r="94"
+                fill="none"
+                stroke="#C084FC"
+                strokeWidth="1.2"
+                strokeDasharray="6 8"
+              />
+              <circle
+                cx="100"
+                cy="100"
+                r="86"
+                fill="none"
+                stroke="#FBBF24"
+                strokeWidth="0.9"
+                strokeDasharray="2 10"
+              />
+            </motion.svg>
+
+            <motion.svg
+              aria-hidden="true"
+              viewBox="0 0 200 200"
+              animate={{ rotate: -360 }}
+              transition={{ duration: 16, repeat: Infinity, ease: 'linear' }}
+              className="pointer-events-none absolute inset-2 w-[calc(100%-16px)] h-[calc(100%-16px)] opacity-45"
+            >
+              <circle
+                cx="100"
+                cy="100"
+                r="88"
+                fill="none"
+                stroke="#38BDF8"
+                strokeWidth="1"
+                strokeDasharray="18 22 4 14"
+              />
+            </motion.svg>
+
+            {/* Levitating Big Kala Jadu Crest */}
+            <motion.div
+              animate={{
+                y: [0, -5, 0],
+                scale: [1, 1.045, 1],
+                filter: [
+                  'drop-shadow(0 0 12px rgba(168,85,247,0.65)) drop-shadow(0 0 5px rgba(251,191,36,0.4))',
+                  'drop-shadow(0 0 24px rgba(192,132,252,0.95)) drop-shadow(0 0 12px rgba(251,191,36,0.75))',
+                  'drop-shadow(0 0 12px rgba(168,85,247,0.65)) drop-shadow(0 0 5px rgba(251,191,36,0.4))',
+                ],
+              }}
+              transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
+              className="relative z-10 w-36 h-36 sm:w-44 sm:h-44 flex items-center justify-center"
+            >
+              <img
+                src={kalaJaduLogo}
+                alt="Kala Jadu Black Magic"
+                decoding="async"
+                className="w-full h-full object-contain"
+              />
+            </motion.div>
+          </div>
+        </motion.div>
+      )}
 
       {/* SEPARATE OVER-LIMIT (limit output > 10, e.g. M15, M20=61070) SECTION — Shown ONLY in Limit >10 tab */}
       {sessionComputations && viewMode === 'limit' && (
