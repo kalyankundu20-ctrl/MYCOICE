@@ -58,7 +58,7 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,css,ico,png,svg,wav,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,ico,png,jpg,jpeg,webp,svg,wav,woff,woff2}'],
           globIgnores: ['assets/aistudio/**', 'index.html'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           navigateFallback: null,

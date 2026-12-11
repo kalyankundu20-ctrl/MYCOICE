@@ -8,6 +8,8 @@ import { getSellerSessionLockStatus } from '../utils/sessionLock';
 import { AppSounds } from '../utils/sound';
 import { ActiveFormulaSession, FormulaNumberInput, SheetFormulaBar } from './FormulaNumberInput';
 import kalaJaduLogo from '../assets/kala-jadu-logo.png';
+import mithunRashiImg from '../assets/mithun-rashi.jpg';
+import dhanlaxmiYantraImg from '../assets/dhanlaxmi-yantra.jpg';
 
 /** Bill tab only separates entries whose output limit ("jo limit nikla") is strictly > 10 (e.g. M15, M20=61070; NOT M5 or M10). */
 const BILL_EXCESS_LIMIT_CUTOFF = 10;
@@ -931,178 +933,68 @@ export const SellerBillView = memo(function SellerBillView({
                         <td className="px-2 sm:px-2.5 py-2 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">{formatINR(totals.rate)}</td>
                       </>
                     )}
-                    <td className="px-1 sm:px-2 py-1 sm:py-1.5 text-center font-sans whitespace-nowrap align-middle">
-                      <div className="relative inline-flex items-center justify-center gap-1.5 sm:gap-2.5 w-full max-w-[270px] sm:max-w-[320px] rounded-xl border border-amber-400/60 bg-gradient-to-r from-[#091224] via-[#1E1324] to-[#091224] px-2.5 sm:px-4 py-1 sm:py-1.5 overflow-hidden shadow-[inset_0_0_14px_rgba(251,191,36,0.22),0_2px_12px_rgba(0,0,0,0.45)]">
-                        {/* Sweeping Golden Shimmer Beam */}
+                    <td className="px-1 sm:px-1.5 py-1 sm:py-1.5 text-center font-sans whitespace-nowrap align-middle">
+                      <div className="relative w-full rounded-xl border border-amber-400/70 bg-gradient-to-r from-[#071128] via-[#131936] to-[#1d1007] p-1 sm:p-1.5 overflow-hidden shadow-[inset_0_0_16px_rgba(251,191,36,0.28),0_4px_14px_rgba(0,0,0,0.5)]">
+                        {/* Sweeping Golden Shimmer Beam across full box */}
                         <span
                           aria-hidden="true"
-                          className="kk-gpu-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-amber-200/18 to-transparent"
+                          className="kk-gpu-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/2 z-20 bg-gradient-to-r from-transparent via-amber-200/20 to-transparent"
                         />
 
-                        {/* Inner ornate gold hairline frame */}
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute inset-[2.5px] rounded-[9px] border border-amber-300/25"
-                        />
-
-                        {/* Left Rotating Mandala Corner Accent */}
-                        <svg
-                          aria-hidden="true"
-                          viewBox="0 0 36 36"
-                          className="kk-gpu-spin-cw-slow pointer-events-none absolute -left-2 top-1/2 -translate-y-1/2 w-8 h-8 text-amber-300/25"
-                          fill="none"
-                        >
-                          <circle cx="18" cy="18" r="14" stroke="currentColor" strokeWidth="0.9" strokeDasharray="2 2" />
-                          <circle cx="18" cy="18" r="9" stroke="currentColor" strokeWidth="0.9" />
-                          <circle cx="18" cy="18" r="4" stroke="currentColor" strokeWidth="0.8" />
-                        </svg>
-
-                        {/* Right Rotating Mandala Corner Accent */}
-                        <svg
-                          aria-hidden="true"
-                          viewBox="0 0 36 36"
-                          className="kk-gpu-spin-ccw pointer-events-none absolute -right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-amber-300/25"
-                          fill="none"
-                        >
-                          <circle cx="18" cy="18" r="14" stroke="currentColor" strokeWidth="0.9" strokeDasharray="2 2" />
-                          <circle cx="18" cy="18" r="9" stroke="currentColor" strokeWidth="0.9" />
-                          <circle cx="18" cy="18" r="4" stroke="currentColor" strokeWidth="0.8" />
-                        </svg>
-
-                        {/* Twinkling Floating Golden Sparkles */}
-                        <span
-                          aria-hidden="true"
-                          className="kk-gpu-twinkle pointer-events-none absolute left-[24%] top-[3px] text-[8.5px] leading-none text-amber-200"
-                        >
-                          ✦
-                        </span>
-                        <span
-                          aria-hidden="true"
-                          className="kk-gpu-twinkle-delay pointer-events-none absolute right-[24%] top-[3px] text-[8.5px] leading-none text-amber-200"
-                        >
-                          ✦
-                        </span>
-
-                        {/* Left Lit Clay Diya with GPU Flickering Flame */}
-                        <span aria-hidden="true" className="relative inline-flex items-end justify-center w-6 h-7 sm:w-7 sm:h-7 shrink-0">
-                          <span className="kk-gpu-nebula absolute -top-1 w-6 h-6 rounded-full bg-[radial-gradient(circle,rgba(251,191,36,0.5)_0%,transparent_70%)]" />
-                          <span className="kk-gpu-flame absolute top-[1px] w-3 h-4 origin-bottom">
-                            <svg viewBox="0 0 16 22" className="w-full h-full overflow-visible">
-                              <path d="M8 1 C13 8, 13.5 15.5, 8 20.5 C2.5 15.5, 3 8, 8 1 Z" fill="#F97316" />
-                              <path d="M8 5 C11.5 10, 11.8 15.5, 8 19 C4.2 15.5, 4.5 10, 8 5 Z" fill="#FACC15" />
-                              <path d="M8 9.5 C9.8 12.8, 9.8 16, 8 18 C6.2 16, 6.2 12.8, 8 9.5 Z" fill="#FEF9C3" />
-                            </svg>
-                          </span>
-                          <svg viewBox="0 0 36 18" className="relative w-full h-3.5 overflow-visible">
-                            <defs>
-                              <linearGradient id="diyaBowlLeft" x1="0" y1="0" x2="0" y2="1">
-                                <stop offset="0%" stopColor="#D97706" />
-                                <stop offset="55%" stopColor="#92400E" />
-                                <stop offset="100%" stopColor="#451A03" />
-                              </linearGradient>
-                            </defs>
-                            <ellipse cx="18" cy="3.5" rx="11.5" ry="2.6" fill="#F59E0B" opacity="0.5" />
-                            <path
-                              d="M5 3.5 C7 12, 12 15, 18 15 C24 15, 29 12, 31 3.5 Q18 7.3 5 3.5 Z"
-                              fill="url(#diyaBowlLeft)"
-                              stroke="#FBBF24"
-                              strokeWidth="0.9"
+                        {/* Full-box side-by-side Mithun Rashi & Shree Dhan Lakshmi Yantra */}
+                        <div className="relative z-10 grid grid-cols-2 gap-1 sm:gap-1.5 w-full">
+                          {/* Mithun Rashi Panel */}
+                          <div className="relative aspect-square w-full rounded-lg overflow-hidden border border-amber-300/65 bg-[#091834] shadow-[0_0_12px_rgba(251,191,36,0.25)]">
+                            <img
+                              src={mithunRashiImg}
+                              alt="Mithun Rashi"
+                              decoding="async"
+                              className="kk-gpu-crest-float w-full h-full object-cover"
                             />
-                            <path
-                              d="M9.5 7 Q18 10 26.5 7"
-                              fill="none"
-                              stroke="#FCD34D"
-                              strokeWidth="0.8"
-                              strokeDasharray="1.5 2"
-                              opacity="0.8"
+                            <span
+                              aria-hidden="true"
+                              className="kk-gpu-nebula pointer-events-none absolute inset-0 bg-[radial-gradient(circle,rgba(251,191,36,0.16)_0%,transparent_68%)]"
                             />
-                          </svg>
-                        </span>
+                            <span
+                              aria-hidden="true"
+                              className="kk-gpu-twinkle pointer-events-none absolute left-1 top-1 text-[8px] leading-none text-amber-200"
+                            >
+                              ✦
+                            </span>
+                            <span
+                              aria-hidden="true"
+                              className="kk-gpu-twinkle-delay pointer-events-none absolute right-1 bottom-1 text-[8px] leading-none text-amber-200"
+                            >
+                              ✦
+                            </span>
+                          </div>
 
-                        {/* Left Crimson Hibiscus */}
-                        <span aria-hidden="true" className="kk-gpu-flower inline-flex items-center justify-center w-4 h-4 sm:w-5 sm:h-5 shrink-0">
-                          <svg viewBox="0 0 36 36" className="w-full h-full">
-                            <g transform="translate(18,18)">
-                              {[0, 72, 144, 216, 288].map((deg) => (
-                                <path
-                                  key={deg}
-                                  transform={`rotate(${deg})`}
-                                  d="M0 0 C-5 -6, -8.5 -13, 0 -15.5 C8.5 -13, 5 -6, 0 0 Z"
-                                  fill="#DC2626"
-                                  stroke="#7F1D1D"
-                                  strokeWidth="0.6"
-                                />
-                              ))}
-                              <circle cx="0" cy="0" r="3" fill="#7F1D1D" />
-                              <line x1="0" y1="0" x2="4" y2="-6" stroke="#FDE047" strokeWidth="1.2" strokeLinecap="round" />
-                              <circle cx="4.3" cy="-6.4" r="1.2" fill="#FACC15" />
-                              <circle cx="2" cy="-5" r="0.9" fill="#FDE047" />
-                            </g>
-                          </svg>
-                        </span>
-
-                        {/* Center Golden Title */}
-                        <span className="relative z-10 bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-black text-[17px] sm:text-[22px] leading-none tracking-wide py-0.5 drop-shadow-[0_0_8px_rgba(251,191,36,0.55)]">
-                          জয় মা তারা
-                        </span>
-
-                        {/* Right Crimson Hibiscus */}
-                        <span aria-hidden="true" className="kk-gpu-flower inline-flex items-center justify-center w-4 h-4 sm:w-5 sm:h-5 shrink-0">
-                          <svg viewBox="0 0 36 36" className="w-full h-full">
-                            <g transform="translate(18,18) scale(-1,1)">
-                              {[0, 72, 144, 216, 288].map((deg) => (
-                                <path
-                                  key={deg}
-                                  transform={`rotate(${deg})`}
-                                  d="M0 0 C-5 -6, -8.5 -13, 0 -15.5 C8.5 -13, 5 -6, 0 0 Z"
-                                  fill="#DC2626"
-                                  stroke="#7F1D1D"
-                                  strokeWidth="0.6"
-                                />
-                              ))}
-                              <circle cx="0" cy="0" r="3" fill="#7F1D1D" />
-                              <line x1="0" y1="0" x2="4" y2="-6" stroke="#FDE047" strokeWidth="1.2" strokeLinecap="round" />
-                              <circle cx="4.3" cy="-6.4" r="1.2" fill="#FACC15" />
-                              <circle cx="2" cy="-5" r="0.9" fill="#FDE047" />
-                            </g>
-                          </svg>
-                        </span>
-
-                        {/* Right Lit Clay Diya with GPU Flickering Flame */}
-                        <span aria-hidden="true" className="relative inline-flex items-end justify-center w-6 h-7 sm:w-7 sm:h-7 shrink-0">
-                          <span className="kk-gpu-nebula absolute -top-1 w-6 h-6 rounded-full bg-[radial-gradient(circle,rgba(251,191,36,0.5)_0%,transparent_70%)]" />
-                          <span className="kk-gpu-flame absolute top-[1px] w-3 h-4 origin-bottom">
-                            <svg viewBox="0 0 16 22" className="w-full h-full overflow-visible">
-                              <path d="M8 1 C13 8, 13.5 15.5, 8 20.5 C2.5 15.5, 3 8, 8 1 Z" fill="#F97316" />
-                              <path d="M8 5 C11.5 10, 11.8 15.5, 8 19 C4.2 15.5, 4.5 10, 8 5 Z" fill="#FACC15" />
-                              <path d="M8 9.5 C9.8 12.8, 9.8 16, 8 18 C6.2 16, 6.2 12.8, 8 9.5 Z" fill="#FEF9C3" />
-                            </svg>
-                          </span>
-                          <svg viewBox="0 0 36 18" className="relative w-full h-3.5 overflow-visible">
-                            <defs>
-                              <linearGradient id="diyaBowlRight" x1="0" y1="0" x2="0" y2="1">
-                                <stop offset="0%" stopColor="#D97706" />
-                                <stop offset="55%" stopColor="#92400E" />
-                                <stop offset="100%" stopColor="#451A03" />
-                              </linearGradient>
-                            </defs>
-                            <ellipse cx="18" cy="3.5" rx="11.5" ry="2.6" fill="#F59E0B" opacity="0.5" />
-                            <path
-                              d="M5 3.5 C7 12, 12 15, 18 15 C24 15, 29 12, 31 3.5 Q18 7.3 5 3.5 Z"
-                              fill="url(#diyaBowlRight)"
-                              stroke="#FBBF24"
-                              strokeWidth="0.9"
+                          {/* Shree Dhan Lakshmi Yantra Panel */}
+                          <div className="relative aspect-square w-full rounded-lg overflow-hidden border border-amber-300/65 bg-[#1b0e06] shadow-[0_0_12px_rgba(251,191,36,0.25)]">
+                            <img
+                              src={dhanlaxmiYantraImg}
+                              alt="Shree Dhan Lakshmi Yantra"
+                              decoding="async"
+                              className="kk-gpu-crest-float w-full h-full object-cover"
                             />
-                            <path
-                              d="M9.5 7 Q18 10 26.5 7"
-                              fill="none"
-                              stroke="#FCD34D"
-                              strokeWidth="0.8"
-                              strokeDasharray="1.5 2"
-                              opacity="0.8"
+                            <span
+                              aria-hidden="true"
+                              className="kk-gpu-nebula pointer-events-none absolute inset-0 bg-[radial-gradient(circle,rgba(251,191,36,0.18)_0%,transparent_68%)]"
                             />
-                          </svg>
-                        </span>
+                            <span
+                              aria-hidden="true"
+                              className="kk-gpu-twinkle-delay pointer-events-none absolute right-1 top-1 text-[8px] leading-none text-amber-200"
+                            >
+                              ✦
+                            </span>
+                            <span
+                              aria-hidden="true"
+                              className="kk-gpu-twinkle pointer-events-none absolute left-1 bottom-1 text-[8px] leading-none text-amber-200"
+                            >
+                              ✦
+                            </span>
+                          </div>
+                        </div>
                       </div>
                     </td>
                   </tr>
