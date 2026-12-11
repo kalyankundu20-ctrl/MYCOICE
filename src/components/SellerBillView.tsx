@@ -932,23 +932,11 @@ export const SellerBillView = memo(function SellerBillView({
                       </>
                     )}
                     <td className="px-1 sm:px-2 py-1 sm:py-1.5 text-center font-sans whitespace-nowrap align-middle">
-                      <motion.div
-                        animate={{
-                          boxShadow: [
-                            'inset 0 0 12px rgba(245,158,11,0.18), 0 2px 10px rgba(0,0,0,0.4)',
-                            'inset 0 0 18px rgba(251,191,36,0.34), 0 2px 14px rgba(245,158,11,0.28)',
-                            'inset 0 0 12px rgba(245,158,11,0.18), 0 2px 10px rgba(0,0,0,0.4)',
-                          ],
-                        }}
-                        transition={{ duration: 3, repeat: Infinity, ease: 'easeInOut' }}
-                        className="relative inline-flex items-center justify-center gap-1.5 sm:gap-2.5 w-full max-w-[270px] sm:max-w-[320px] rounded-xl border border-amber-400/60 bg-gradient-to-r from-[#091224] via-[#1E1324] to-[#091224] px-2.5 sm:px-4 py-1 sm:py-1.5 overflow-hidden"
-                      >
+                      <div className="relative inline-flex items-center justify-center gap-1.5 sm:gap-2.5 w-full max-w-[270px] sm:max-w-[320px] rounded-xl border border-amber-400/60 bg-gradient-to-r from-[#091224] via-[#1E1324] to-[#091224] px-2.5 sm:px-4 py-1 sm:py-1.5 overflow-hidden shadow-[inset_0_0_14px_rgba(251,191,36,0.22),0_2px_12px_rgba(0,0,0,0.45)]">
                         {/* Sweeping Golden Shimmer Beam */}
-                        <motion.span
+                        <span
                           aria-hidden="true"
-                          animate={{ x: ['-140%', '260%'] }}
-                          transition={{ duration: 3.6, repeat: Infinity, repeatDelay: 1.2, ease: 'easeInOut' }}
-                          className="pointer-events-none absolute inset-y-0 left-0 w-1/2 -skew-x-12 bg-gradient-to-r from-transparent via-amber-200/18 to-transparent"
+                          className="kk-gpu-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-amber-200/18 to-transparent"
                         />
 
                         {/* Inner ornate gold hairline frame */}
@@ -958,90 +946,53 @@ export const SellerBillView = memo(function SellerBillView({
                         />
 
                         {/* Left Rotating Mandala Corner Accent */}
-                        <motion.svg
+                        <svg
                           aria-hidden="true"
                           viewBox="0 0 36 36"
-                          animate={{ rotate: [0, 360] }}
-                          transition={{ duration: 24, repeat: Infinity, ease: 'linear' }}
-                          className="pointer-events-none absolute -left-2 top-1/2 -translate-y-1/2 w-8 h-8 text-amber-300/25"
+                          className="kk-gpu-spin-cw-slow pointer-events-none absolute -left-2 top-1/2 -translate-y-1/2 w-8 h-8 text-amber-300/25"
                           fill="none"
                         >
                           <circle cx="18" cy="18" r="14" stroke="currentColor" strokeWidth="0.9" strokeDasharray="2 2" />
                           <circle cx="18" cy="18" r="9" stroke="currentColor" strokeWidth="0.9" />
                           <circle cx="18" cy="18" r="4" stroke="currentColor" strokeWidth="0.8" />
-                        </motion.svg>
+                        </svg>
 
                         {/* Right Rotating Mandala Corner Accent */}
-                        <motion.svg
+                        <svg
                           aria-hidden="true"
                           viewBox="0 0 36 36"
-                          animate={{ rotate: [360, 0] }}
-                          transition={{ duration: 24, repeat: Infinity, ease: 'linear' }}
-                          className="pointer-events-none absolute -right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-amber-300/25"
+                          className="kk-gpu-spin-ccw pointer-events-none absolute -right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-amber-300/25"
                           fill="none"
                         >
                           <circle cx="18" cy="18" r="14" stroke="currentColor" strokeWidth="0.9" strokeDasharray="2 2" />
                           <circle cx="18" cy="18" r="9" stroke="currentColor" strokeWidth="0.9" />
                           <circle cx="18" cy="18" r="4" stroke="currentColor" strokeWidth="0.8" />
-                        </motion.svg>
+                        </svg>
 
                         {/* Twinkling Floating Golden Sparkles */}
-                        <motion.span
+                        <span
                           aria-hidden="true"
-                          animate={{ opacity: [0.25, 1, 0.25], scale: [0.7, 1.35, 0.7], y: [0, -2, 0] }}
-                          transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
-                          className="pointer-events-none absolute left-[24%] top-[3px] text-[8.5px] leading-none text-amber-200"
+                          className="kk-gpu-twinkle pointer-events-none absolute left-[24%] top-[3px] text-[8.5px] leading-none text-amber-200"
                         >
                           ✦
-                        </motion.span>
-                        <motion.span
+                        </span>
+                        <span
                           aria-hidden="true"
-                          animate={{ opacity: [1, 0.25, 1], scale: [1.3, 0.7, 1.3], y: [-1, 1, -1] }}
-                          transition={{ duration: 2.3, repeat: Infinity, ease: 'easeInOut' }}
-                          className="pointer-events-none absolute right-[24%] top-[3px] text-[8.5px] leading-none text-amber-200"
+                          className="kk-gpu-twinkle-delay pointer-events-none absolute right-[24%] top-[3px] text-[8.5px] leading-none text-amber-200"
                         >
                           ✦
-                        </motion.span>
-                        <motion.span
-                          aria-hidden="true"
-                          animate={{ opacity: [0.2, 0.95, 0.2], scale: [0.8, 1.25, 0.8] }}
-                          transition={{ duration: 2.5, repeat: Infinity, ease: 'easeInOut', delay: 0.4 }}
-                          className="pointer-events-none absolute left-[34%] bottom-[2px] text-[7.5px] leading-none text-amber-300/90"
-                        >
-                          ✦
-                        </motion.span>
-                        <motion.span
-                          aria-hidden="true"
-                          animate={{ opacity: [0.95, 0.2, 0.95], scale: [1.25, 0.8, 1.25] }}
-                          transition={{ duration: 2.5, repeat: Infinity, ease: 'easeInOut', delay: 0.4 }}
-                          className="pointer-events-none absolute right-[34%] bottom-[2px] text-[7.5px] leading-none text-amber-300/90"
-                        >
-                          ✦
-                        </motion.span>
+                        </span>
 
-                        {/* Left Lit Clay Diya with HTML-accelerated Flickering Flame */}
+                        {/* Left Lit Clay Diya with GPU Flickering Flame */}
                         <span aria-hidden="true" className="relative inline-flex items-end justify-center w-6 h-7 sm:w-7 sm:h-7 shrink-0">
-                          <motion.span
-                            animate={{ opacity: [0.4, 0.95, 0.45], scale: [0.85, 1.3, 0.9] }}
-                            transition={{ duration: 1.5, repeat: Infinity, ease: 'easeInOut' }}
-                            className="absolute top-0 w-5 h-5 rounded-full bg-amber-400/55 blur-[5px]"
-                          />
-                          <motion.span
-                            animate={{
-                              scaleY: [0.9, 1.24, 0.95, 1.16, 0.9],
-                              scaleX: [1.05, 0.9, 1.04, 0.94, 1.05],
-                              rotate: [-5, 5, -3, 4, -5],
-                              y: [0, -1, 0.5, -0.5, 0],
-                            }}
-                            transition={{ duration: 1.35, repeat: Infinity, ease: 'easeInOut' }}
-                            className="absolute top-[1px] w-3 h-4 origin-bottom"
-                          >
+                          <span className="kk-gpu-nebula absolute -top-1 w-6 h-6 rounded-full bg-[radial-gradient(circle,rgba(251,191,36,0.5)_0%,transparent_70%)]" />
+                          <span className="kk-gpu-flame absolute top-[1px] w-3 h-4 origin-bottom">
                             <svg viewBox="0 0 16 22" className="w-full h-full overflow-visible">
                               <path d="M8 1 C13 8, 13.5 15.5, 8 20.5 C2.5 15.5, 3 8, 8 1 Z" fill="#F97316" />
                               <path d="M8 5 C11.5 10, 11.8 15.5, 8 19 C4.2 15.5, 4.5 10, 8 5 Z" fill="#FACC15" />
                               <path d="M8 9.5 C9.8 12.8, 9.8 16, 8 18 C6.2 16, 6.2 12.8, 8 9.5 Z" fill="#FEF9C3" />
                             </svg>
-                          </motion.span>
+                          </span>
                           <svg viewBox="0 0 36 18" className="relative w-full h-3.5 overflow-visible">
                             <defs>
                               <linearGradient id="diyaBowlLeft" x1="0" y1="0" x2="0" y2="1">
@@ -1069,13 +1020,8 @@ export const SellerBillView = memo(function SellerBillView({
                         </span>
 
                         {/* Left Crimson Hibiscus */}
-                        <motion.span
-                          aria-hidden="true"
-                          animate={{ rotate: [8, -10, 8], scale: [0.96, 1.14, 0.96], y: [0, -1, 0] }}
-                          transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
-                          className="inline-flex items-center justify-center w-4 h-4 sm:w-5 sm:h-5 shrink-0"
-                        >
-                          <svg viewBox="0 0 36 36" className="w-full h-full drop-shadow-[0_1px_5px_rgba(220,38,38,0.65)]">
+                        <span aria-hidden="true" className="kk-gpu-flower inline-flex items-center justify-center w-4 h-4 sm:w-5 sm:h-5 shrink-0">
+                          <svg viewBox="0 0 36 36" className="w-full h-full">
                             <g transform="translate(18,18)">
                               {[0, 72, 144, 216, 288].map((deg) => (
                                 <path
@@ -1093,37 +1039,16 @@ export const SellerBillView = memo(function SellerBillView({
                               <circle cx="2" cy="-5" r="0.9" fill="#FDE047" />
                             </g>
                           </svg>
-                        </motion.span>
+                        </span>
 
-                        {/* Center Glowing Shimmering Golden Title */}
-                        <motion.span
-                          animate={{
-                            backgroundPosition: ['0% 50%', '200% 50%'],
-                            scale: [1, 1.045, 1],
-                            filter: [
-                              'drop-shadow(0 0 4px rgba(245,158,11,0.45))',
-                              'drop-shadow(0 0 12px rgba(251,191,36,0.95))',
-                              'drop-shadow(0 0 4px rgba(245,158,11,0.45))',
-                            ],
-                          }}
-                          transition={{
-                            backgroundPosition: { duration: 2.8, repeat: Infinity, ease: 'linear' },
-                            scale: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
-                            filter: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
-                          }}
-                          className="relative z-10 bg-gradient-to-r from-amber-200 via-yellow-100 via-amber-400 to-amber-200 bg-[length:200%_auto] bg-clip-text text-transparent font-black text-[17px] sm:text-[22px] leading-none tracking-wide py-0.5"
-                        >
+                        {/* Center Golden Title */}
+                        <span className="relative z-10 bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-black text-[17px] sm:text-[22px] leading-none tracking-wide py-0.5 drop-shadow-[0_0_8px_rgba(251,191,36,0.55)]">
                           জয় মা তারা
-                        </motion.span>
+                        </span>
 
                         {/* Right Crimson Hibiscus */}
-                        <motion.span
-                          aria-hidden="true"
-                          animate={{ rotate: [-8, 10, -8], scale: [0.96, 1.14, 0.96], y: [0, -1, 0] }}
-                          transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut', delay: 0.3 }}
-                          className="inline-flex items-center justify-center w-4 h-4 sm:w-5 sm:h-5 shrink-0"
-                        >
-                          <svg viewBox="0 0 36 36" className="w-full h-full drop-shadow-[0_1px_5px_rgba(220,38,38,0.65)]">
+                        <span aria-hidden="true" className="kk-gpu-flower inline-flex items-center justify-center w-4 h-4 sm:w-5 sm:h-5 shrink-0">
+                          <svg viewBox="0 0 36 36" className="w-full h-full">
                             <g transform="translate(18,18) scale(-1,1)">
                               {[0, 72, 144, 216, 288].map((deg) => (
                                 <path
@@ -1141,31 +1066,18 @@ export const SellerBillView = memo(function SellerBillView({
                               <circle cx="2" cy="-5" r="0.9" fill="#FDE047" />
                             </g>
                           </svg>
-                        </motion.span>
+                        </span>
 
-                        {/* Right Lit Clay Diya with HTML-accelerated Flickering Flame */}
+                        {/* Right Lit Clay Diya with GPU Flickering Flame */}
                         <span aria-hidden="true" className="relative inline-flex items-end justify-center w-6 h-7 sm:w-7 sm:h-7 shrink-0">
-                          <motion.span
-                            animate={{ opacity: [0.45, 0.95, 0.4], scale: [0.9, 1.3, 0.85] }}
-                            transition={{ duration: 1.5, repeat: Infinity, ease: 'easeInOut', delay: 0.45 }}
-                            className="absolute top-0 w-5 h-5 rounded-full bg-amber-400/55 blur-[5px]"
-                          />
-                          <motion.span
-                            animate={{
-                              scaleY: [0.9, 1.24, 0.95, 1.16, 0.9],
-                              scaleX: [1.05, 0.9, 1.04, 0.94, 1.05],
-                              rotate: [5, -5, 3, -4, 5],
-                              y: [0, -1, 0.5, -0.5, 0],
-                            }}
-                            transition={{ duration: 1.35, repeat: Infinity, ease: 'easeInOut', delay: 0.35 }}
-                            className="absolute top-[1px] w-3 h-4 origin-bottom"
-                          >
+                          <span className="kk-gpu-nebula absolute -top-1 w-6 h-6 rounded-full bg-[radial-gradient(circle,rgba(251,191,36,0.5)_0%,transparent_70%)]" />
+                          <span className="kk-gpu-flame absolute top-[1px] w-3 h-4 origin-bottom">
                             <svg viewBox="0 0 16 22" className="w-full h-full overflow-visible">
                               <path d="M8 1 C13 8, 13.5 15.5, 8 20.5 C2.5 15.5, 3 8, 8 1 Z" fill="#F97316" />
                               <path d="M8 5 C11.5 10, 11.8 15.5, 8 19 C4.2 15.5, 4.5 10, 8 5 Z" fill="#FACC15" />
                               <path d="M8 9.5 C9.8 12.8, 9.8 16, 8 18 C6.2 16, 6.2 12.8, 8 9.5 Z" fill="#FEF9C3" />
                             </svg>
-                          </motion.span>
+                          </span>
                           <svg viewBox="0 0 36 18" className="relative w-full h-3.5 overflow-visible">
                             <defs>
                               <linearGradient id="diyaBowlRight" x1="0" y1="0" x2="0" y2="1">
@@ -1191,7 +1103,7 @@ export const SellerBillView = memo(function SellerBillView({
                             />
                           </svg>
                         </span>
-                      </motion.div>
+                      </div>
                     </td>
                   </tr>
                 </tfoot>
@@ -1201,73 +1113,42 @@ export const SellerBillView = memo(function SellerBillView({
         </div>
       ) : null}
 
-      {/* BIG ANIMATED KALA JADU CREST BELOW BILL */}
+      {/* BIG ANIMATED KALA JADU CREST BELOW BILL (100% GPU-composited transform/opacity for 60fps mobile) */}
       {viewMode !== 'limit' && (
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-          className="relative rounded-2xl overflow-hidden border border-purple-400/35 bg-gradient-to-b from-slate-950 via-[#150c2b] to-slate-950 py-5 sm:py-6 px-3 flex items-center justify-center shadow-[0_12px_34px_rgba(88,28,135,0.34)] select-none"
-        >
+        <div className="relative rounded-2xl overflow-hidden border border-purple-400/35 bg-gradient-to-b from-slate-950 via-[#150c2b] to-slate-950 py-5 sm:py-6 px-3 flex items-center justify-center shadow-[0_12px_34px_rgba(88,28,135,0.34)] select-none">
           {/* Sweeping mystic shimmer */}
-          <motion.span
+          <span
             aria-hidden="true"
-            animate={{ x: ['-130%', '230%'] }}
-            transition={{ duration: 4.4, repeat: Infinity, repeatDelay: 1.6, ease: 'easeInOut' }}
-            className="pointer-events-none absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-purple-400/15 to-transparent skew-x-[-20deg]"
+            className="kk-gpu-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-purple-400/15 to-transparent"
           />
 
-          {/* Pulsing cosmic nebula glow behind seal */}
-          <motion.span
+          {/* Pulsing cosmic nebula glow behind seal (pure radial-gradient, zero Gaussian blur cost) */}
+          <span
             aria-hidden="true"
-            animate={{ scale: [0.92, 1.14, 0.92], opacity: [0.45, 0.88, 0.45] }}
-            transition={{ duration: 3.4, repeat: Infinity, ease: 'easeInOut' }}
-            className="pointer-events-none absolute w-72 h-72 sm:w-80 sm:h-80 rounded-full bg-radial from-purple-500/40 via-amber-400/14 to-transparent blur-2xl"
+            className="kk-gpu-nebula pointer-events-none absolute w-80 h-80 sm:w-96 sm:h-96 rounded-full bg-[radial-gradient(circle,rgba(168,85,247,0.36)_0%,rgba(251,191,36,0.12)_42%,transparent_72%)]"
           />
 
           {/* Twinkling mystic sparkles in corners */}
-          <motion.span
-            aria-hidden="true"
-            animate={{ opacity: [0.25, 1, 0.25], scale: [0.7, 1.25, 0.7] }}
-            transition={{ duration: 2.1, repeat: Infinity, ease: 'easeInOut' }}
-            className="pointer-events-none absolute left-[10%] top-5 text-purple-300 text-xs"
-          >
+          <span aria-hidden="true" className="kk-gpu-twinkle pointer-events-none absolute left-[10%] top-5 text-purple-300 text-xs">
             ✦
-          </motion.span>
-          <motion.span
-            aria-hidden="true"
-            animate={{ opacity: [0.2, 0.95, 0.2], scale: [0.75, 1.2, 0.75] }}
-            transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut', delay: 0.8 }}
-            className="pointer-events-none absolute right-[10%] top-5 text-amber-300 text-xs"
-          >
+          </span>
+          <span aria-hidden="true" className="kk-gpu-twinkle-delay pointer-events-none absolute right-[10%] top-5 text-amber-300 text-xs">
             ✦
-          </motion.span>
-          <motion.span
-            aria-hidden="true"
-            animate={{ opacity: [0.2, 0.9, 0.2], scale: [0.7, 1.15, 0.7] }}
-            transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut', delay: 1.3 }}
-            className="pointer-events-none absolute left-[12%] bottom-5 text-cyan-300 text-[11px]"
-          >
+          </span>
+          <span aria-hidden="true" className="kk-gpu-twinkle-delay pointer-events-none absolute left-[12%] bottom-5 text-cyan-300 text-[11px]">
             ✦
-          </motion.span>
-          <motion.span
-            aria-hidden="true"
-            animate={{ opacity: [0.25, 0.95, 0.25], scale: [0.75, 1.2, 0.75] }}
-            transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut', delay: 0.4 }}
-            className="pointer-events-none absolute right-[12%] bottom-5 text-purple-300 text-[11px]"
-          >
+          </span>
+          <span aria-hidden="true" className="kk-gpu-twinkle pointer-events-none absolute right-[12%] bottom-5 text-purple-300 text-[11px]">
             ✦
-          </motion.span>
+          </span>
 
           {/* Large Circular Arcane Seal containing Round Text + Big Kala Jadu Crest */}
           <div className="relative inline-flex items-center justify-center w-[292px] h-[292px] sm:w-[336px] sm:h-[336px]">
             {/* Outer continuously spinning purple & gold dashed rune rings */}
-            <motion.svg
+            <svg
               aria-hidden="true"
               viewBox="0 0 300 300"
-              animate={{ rotate: 360 }}
-              transition={{ duration: 26, repeat: Infinity, ease: 'linear' }}
-              className="pointer-events-none absolute inset-0 w-full h-full opacity-70"
+              className="kk-gpu-spin-cw-slow pointer-events-none absolute inset-0 w-full h-full opacity-70"
             >
               <circle
                 cx="150"
@@ -1287,24 +1168,10 @@ export const SellerBillView = memo(function SellerBillView({
                 strokeWidth="0.9"
                 strokeDasharray="2 10"
               />
-            </motion.svg>
+            </svg>
 
             {/* Continuously Rotating Circular Text Ring: 1ST PRIZE · 2ND PRIZE · 3RD PRIZE */}
-            <motion.div
-              animate={{
-                rotate: [0, 360],
-                filter: [
-                  'drop-shadow(0 0 5px rgba(192,132,252,0.55))',
-                  'drop-shadow(0 0 12px rgba(251,191,36,0.88))',
-                  'drop-shadow(0 0 5px rgba(192,132,252,0.55))',
-                ],
-              }}
-              transition={{
-                rotate: { duration: 20, repeat: Infinity, ease: 'linear' },
-                filter: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
-              }}
-              className="pointer-events-none absolute inset-0 w-full h-full z-20"
-            >
+            <div className="kk-gpu-spin-cw pointer-events-none absolute inset-0 w-full h-full z-20">
               <svg viewBox="0 0 300 300" className="w-full h-full overflow-visible">
                 <defs>
                   <path
@@ -1362,15 +1229,13 @@ export const SellerBillView = memo(function SellerBillView({
                   </textPath>
                 </text>
               </svg>
-            </motion.div>
+            </div>
 
             {/* Inner counter-rotating cyan arcane ring inside text track */}
-            <motion.svg
+            <svg
               aria-hidden="true"
               viewBox="0 0 300 300"
-              animate={{ rotate: -360 }}
-              transition={{ duration: 18, repeat: Infinity, ease: 'linear' }}
-              className="pointer-events-none absolute inset-0 w-full h-full opacity-55"
+              className="kk-gpu-spin-ccw pointer-events-none absolute inset-0 w-full h-full opacity-55"
             >
               <circle
                 cx="150"
@@ -1381,51 +1246,24 @@ export const SellerBillView = memo(function SellerBillView({
                 strokeWidth="1.1"
                 strokeDasharray="20 18 4 14"
               />
-            </motion.svg>
+            </svg>
 
             {/* Levitating Big Kala Jadu Crest + কারোর হবে না ribbon right below BLACK MAGIC */}
-            <motion.div
-              animate={{
-                y: [0, -5, 0],
-                scale: [1, 1.045, 1],
-                filter: [
-                  'drop-shadow(0 0 14px rgba(168,85,247,0.7)) drop-shadow(0 0 6px rgba(251,191,36,0.45))',
-                  'drop-shadow(0 0 26px rgba(192,132,252,0.98)) drop-shadow(0 0 14px rgba(251,191,36,0.8))',
-                  'drop-shadow(0 0 14px rgba(168,85,247,0.7)) drop-shadow(0 0 6px rgba(251,191,36,0.45))',
-                ],
-              }}
-              transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
-              className="relative z-10 w-[198px] h-[198px] sm:w-[232px] sm:h-[232px] flex items-center justify-center"
-            >
+            <div className="kk-gpu-crest-float relative z-10 w-[198px] h-[198px] sm:w-[232px] sm:h-[232px] flex items-center justify-center">
               <img
                 src={kalaJaduLogo}
                 alt="Kala Jadu Black Magic"
                 decoding="async"
-                className="w-full h-full object-contain -translate-y-2"
+                className="w-full h-full object-contain -translate-y-2 drop-shadow-[0_0_12px_rgba(168,85,247,0.7)]"
               />
-              <motion.div
-                animate={{
-                  scale: [1, 1.05, 1],
-                  boxShadow: [
-                    '0 2px 8px rgba(0,0,0,0.9), 0 0 8px rgba(168,85,247,0.5)',
-                    '0 2px 10px rgba(0,0,0,0.95), 0 0 15px rgba(251,191,36,0.85)',
-                    '0 2px 8px rgba(0,0,0,0.9), 0 0 8px rgba(168,85,247,0.5)',
-                  ],
-                }}
-                transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
-                className="absolute bottom-[1.5%] sm:bottom-[2%] left-1/2 -translate-x-1/2 px-3 py-[3px] rounded-md bg-gradient-to-r from-[#140826]/95 via-[#2a1149]/95 to-[#140826]/95 border border-amber-400/75 whitespace-nowrap"
-              >
-                <motion.span
-                  animate={{ backgroundPosition: ['0% 50%', '200% 50%'] }}
-                  transition={{ duration: 2.8, repeat: Infinity, ease: 'linear' }}
-                  className="block bg-gradient-to-r from-amber-200 via-yellow-100 via-amber-400 to-amber-200 bg-[length:200%_auto] bg-clip-text text-transparent font-black text-[11.5px] sm:text-[13px] leading-none tracking-wide"
-                >
+              <div className="absolute bottom-[1.5%] sm:bottom-[2%] left-1/2 -translate-x-1/2 px-3 py-[3px] rounded-md bg-gradient-to-r from-[#140826]/95 via-[#2a1149]/95 to-[#140826]/95 border border-amber-400/75 shadow-[0_2px_10px_rgba(0,0,0,0.9),0_0_12px_rgba(192,132,252,0.55)] whitespace-nowrap">
+                <span className="block bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-black text-[11.5px] sm:text-[13px] leading-none tracking-wide">
                   কারোর হবে না
-                </motion.span>
-              </motion.div>
-            </motion.div>
+                </span>
+              </div>
+            </div>
           </div>
-        </motion.div>
+        </div>
       )}
 
       {/* SEPARATE OVER-LIMIT (limit output > 10, e.g. M15, M20=61070) SECTION — Shown ONLY in Limit >10 tab */}
