@@ -1922,11 +1922,13 @@ export default function App() {
     sheetsHydratedOnceRef.current = true;
     const closeGuard = dayCloseGuardRef.current;
     const liveDate = latestStateRef.current.date;
-    const archivedClosedDates = new Set<string>(
-      (latestStateRef.current.history || [])
-        .filter((h) => Boolean(h?.date) && (!liveDate || h.date < liveDate))
-        .map((h) => h.date)
-    );
+    const archivedClosedSavedAtByDate = new Map<string, number>();
+    for (const h of latestStateRef.current.history || []) {
+      if (!h?.date || (liveDate && h.date >= liveDate)) continue;
+      const ms = h.savedAt ? Date.parse(h.savedAt) : 0;
+      const prevMs = archivedClosedSavedAtByDate.get(h.date) ?? 0;
+      archivedClosedSavedAtByDate.set(h.date, Number.isFinite(ms) && ms > prevMs ? ms : prevMs);
+    }
     const hasRealSheetSnapshotSinceClose = Boolean(
       closeGuard && sheetsSnapshotSeqRef.current > closeGuard.startedSheetsSeq
     );
@@ -1941,9 +1943,18 @@ export default function App() {
     for (const sheet of cloudSheets) {
       const isSubSheet = Boolean(sheet.parentMasterId);
 
-      // STRICT CLOSED-DATE GUARD: Never merge a sheet whose date is strictly older than liveDate
-      // and has ALREADY been closed & archived in Main Admin's Archive history!
-      if (sheet.date && liveDate && sheet.date < liveDate && archivedClosedDates.has(sheet.date)) {
+      // STRICT CLOSED-DATE GUARD: Ignore a sheet whose date is strictly older than liveDate
+      // and was ALREADY archived — UNLESS its server updatedAt is strictly >30s newer than
+      // the archived snapshot's savedAt (delayed mobile client tagged a brand-new upload with old date).
+      const closedAtMs =
+        sheet.date && liveDate && sheet.date < liveDate
+          ? archivedClosedSavedAtByDate.get(sheet.date)
+          : undefined;
+      const sheetUpdatedMsForDate = getFirestoreTimestampMs(sheet.updatedAt);
+      const isDelayedLiveEntryOnArchivedDate = Boolean(
+        closedAtMs !== undefined && closedAtMs > 0 && sheetUpdatedMsForDate > closedAtMs + 30_000
+      );
+      if (closedAtMs !== undefined && !isDelayedLiveEntryOnArchivedDate) {
         lastCloudSheetSigRef.current[sheet.partyId] = emptySig;
         if (isSubSheet) {
           const rootMaster =
@@ -3663,21 +3674,94 @@ export default function App() {
           parallelTasks.push(syncAdminAgencyState(currState));
 
           const sheetByPartyId = new Map(cloudSheetsRef.current.map((s) => [s.partyId, s]));
+          const manualArchivedSavedAtByDate = new Map<string, number>();
+          for (const h of currState.history || []) {
+            if (!h?.date || (currState.date && h.date >= currState.date)) continue;
+            const ms = h.savedAt ? Date.parse(h.savedAt) : 0;
+            const prevMs = manualArchivedSavedAtByDate.get(h.date) ?? 0;
+            manualArchivedSavedAtByDate.set(
+              h.date,
+              Number.isFinite(ms) && ms > prevMs ? ms : prevMs
+            );
+          }
           for (const party of directParties) {
             const sliced = manualSheetGrouped[party.partyId] || { '1PM': [], '6PM': [], '8PM': [] };
-            const clean1 = sanitizeSheetEntriesForCloud(sliced['1PM'], party.name);
-            const clean6 = sanitizeSheetEntriesForCloud(sliced['6PM'], party.name);
-            const clean8 = sanitizeSheetEntriesForCloud(sliced['8PM'], party.name);
-            const sig = serializeFullSheetCanonical(clean1, clean6, clean8);
+            const rawClean1 = sanitizeSheetEntriesForCloud(sliced['1PM'], party.name);
+            const rawClean6 = sanitizeSheetEntriesForCloud(sliced['6PM'], party.name);
+            const rawClean8 = sanitizeSheetEntriesForCloud(sliced['8PM'], party.name);
             const remoteSheet = sheetByPartyId.get(party.partyId);
-            const remoteSig = remoteSheet
-              ? serializeFullSheetCanonical(
-                  sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], party.name),
-                  sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], party.name),
-                  sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], party.name)
-                )
-              : '';
-            if (!remoteSheet || remoteSheet.date !== currState.date || remoteSig !== sig) {
+            const closedAtMs =
+              remoteSheet?.date && currState.date && remoteSheet.date < currState.date
+                ? manualArchivedSavedAtByDate.get(remoteSheet.date)
+                : undefined;
+            const remoteUpdatedMs = remoteSheet ? getFirestoreTimestampMs(remoteSheet.updatedAt) : 0;
+            const isRemoteClosedArchivedDate = Boolean(
+              closedAtMs !== undefined && !(closedAtMs > 0 && remoteUpdatedMs > closedAtMs + 30_000)
+            );
+            const preserveManualRemoteSellerRows = (
+              sid: SessionId,
+              localCleaned: TicketEntryRow[],
+              remoteRaw: TicketEntryRow[] | undefined
+            ): TicketEntryRow[] => {
+              if (
+                isRemoteClosedArchivedDate ||
+                dayCloseSyncingRef.current ||
+                dayCloseGuardRef.current?.pendingClearPartyIds.has(party.partyId)
+              ) {
+                return localCleaned;
+              }
+              const remSellerRows = sanitizeSheetEntriesForCloud(remoteRaw || [], party.name).filter(
+                (r) => !r.id.startsWith('admin::')
+              );
+              if (remSellerRows.length === 0) return localCleaned;
+              const localIds = new Set(localCleaned.map((r) => r.id));
+              const preserved: TicketEntryRow[] = [];
+              for (const remRow of remSellerRows) {
+                if (localIds.has(remRow.id)) continue;
+                if (
+                  adminExplicitlyDeletedSellerRowsRef.current.has(
+                    `${party.partyId}::${sid}::${remRow.id}`
+                  )
+                ) {
+                  continue;
+                }
+                preserved.push(remRow);
+              }
+              return preserved.length > 0 ? [...localCleaned, ...preserved] : localCleaned;
+            };
+            const clean1 = remoteSheet
+              ? preserveManualRemoteSellerRows('1PM', rawClean1, remoteSheet.entries1PM)
+              : rawClean1;
+            const clean6 = remoteSheet
+              ? preserveManualRemoteSellerRows('6PM', rawClean6, remoteSheet.entries6PM)
+              : rawClean6;
+            const clean8 = remoteSheet
+              ? preserveManualRemoteSellerRows('8PM', rawClean8, remoteSheet.entries8PM)
+              : rawClean8;
+            const sig = serializeFullSheetCanonical(clean1, clean6, clean8);
+            const rem1 = remoteSheet
+              ? sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], party.name)
+              : [];
+            const rem6 = remoteSheet
+              ? sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], party.name)
+              : [];
+            const rem8 = remoteSheet
+              ? sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], party.name)
+              : [];
+            const remoteSig = remoteSheet ? serializeFullSheetCanonical(rem1, rem6, rem8) : '';
+            const changedSessions: SessionId[] = [];
+            if (remoteSheet) {
+              if (serializeSheetEntriesCanonical(clean1) !== serializeSheetEntriesCanonical(rem1)) {
+                changedSessions.push('1PM');
+              }
+              if (serializeSheetEntriesCanonical(clean6) !== serializeSheetEntriesCanonical(rem6)) {
+                changedSessions.push('6PM');
+              }
+              if (serializeSheetEntriesCanonical(clean8) !== serializeSheetEntriesCanonical(rem8)) {
+                changedSessions.push('8PM');
+              }
+            }
+            if (!remoteSheet || remoteSheet.date !== currState.date || changedSessions.length > 0) {
               lastCloudSheetSigRef.current[party.partyId] = sig;
               lastAdminPushSigRef.current[party.partyId] = sig;
               inFlightPartyPushSigRef.current[party.partyId] = sig;
@@ -3689,7 +3773,8 @@ export default function App() {
                   clean1,
                   clean6,
                   clean8,
-                  Boolean(remoteSheet)
+                  Boolean(remoteSheet),
+                  remoteSheet ? changedSessions : undefined
                 )
                   .catch((err) => {
                     if (remoteSig) {
@@ -4223,11 +4308,18 @@ export default function App() {
       if (!party) return;
 
       const remoteSheet = cloudSheetsRef.current.find((s) => s.partyId === party.partyId);
+      const archivedMatchForRemoteDate =
+        remoteSheet?.date && liveState.date && remoteSheet.date < liveState.date
+          ? (liveState.history || []).filter((h) => h.date === remoteSheet.date)
+          : [];
+      const archivedMaxSavedAtMs = archivedMatchForRemoteDate.reduce((maxMs, h) => {
+        const ms = h.savedAt ? Date.parse(h.savedAt) : 0;
+        return Number.isFinite(ms) && ms > maxMs ? ms : maxMs;
+      }, 0);
+      const remoteSheetUpdatedMs = remoteSheet ? getFirestoreTimestampMs(remoteSheet.updatedAt) : 0;
       const isRemoteClosedArchivedDate = Boolean(
-        remoteSheet?.date &&
-          liveState.date &&
-          remoteSheet.date < liveState.date &&
-          (liveState.history || []).some((h) => h.date === remoteSheet.date)
+        archivedMatchForRemoteDate.length > 0 &&
+          !(archivedMaxSavedAtMs > 0 && remoteSheetUpdatedMs > archivedMaxSavedAtMs + 30_000)
       );
       const remoteHasExistingRows = Boolean(
         remoteSheet &&
@@ -4437,19 +4529,26 @@ export default function App() {
       }
     };
 
-    const currArchivedClosedDates = new Set<string>(
-      (currState.history || [])
-        .filter((h) => Boolean(h?.date) && (!currState.date || h.date < currState.date))
-        .map((h) => h.date)
-    );
+    const currArchivedClosedSavedAtByDate = new Map<string, number>();
+    for (const h of currState.history || []) {
+      if (!h?.date || (currState.date && h.date >= currState.date)) continue;
+      const ms = h.savedAt ? Date.parse(h.savedAt) : 0;
+      const prevMs = currArchivedClosedSavedAtByDate.get(h.date) ?? 0;
+      currArchivedClosedSavedAtByDate.set(
+        h.date,
+        Number.isFinite(ms) && ms > prevMs ? ms : prevMs
+      );
+    }
 
     for (const party of directParties) {
       const remoteSheet = cloudSheetsByPartyId.get(party.partyId);
+      const closedAtMs =
+        remoteSheet?.date && currState.date && remoteSheet.date < currState.date
+          ? currArchivedClosedSavedAtByDate.get(remoteSheet.date)
+          : undefined;
+      const remoteSheetUpdatedMs = remoteSheet ? getFirestoreTimestampMs(remoteSheet.updatedAt) : 0;
       const isRemoteClosedArchivedDate = Boolean(
-        remoteSheet?.date &&
-          currState.date &&
-          remoteSheet.date < currState.date &&
-          currArchivedClosedDates.has(remoteSheet.date)
+        closedAtMs !== undefined && !(closedAtMs > 0 && remoteSheetUpdatedMs > closedAtMs + 30_000)
       );
 
       const sliced = grouped[party.partyId];
