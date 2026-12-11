@@ -1072,7 +1072,7 @@ export const SellerBillView = memo(function SellerBillView({
                           aria-hidden="true"
                           animate={{ rotate: [8, -10, 8], scale: [0.96, 1.14, 0.96], y: [0, -1, 0] }}
                           transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
-                          className="inline-flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 shrink-0"
+                          className="inline-flex items-center justify-center w-4 h-4 sm:w-5 sm:h-5 shrink-0"
                         >
                           <svg viewBox="0 0 36 36" className="w-full h-full drop-shadow-[0_1px_5px_rgba(220,38,38,0.65)]">
                             <g transform="translate(18,18)">
@@ -1094,33 +1094,54 @@ export const SellerBillView = memo(function SellerBillView({
                           </svg>
                         </motion.span>
 
-                        {/* Center Glowing Shimmering Golden Title */}
-                        <motion.span
-                          animate={{
-                            backgroundPosition: ['0% 50%', '200% 50%'],
-                            scale: [1, 1.045, 1],
-                            filter: [
-                              'drop-shadow(0 0 4px rgba(245,158,11,0.45))',
-                              'drop-shadow(0 0 12px rgba(251,191,36,0.95))',
-                              'drop-shadow(0 0 4px rgba(245,158,11,0.45))',
-                            ],
-                          }}
-                          transition={{
-                            backgroundPosition: { duration: 2.8, repeat: Infinity, ease: 'linear' },
-                            scale: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
-                            filter: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
-                          }}
-                          className="relative z-10 bg-gradient-to-r from-amber-200 via-yellow-100 via-amber-400 to-amber-200 bg-[length:200%_auto] bg-clip-text text-transparent font-black text-[16.5px] sm:text-[21px] leading-none tracking-wide py-0.5"
-                        >
-                          জয় মা তারা
-                        </motion.span>
+                        {/* Center Kala Jadu Emblem + Glowing Shimmering Golden Title */}
+                        <span className="relative z-10 inline-flex items-center justify-center gap-1 sm:gap-1.5">
+                          <motion.span
+                            animate={{
+                              scale: [1, 1.07, 1],
+                              boxShadow: [
+                                '0 0 6px rgba(168,85,247,0.6), 0 0 3px rgba(251,191,36,0.55)',
+                                '0 0 13px rgba(192,132,252,0.95), 0 0 8px rgba(251,191,36,0.85)',
+                                '0 0 6px rgba(168,85,247,0.6), 0 0 3px rgba(251,191,36,0.55)',
+                              ],
+                            }}
+                            transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
+                            className="inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-white p-[1px] ring-1 ring-amber-400/90 overflow-hidden shrink-0"
+                          >
+                            <img
+                              src="/assets/aistudio/IMG_1357_35f55733.png"
+                              alt="Kala Jadu"
+                              className="w-full h-full object-contain scale-[1.15] rounded-full"
+                            />
+                          </motion.span>
+
+                          <motion.span
+                            animate={{
+                              backgroundPosition: ['0% 50%', '200% 50%'],
+                              scale: [1, 1.045, 1],
+                              filter: [
+                                'drop-shadow(0 0 4px rgba(245,158,11,0.45))',
+                                'drop-shadow(0 0 12px rgba(251,191,36,0.95))',
+                                'drop-shadow(0 0 4px rgba(245,158,11,0.45))',
+                              ],
+                            }}
+                            transition={{
+                              backgroundPosition: { duration: 2.8, repeat: Infinity, ease: 'linear' },
+                              scale: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+                              filter: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+                            }}
+                            className="bg-gradient-to-r from-amber-200 via-yellow-100 via-amber-400 to-amber-200 bg-[length:200%_auto] bg-clip-text text-transparent font-black text-[15px] sm:text-[20px] leading-none tracking-wide py-0.5"
+                          >
+                            জয় মা তারা
+                          </motion.span>
+                        </span>
 
                         {/* Right Crimson Hibiscus */}
                         <motion.span
                           aria-hidden="true"
                           animate={{ rotate: [-8, 10, -8], scale: [0.96, 1.14, 0.96], y: [0, -1, 0] }}
                           transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut', delay: 0.3 }}
-                          className="inline-flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 shrink-0"
+                          className="inline-flex items-center justify-center w-4 h-4 sm:w-5 sm:h-5 shrink-0"
                         >
                           <svg viewBox="0 0 36 36" className="w-full h-full drop-shadow-[0_1px_5px_rgba(220,38,38,0.65)]">
                             <g transform="translate(18,18) scale(-1,1)">
