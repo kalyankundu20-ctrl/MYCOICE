@@ -933,68 +933,57 @@ export const SellerBillView = memo(function SellerBillView({
                         <td className="px-2 sm:px-2.5 py-2 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">{formatINR(totals.rate)}</td>
                       </>
                     )}
-                    <td className="px-1 sm:px-1.5 py-1 sm:py-1.5 text-center font-sans whitespace-nowrap align-middle">
-                      <div className="relative w-full rounded-xl border border-amber-400/70 bg-gradient-to-r from-[#071128] via-[#131936] to-[#1d1007] p-1 sm:p-1.5 overflow-hidden shadow-[inset_0_0_16px_rgba(251,191,36,0.28),0_4px_14px_rgba(0,0,0,0.5)]">
-                        {/* Sweeping Golden Shimmer Beam across full box */}
+                    <td className="px-1 sm:px-2 py-1 sm:py-1.5 text-center font-sans whitespace-nowrap align-middle">
+                      <div className="relative inline-flex items-center justify-between gap-1.5 sm:gap-2.5 w-full max-w-[270px] sm:max-w-[320px] h-9 sm:h-10 rounded-xl border border-amber-400/65 bg-gradient-to-r from-[#071128] via-[#151733] to-[#1d1007] px-1.5 sm:px-2.5 overflow-hidden shadow-[inset_0_0_14px_rgba(251,191,36,0.24),0_2px_12px_rgba(0,0,0,0.45)]">
+                        {/* Sweeping Golden Shimmer Beam */}
                         <span
                           aria-hidden="true"
                           className="kk-gpu-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/2 z-20 bg-gradient-to-r from-transparent via-amber-200/20 to-transparent"
                         />
 
-                        {/* Full-box side-by-side Mithun Rashi & Shree Dhan Lakshmi Yantra */}
-                        <div className="relative z-10 grid grid-cols-2 gap-1 sm:gap-1.5 w-full">
-                          {/* Mithun Rashi Panel */}
-                          <div className="relative aspect-square w-full rounded-lg overflow-hidden border border-amber-300/65 bg-[#091834] shadow-[0_0_12px_rgba(251,191,36,0.25)]">
+                        {/* Inner ornate gold hairline frame */}
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-[2px] rounded-[9px] border border-amber-300/25"
+                        />
+
+                        {/* Left: Mithun Rashi Medallion + Title */}
+                        <span className="relative z-10 inline-flex items-center gap-1.5 min-w-0">
+                          <span className="relative inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-full overflow-hidden ring-1 ring-amber-300/80 bg-[#091834] shrink-0">
                             <img
                               src={mithunRashiImg}
                               alt="Mithun Rashi"
                               decoding="async"
-                              className="kk-gpu-crest-float w-full h-full object-cover"
+                              className="kk-gpu-spin-cw-slow w-full h-full object-cover scale-[1.08]"
                             />
-                            <span
-                              aria-hidden="true"
-                              className="kk-gpu-nebula pointer-events-none absolute inset-0 bg-[radial-gradient(circle,rgba(251,191,36,0.16)_0%,transparent_68%)]"
-                            />
-                            <span
-                              aria-hidden="true"
-                              className="kk-gpu-twinkle pointer-events-none absolute left-1 top-1 text-[8px] leading-none text-amber-200"
-                            >
-                              ✦
-                            </span>
-                            <span
-                              aria-hidden="true"
-                              className="kk-gpu-twinkle-delay pointer-events-none absolute right-1 bottom-1 text-[8px] leading-none text-amber-200"
-                            >
-                              ✦
-                            </span>
-                          </div>
+                          </span>
+                          <span className="bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-extrabold text-[11px] sm:text-[12.5px] leading-none tracking-tight">
+                            मिथुन राशि
+                          </span>
+                        </span>
 
-                          {/* Shree Dhan Lakshmi Yantra Panel */}
-                          <div className="relative aspect-square w-full rounded-lg overflow-hidden border border-amber-300/65 bg-[#1b0e06] shadow-[0_0_12px_rgba(251,191,36,0.25)]">
+                        {/* Center Sparkle Divider */}
+                        <span
+                          aria-hidden="true"
+                          className="kk-gpu-twinkle relative z-10 text-amber-300 text-[10px] leading-none shrink-0"
+                        >
+                          ✦
+                        </span>
+
+                        {/* Right: Dhanlaxmi Yantra Title + Plaque */}
+                        <span className="relative z-10 inline-flex items-center gap-1.5 min-w-0">
+                          <span className="bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-extrabold text-[11px] sm:text-[12.5px] leading-none tracking-tight">
+                            धनलक्ष्मी यन्त्रम्
+                          </span>
+                          <span className="relative inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-md overflow-hidden ring-1 ring-amber-300/80 bg-[#1b0e06] shrink-0">
                             <img
                               src={dhanlaxmiYantraImg}
                               alt="Shree Dhan Lakshmi Yantra"
                               decoding="async"
                               className="kk-gpu-crest-float w-full h-full object-cover"
                             />
-                            <span
-                              aria-hidden="true"
-                              className="kk-gpu-nebula pointer-events-none absolute inset-0 bg-[radial-gradient(circle,rgba(251,191,36,0.18)_0%,transparent_68%)]"
-                            />
-                            <span
-                              aria-hidden="true"
-                              className="kk-gpu-twinkle-delay pointer-events-none absolute right-1 top-1 text-[8px] leading-none text-amber-200"
-                            >
-                              ✦
-                            </span>
-                            <span
-                              aria-hidden="true"
-                              className="kk-gpu-twinkle pointer-events-none absolute left-1 bottom-1 text-[8px] leading-none text-amber-200"
-                            >
-                              ✦
-                            </span>
-                          </div>
-                        </div>
+                          </span>
+                        </span>
                       </div>
                     </td>
                   </tr>
