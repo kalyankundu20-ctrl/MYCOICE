@@ -1289,28 +1289,31 @@ export const SellerBillView = memo(function SellerBillView({
               />
             </motion.svg>
 
-            {/* Circular Animated Text Ring INSIDE the Seal */}
+            {/* Continuously Rotating Circular Text Ring: 1ST PRIZE · 2ND PRIZE · 3RD PRIZE */}
             <motion.div
               animate={{
-                rotate: [-4.5, 4.5, -4.5],
+                rotate: [0, 360],
                 filter: [
                   'drop-shadow(0 0 5px rgba(192,132,252,0.55))',
-                  'drop-shadow(0 0 11px rgba(251,191,36,0.85))',
+                  'drop-shadow(0 0 12px rgba(251,191,36,0.88))',
                   'drop-shadow(0 0 5px rgba(192,132,252,0.55))',
                 ],
               }}
               transition={{
-                rotate: { duration: 5.5, repeat: Infinity, ease: 'easeInOut' },
+                rotate: { duration: 20, repeat: Infinity, ease: 'linear' },
                 filter: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
               }}
               className="pointer-events-none absolute inset-0 w-full h-full z-20"
             >
-              {/* Top Curved Arc Text: 1ST PRIZE · 2ND PRIZE · 3RD PRIZE */}
               <svg viewBox="0 0 300 300" className="w-full h-full overflow-visible">
                 <defs>
                   <path
                     id="kalaJaduTopPrizeArc"
-                    d="M 24,150 A 126,126 0 1,1 276,150"
+                    d="M 25.5,150 A 124.5,124.5 0 1,1 274.5,150"
+                  />
+                  <path
+                    id="kalaJaduBottomPrizeArc"
+                    d="M 274.5,150 A 124.5,124.5 0 1,1 25.5,150"
                   />
                   <linearGradient id="kalaJaduPrizeTextGrad" x1="0%" y1="0%" x2="100%" y2="0%">
                     <stop offset="0%" stopColor="#FDE68A" />
@@ -1326,7 +1329,7 @@ export const SellerBillView = memo(function SellerBillView({
                   r="138"
                   fill="none"
                   stroke="#A855F7"
-                  strokeOpacity="0.35"
+                  strokeOpacity="0.38"
                   strokeWidth="1"
                 />
                 <circle
@@ -1335,43 +1338,30 @@ export const SellerBillView = memo(function SellerBillView({
                   r="111"
                   fill="none"
                   stroke="#F59E0B"
-                  strokeOpacity="0.32"
+                  strokeOpacity="0.34"
                   strokeWidth="1"
                 />
                 <text
                   fill="url(#kalaJaduPrizeTextGrad)"
-                  fontSize="12.5"
+                  fontSize="12"
                   fontWeight="800"
-                  letterSpacing="1.5"
+                  letterSpacing="1.6"
                 >
                   <textPath href="#kalaJaduTopPrizeArc" startOffset="50%" textAnchor="middle">
                     ✦ 1ST PRIZE · 2ND PRIZE · 3RD PRIZE ✦
                   </textPath>
                 </text>
+                <text
+                  fill="url(#kalaJaduPrizeTextGrad)"
+                  fontSize="12"
+                  fontWeight="800"
+                  letterSpacing="1.6"
+                >
+                  <textPath href="#kalaJaduBottomPrizeArc" startOffset="50%" textAnchor="middle">
+                    ✦ 1ST PRIZE · 2ND PRIZE · 3RD PRIZE ✦
+                  </textPath>
+                </text>
               </svg>
-
-              {/* Bottom Curved Bengali Words inside the Circular Ring (compact, matching BLACK MAGIC scale; native word spans preserve ligatures on iOS) */}
-              <span
-                aria-hidden="true"
-                className="absolute left-[31.8%] top-[87.3%] -translate-x-1/2 -translate-y-1/2 rotate-[26deg] text-amber-300/90 text-[10px] sm:text-[11px] leading-none"
-              >
-                ✦
-              </span>
-              <span className="absolute left-[39.3%] top-[90.1%] -translate-x-1/2 -translate-y-1/2 rotate-[15deg] bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-extrabold text-[13px] sm:text-[15px] leading-none tracking-wide whitespace-nowrap">
-                কারোর
-              </span>
-              <span className="absolute left-[50.7%] top-[91.5%] -translate-x-1/2 -translate-y-1/2 -rotate-[1deg] bg-gradient-to-r from-amber-100 via-fuchsia-200 to-amber-200 bg-clip-text text-transparent font-extrabold text-[13px] sm:text-[15px] leading-none tracking-wide whitespace-nowrap">
-                হবে
-              </span>
-              <span className="absolute left-[59.0%] top-[90.5%] -translate-x-1/2 -translate-y-1/2 -rotate-[12deg] bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-extrabold text-[13px] sm:text-[15px] leading-none tracking-wide whitespace-nowrap">
-                না
-              </span>
-              <span
-                aria-hidden="true"
-                className="absolute left-[65.9%] top-[88.3%] -translate-x-1/2 -translate-y-1/2 -rotate-[22deg] text-amber-300/90 text-[10px] sm:text-[11px] leading-none"
-              >
-                ✦
-              </span>
             </motion.div>
 
             {/* Inner counter-rotating cyan arcane ring inside text track */}
@@ -1393,7 +1383,7 @@ export const SellerBillView = memo(function SellerBillView({
               />
             </motion.svg>
 
-            {/* Levitating Big Kala Jadu Crest inside the Seal */}
+            {/* Levitating Big Kala Jadu Crest + কারোর হবে না ribbon right below BLACK MAGIC */}
             <motion.div
               animate={{
                 y: [0, -5, 0],
@@ -1411,8 +1401,28 @@ export const SellerBillView = memo(function SellerBillView({
                 src={kalaJaduLogo}
                 alt="Kala Jadu Black Magic"
                 decoding="async"
-                className="w-full h-full object-contain"
+                className="w-full h-full object-contain -translate-y-2"
               />
+              <motion.div
+                animate={{
+                  scale: [1, 1.05, 1],
+                  boxShadow: [
+                    '0 2px 8px rgba(0,0,0,0.9), 0 0 8px rgba(168,85,247,0.5)',
+                    '0 2px 10px rgba(0,0,0,0.95), 0 0 15px rgba(251,191,36,0.85)',
+                    '0 2px 8px rgba(0,0,0,0.9), 0 0 8px rgba(168,85,247,0.5)',
+                  ],
+                }}
+                transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
+                className="absolute bottom-[1.5%] sm:bottom-[2%] left-1/2 -translate-x-1/2 px-3 py-[3px] rounded-md bg-gradient-to-r from-[#140826]/95 via-[#2a1149]/95 to-[#140826]/95 border border-amber-400/75 whitespace-nowrap"
+              >
+                <motion.span
+                  animate={{ backgroundPosition: ['0% 50%', '200% 50%'] }}
+                  transition={{ duration: 2.8, repeat: Infinity, ease: 'linear' }}
+                  className="block bg-gradient-to-r from-amber-200 via-yellow-100 via-amber-400 to-amber-200 bg-[length:200%_auto] bg-clip-text text-transparent font-black text-[11.5px] sm:text-[13px] leading-none tracking-wide"
+                >
+                  কারোর হবে না
+                </motion.span>
+              </motion.div>
             </motion.div>
           </div>
         </motion.div>
