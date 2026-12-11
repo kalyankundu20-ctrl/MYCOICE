@@ -1170,17 +1170,13 @@ export const SellerBillView = memo(function SellerBillView({
               />
             </svg>
 
-            {/* Continuously Rotating Circular Text Ring: 1ST PRIZE · 2ND PRIZE · 3RD PRIZE */}
+            {/* Continuously Rotating Circular Text Ring: English on one half, Bengali on the other */}
             <div className="kk-gpu-spin-cw pointer-events-none absolute inset-0 w-full h-full z-20">
               <svg viewBox="0 0 300 300" className="w-full h-full overflow-visible">
                 <defs>
                   <path
                     id="kalaJaduTopPrizeArc"
                     d="M 25.5,150 A 124.5,124.5 0 1,1 274.5,150"
-                  />
-                  <path
-                    id="kalaJaduBottomPrizeArc"
-                    d="M 274.5,150 A 124.5,124.5 0 1,1 25.5,150"
                   />
                   <linearGradient id="kalaJaduPrizeTextGrad" x1="0%" y1="0%" x2="100%" y2="0%">
                     <stop offset="0%" stopColor="#FDE68A" />
@@ -1218,17 +1214,39 @@ export const SellerBillView = memo(function SellerBillView({
                     ✦ 1ST PRIZE · 2ND PRIZE · 3RD PRIZE ✦
                   </textPath>
                 </text>
-                <text
-                  fill="url(#kalaJaduPrizeTextGrad)"
-                  fontSize="12"
-                  fontWeight="800"
-                  letterSpacing="1.6"
-                >
-                  <textPath href="#kalaJaduBottomPrizeArc" startOffset="50%" textAnchor="middle">
-                    ✦ 1ST PRIZE · 2ND PRIZE · 3RD PRIZE ✦
-                  </textPath>
-                </text>
               </svg>
+
+              {/* Second half of rotating circular ring in Bengali (native word spans preserve conjuncts on iOS) */}
+              <span aria-hidden="true" className="absolute left-[89.7%] top-[62.1%] -translate-x-1/2 -translate-y-1/2 rotate-[107deg] text-amber-300 text-[10px] leading-none">
+                ✦
+              </span>
+              <span className="absolute left-[85.6%] top-[71.4%] -translate-x-1/2 -translate-y-1/2 rotate-[121deg] text-amber-200 font-extrabold text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+                প্রথম
+              </span>
+              <span className="absolute left-[76.1%] top-[82.3%] -translate-x-1/2 -translate-y-1/2 rotate-[141deg] text-amber-300 font-extrabold text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+                পুরস্কার
+              </span>
+              <span aria-hidden="true" className="absolute left-[67.5%] top-[87.6%] -translate-x-1/2 -translate-y-1/2 rotate-[155deg] text-cyan-300 font-bold text-[12px] leading-none">
+                ·
+              </span>
+              <span className="absolute left-[57.9%] top-[90.7%] -translate-x-1/2 -translate-y-1/2 rotate-[169deg] text-cyan-200 font-extrabold text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+                দ্বিতীয়
+              </span>
+              <span className="absolute left-[42.8%] top-[90.9%] -translate-x-1/2 -translate-y-1/2 rotate-[190deg] text-sky-200 font-extrabold text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+                পুরস্কার
+              </span>
+              <span aria-hidden="true" className="absolute left-[32.5%] top-[87.6%] -translate-x-1/2 -translate-y-1/2 rotate-[205deg] text-purple-300 font-bold text-[12px] leading-none">
+                ·
+              </span>
+              <span className="absolute left-[23.9%] top-[82.3%] -translate-x-1/2 -translate-y-1/2 rotate-[219deg] text-purple-200 font-extrabold text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+                তৃতীয়
+              </span>
+              <span className="absolute left-[14.4%] top-[71.4%] -translate-x-1/2 -translate-y-1/2 rotate-[239deg] text-amber-200 font-extrabold text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
+                পুরস্কার
+              </span>
+              <span aria-hidden="true" className="absolute left-[9.9%] top-[60.7%] -translate-x-1/2 -translate-y-1/2 rotate-[255deg] text-amber-300 text-[10px] leading-none">
+                ✦
+              </span>
             </div>
 
             {/* Inner counter-rotating cyan arcane ring inside text track */}
