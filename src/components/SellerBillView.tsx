@@ -1350,15 +1350,27 @@ export const SellerBillView = memo(function SellerBillView({
                 </text>
               </svg>
 
-              {/* Bottom Curved Bengali Words inside the Circular Ring (native word spans preserve ligatures on iOS) */}
-              <span className="absolute left-[30.5%] top-[86.6%] -translate-x-1/2 -translate-y-1/2 rotate-[26deg] bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-black text-[18px] sm:text-[21px] leading-none tracking-wide whitespace-nowrap">
+              {/* Bottom Curved Bengali Words inside the Circular Ring (compact, matching BLACK MAGIC scale; native word spans preserve ligatures on iOS) */}
+              <span
+                aria-hidden="true"
+                className="absolute left-[31.8%] top-[87.3%] -translate-x-1/2 -translate-y-1/2 rotate-[26deg] text-amber-300/90 text-[10px] sm:text-[11px] leading-none"
+              >
+                ✦
+              </span>
+              <span className="absolute left-[39.3%] top-[90.1%] -translate-x-1/2 -translate-y-1/2 rotate-[15deg] bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-extrabold text-[13px] sm:text-[15px] leading-none tracking-wide whitespace-nowrap">
                 কারোর
               </span>
-              <span className="absolute left-1/2 top-[91.5%] -translate-x-1/2 -translate-y-1/2 bg-gradient-to-r from-amber-100 via-fuchsia-200 to-amber-200 bg-clip-text text-transparent font-black text-[18px] sm:text-[21px] leading-none tracking-wide whitespace-nowrap">
+              <span className="absolute left-[50.7%] top-[91.5%] -translate-x-1/2 -translate-y-1/2 -rotate-[1deg] bg-gradient-to-r from-amber-100 via-fuchsia-200 to-amber-200 bg-clip-text text-transparent font-extrabold text-[13px] sm:text-[15px] leading-none tracking-wide whitespace-nowrap">
                 হবে
               </span>
-              <span className="absolute left-[66.2%] top-[88.2%] -translate-x-1/2 -translate-y-1/2 -rotate-[22deg] bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-black text-[18px] sm:text-[21px] leading-none tracking-wide whitespace-nowrap">
+              <span className="absolute left-[59.0%] top-[90.5%] -translate-x-1/2 -translate-y-1/2 -rotate-[12deg] bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-extrabold text-[13px] sm:text-[15px] leading-none tracking-wide whitespace-nowrap">
                 না
+              </span>
+              <span
+                aria-hidden="true"
+                className="absolute left-[65.9%] top-[88.3%] -translate-x-1/2 -translate-y-1/2 -rotate-[22deg] text-amber-300/90 text-[10px] sm:text-[11px] leading-none"
+              >
+                ✦
               </span>
             </motion.div>
 
