@@ -952,6 +952,12 @@ a[role="button"]:active {
   will-change: opacity;
 }
 
+.kk-gpu-yantra-breathe {
+  animation: kkGpuYantraBreathe 3.2s ease-in-out infinite;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
 @keyframes kkGpuSpinCW {
   from {
     transform: translate3d(0, 0, 0) rotate(0deg);
@@ -1045,6 +1051,15 @@ a[role="button"]:active {
   }
 }
 
+@keyframes kkGpuYantraBreathe {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, 0, 0) scale(1.065);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .kk-tab-enter,
   .kk-modal-in,
@@ -1067,6 +1082,7 @@ a[role="button"]:active {
   .kk-gpu-flame,
   .kk-gpu-flower,
   .kk-gpu-ring-pulse,
+  .kk-gpu-yantra-breathe,
   html[data-kk-theme="aurora-live"] .kk-kpi-net::after {
     animation: none !important;
     transition: none !important;
