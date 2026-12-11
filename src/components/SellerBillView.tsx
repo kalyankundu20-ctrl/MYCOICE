@@ -1207,7 +1207,7 @@ export const SellerBillView = memo(function SellerBillView({
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-          className="relative rounded-2xl overflow-hidden border border-purple-400/35 bg-gradient-to-b from-slate-950 via-[#150c2b] to-slate-950 py-5 sm:py-6 px-4 flex flex-col items-center justify-center gap-2.5 shadow-[0_12px_34px_rgba(88,28,135,0.32)] select-none"
+          className="relative rounded-2xl overflow-hidden border border-purple-400/35 bg-gradient-to-b from-slate-950 via-[#150c2b] to-slate-950 py-5 sm:py-6 px-3 flex items-center justify-center shadow-[0_12px_34px_rgba(88,28,135,0.34)] select-none"
         >
           {/* Sweeping mystic shimmer */}
           <motion.span
@@ -1217,20 +1217,20 @@ export const SellerBillView = memo(function SellerBillView({
             className="pointer-events-none absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-purple-400/15 to-transparent skew-x-[-20deg]"
           />
 
-          {/* Pulsing cosmic nebula glow behind logo */}
+          {/* Pulsing cosmic nebula glow behind seal */}
           <motion.span
             aria-hidden="true"
-            animate={{ scale: [0.9, 1.15, 0.9], opacity: [0.42, 0.85, 0.42] }}
+            animate={{ scale: [0.92, 1.14, 0.92], opacity: [0.45, 0.88, 0.45] }}
             transition={{ duration: 3.4, repeat: Infinity, ease: 'easeInOut' }}
-            className="pointer-events-none absolute w-48 h-48 sm:w-56 sm:h-56 rounded-full bg-radial from-purple-500/40 via-amber-400/12 to-transparent blur-2xl"
+            className="pointer-events-none absolute w-72 h-72 sm:w-80 sm:h-80 rounded-full bg-radial from-purple-500/40 via-amber-400/14 to-transparent blur-2xl"
           />
 
-          {/* Twinkling mystic sparkles */}
+          {/* Twinkling mystic sparkles in corners */}
           <motion.span
             aria-hidden="true"
             animate={{ opacity: [0.25, 1, 0.25], scale: [0.7, 1.25, 0.7] }}
             transition={{ duration: 2.1, repeat: Infinity, ease: 'easeInOut' }}
-            className="pointer-events-none absolute left-[18%] top-4 text-purple-300 text-xs"
+            className="pointer-events-none absolute left-[10%] top-5 text-purple-300 text-xs"
           >
             ✦
           </motion.span>
@@ -1238,7 +1238,7 @@ export const SellerBillView = memo(function SellerBillView({
             aria-hidden="true"
             animate={{ opacity: [0.2, 0.95, 0.2], scale: [0.75, 1.2, 0.75] }}
             transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut', delay: 0.8 }}
-            className="pointer-events-none absolute right-[18%] top-5 text-amber-300 text-xs"
+            className="pointer-events-none absolute right-[10%] top-5 text-amber-300 text-xs"
           >
             ✦
           </motion.span>
@@ -1246,7 +1246,7 @@ export const SellerBillView = memo(function SellerBillView({
             aria-hidden="true"
             animate={{ opacity: [0.2, 0.9, 0.2], scale: [0.7, 1.15, 0.7] }}
             transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut', delay: 1.3 }}
-            className="pointer-events-none absolute left-[24%] bottom-4 text-cyan-300 text-[11px]"
+            className="pointer-events-none absolute left-[12%] bottom-5 text-cyan-300 text-[11px]"
           >
             ✦
           </motion.span>
@@ -1254,33 +1254,34 @@ export const SellerBillView = memo(function SellerBillView({
             aria-hidden="true"
             animate={{ opacity: [0.25, 0.95, 0.25], scale: [0.75, 1.2, 0.75] }}
             transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut', delay: 0.4 }}
-            className="pointer-events-none absolute right-[24%] bottom-4 text-purple-300 text-[11px]"
+            className="pointer-events-none absolute right-[12%] bottom-5 text-purple-300 text-[11px]"
           >
             ✦
           </motion.span>
 
-          {/* Outer rotating arcane ring + inner counter-rotating gold halo */}
-          <div className="relative inline-flex items-center justify-center w-44 h-44 sm:w-52 sm:h-52">
+          {/* Large Circular Arcane Seal containing Round Text + Big Kala Jadu Crest */}
+          <div className="relative inline-flex items-center justify-center w-[292px] h-[292px] sm:w-[336px] sm:h-[336px]">
+            {/* Outer continuously spinning purple & gold dashed rune rings */}
             <motion.svg
               aria-hidden="true"
-              viewBox="0 0 200 200"
+              viewBox="0 0 300 300"
               animate={{ rotate: 360 }}
-              transition={{ duration: 24, repeat: Infinity, ease: 'linear' }}
-              className="pointer-events-none absolute inset-0 w-full h-full opacity-55"
+              transition={{ duration: 26, repeat: Infinity, ease: 'linear' }}
+              className="pointer-events-none absolute inset-0 w-full h-full opacity-70"
             >
               <circle
-                cx="100"
-                cy="100"
-                r="94"
+                cx="150"
+                cy="150"
+                r="146"
                 fill="none"
                 stroke="#C084FC"
-                strokeWidth="1.2"
-                strokeDasharray="6 8"
+                strokeWidth="1.3"
+                strokeDasharray="7 8"
               />
               <circle
-                cx="100"
-                cy="100"
-                r="86"
+                cx="150"
+                cy="150"
+                r="140"
                 fill="none"
                 stroke="#FBBF24"
                 strokeWidth="0.9"
@@ -1288,37 +1289,111 @@ export const SellerBillView = memo(function SellerBillView({
               />
             </motion.svg>
 
+            {/* Circular Animated Text Ring INSIDE the Seal */}
+            <motion.div
+              animate={{
+                rotate: [-4.5, 4.5, -4.5],
+                filter: [
+                  'drop-shadow(0 0 5px rgba(192,132,252,0.55))',
+                  'drop-shadow(0 0 11px rgba(251,191,36,0.85))',
+                  'drop-shadow(0 0 5px rgba(192,132,252,0.55))',
+                ],
+              }}
+              transition={{
+                rotate: { duration: 5.5, repeat: Infinity, ease: 'easeInOut' },
+                filter: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+              }}
+              className="pointer-events-none absolute inset-0 w-full h-full z-20"
+            >
+              {/* Top Curved Arc Text: 1ST PRIZE · 2ND PRIZE · 3RD PRIZE */}
+              <svg viewBox="0 0 300 300" className="w-full h-full overflow-visible">
+                <defs>
+                  <path
+                    id="kalaJaduTopPrizeArc"
+                    d="M 24,150 A 126,126 0 1,1 276,150"
+                  />
+                  <linearGradient id="kalaJaduPrizeTextGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#FDE68A" />
+                    <stop offset="32%" stopColor="#FBBF24" />
+                    <stop offset="50%" stopColor="#67E8F9" />
+                    <stop offset="70%" stopColor="#E9D5FF" />
+                    <stop offset="100%" stopColor="#FDE68A" />
+                  </linearGradient>
+                </defs>
+                <circle
+                  cx="150"
+                  cy="150"
+                  r="138"
+                  fill="none"
+                  stroke="#A855F7"
+                  strokeOpacity="0.35"
+                  strokeWidth="1"
+                />
+                <circle
+                  cx="150"
+                  cy="150"
+                  r="111"
+                  fill="none"
+                  stroke="#F59E0B"
+                  strokeOpacity="0.32"
+                  strokeWidth="1"
+                />
+                <text
+                  fill="url(#kalaJaduPrizeTextGrad)"
+                  fontSize="12.5"
+                  fontWeight="800"
+                  letterSpacing="1.5"
+                >
+                  <textPath href="#kalaJaduTopPrizeArc" startOffset="50%" textAnchor="middle">
+                    ✦ 1ST PRIZE · 2ND PRIZE · 3RD PRIZE ✦
+                  </textPath>
+                </text>
+              </svg>
+
+              {/* Bottom Curved Bengali Words inside the Circular Ring (native word spans preserve ligatures on iOS) */}
+              <span className="absolute left-[30.5%] top-[86.6%] -translate-x-1/2 -translate-y-1/2 rotate-[26deg] bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-black text-[18px] sm:text-[21px] leading-none tracking-wide whitespace-nowrap">
+                কারোর
+              </span>
+              <span className="absolute left-1/2 top-[91.5%] -translate-x-1/2 -translate-y-1/2 bg-gradient-to-r from-amber-100 via-fuchsia-200 to-amber-200 bg-clip-text text-transparent font-black text-[18px] sm:text-[21px] leading-none tracking-wide whitespace-nowrap">
+                হবে
+              </span>
+              <span className="absolute left-[66.2%] top-[88.2%] -translate-x-1/2 -translate-y-1/2 -rotate-[22deg] bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-black text-[18px] sm:text-[21px] leading-none tracking-wide whitespace-nowrap">
+                না
+              </span>
+            </motion.div>
+
+            {/* Inner counter-rotating cyan arcane ring inside text track */}
             <motion.svg
               aria-hidden="true"
-              viewBox="0 0 200 200"
+              viewBox="0 0 300 300"
               animate={{ rotate: -360 }}
-              transition={{ duration: 16, repeat: Infinity, ease: 'linear' }}
-              className="pointer-events-none absolute inset-2 w-[calc(100%-16px)] h-[calc(100%-16px)] opacity-45"
+              transition={{ duration: 18, repeat: Infinity, ease: 'linear' }}
+              className="pointer-events-none absolute inset-0 w-full h-full opacity-55"
             >
               <circle
-                cx="100"
-                cy="100"
-                r="88"
+                cx="150"
+                cy="150"
+                r="106"
                 fill="none"
                 stroke="#38BDF8"
-                strokeWidth="1"
-                strokeDasharray="18 22 4 14"
+                strokeWidth="1.1"
+                strokeDasharray="20 18 4 14"
               />
             </motion.svg>
 
-            {/* Levitating Big Kala Jadu Crest */}
+            {/* Levitating Big Kala Jadu Crest inside the Seal */}
             <motion.div
               animate={{
                 y: [0, -5, 0],
                 scale: [1, 1.045, 1],
                 filter: [
-                  'drop-shadow(0 0 12px rgba(168,85,247,0.65)) drop-shadow(0 0 5px rgba(251,191,36,0.4))',
-                  'drop-shadow(0 0 24px rgba(192,132,252,0.95)) drop-shadow(0 0 12px rgba(251,191,36,0.75))',
-                  'drop-shadow(0 0 12px rgba(168,85,247,0.65)) drop-shadow(0 0 5px rgba(251,191,36,0.4))',
+                  'drop-shadow(0 0 14px rgba(168,85,247,0.7)) drop-shadow(0 0 6px rgba(251,191,36,0.45))',
+                  'drop-shadow(0 0 26px rgba(192,132,252,0.98)) drop-shadow(0 0 14px rgba(251,191,36,0.8))',
+                  'drop-shadow(0 0 14px rgba(168,85,247,0.7)) drop-shadow(0 0 6px rgba(251,191,36,0.45))',
                 ],
               }}
               transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
-              className="relative z-10 w-36 h-36 sm:w-44 sm:h-44 flex items-center justify-center"
+              className="relative z-10 w-[198px] h-[198px] sm:w-[232px] sm:h-[232px] flex items-center justify-center"
             >
               <img
                 src={kalaJaduLogo}
@@ -1326,51 +1401,6 @@ export const SellerBillView = memo(function SellerBillView({
                 decoding="async"
                 className="w-full h-full object-contain"
               />
-            </motion.div>
-          </div>
-
-          {/* Animated Mystic Slogan alongside Kala Jadu Crest */}
-          <div className="relative z-10 flex flex-col items-center text-center gap-1.5 px-2">
-            <motion.div
-              animate={{ opacity: [0.85, 1, 0.85] }}
-              transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
-              className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[13px] sm:text-[15px] font-extrabold tracking-wide uppercase"
-            >
-              <span className="bg-gradient-to-r from-amber-200 via-yellow-300 to-amber-200 bg-clip-text text-transparent drop-shadow-[0_0_8px_rgba(251,191,36,0.45)]">
-                1st prize
-              </span>
-              <span aria-hidden="true" className="text-purple-400/80 text-xs">
-                ✦
-              </span>
-              <span className="bg-gradient-to-r from-cyan-200 via-sky-300 to-purple-300 bg-clip-text text-transparent drop-shadow-[0_0_8px_rgba(56,189,248,0.4)]">
-                2nd prize
-              </span>
-              <span aria-hidden="true" className="text-purple-400/80 text-xs">
-                ✦
-              </span>
-              <span className="bg-gradient-to-r from-purple-200 via-fuchsia-300 to-purple-200 bg-clip-text text-transparent drop-shadow-[0_0_8px_rgba(192,132,252,0.45)]">
-                3rd prize
-              </span>
-            </motion.div>
-
-            <motion.div
-              animate={{
-                backgroundPosition: ['0% 50%', '200% 50%'],
-                scale: [1, 1.04, 1],
-                filter: [
-                  'drop-shadow(0 0 6px rgba(192,132,252,0.55))',
-                  'drop-shadow(0 0 14px rgba(251,191,36,0.85))',
-                  'drop-shadow(0 0 6px rgba(192,132,252,0.55))',
-                ],
-              }}
-              transition={{
-                backgroundPosition: { duration: 3, repeat: Infinity, ease: 'linear' },
-                scale: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
-                filter: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
-              }}
-              className="bg-gradient-to-r from-amber-200 via-fuchsia-200 via-amber-400 to-amber-200 bg-[length:200%_auto] bg-clip-text text-transparent font-black text-[21px] sm:text-[25px] leading-snug tracking-wide"
-            >
-              কারোর হবে না
             </motion.div>
           </div>
         </motion.div>
