@@ -1123,21 +1123,12 @@ export const SellerBillView = memo(function SellerBillView({
                     id="kalaJaduTopPrizeArc"
                     d="M 25.5,150 A 124.5,124.5 0 1,1 274.5,150"
                   />
-                  <path
-                    id="kalaJaduLeftNoWinArc"
-                    d="M 69.97,245.37 A 124.5,124.5 0 0,1 69.97,54.63"
-                  />
                   <linearGradient id="kalaJaduPrizeTextGrad" x1="0%" y1="0%" x2="100%" y2="0%">
                     <stop offset="0%" stopColor="#FDE68A" />
                     <stop offset="32%" stopColor="#FBBF24" />
                     <stop offset="50%" stopColor="#67E8F9" />
                     <stop offset="70%" stopColor="#E9D5FF" />
                     <stop offset="100%" stopColor="#FDE68A" />
-                  </linearGradient>
-                  <linearGradient id="kalaJaduNoWinGrad" x1="0%" y1="100%" x2="0%" y2="0%">
-                    <stop offset="0%" stopColor="#FDE68A" />
-                    <stop offset="50%" stopColor="#FBBF24" />
-                    <stop offset="100%" stopColor="#FEF08A" />
                   </linearGradient>
                 </defs>
                 <circle
@@ -1168,18 +1159,42 @@ export const SellerBillView = memo(function SellerBillView({
                     1ST PRIZE · 2ND PRIZE · 3RD PRIZE
                   </textPath>
                 </text>
-                <text
-                  fill="url(#kalaJaduNoWinGrad)"
-                  fontSize="10"
-                  fontWeight="900"
-                  letterSpacing="0.85"
-                  className="kk-gpu-ring-pulse"
-                >
-                  <textPath href="#kalaJaduLeftNoWinArc" startOffset="50%" textAnchor="middle">
-                    NO ONE WILL GET IT
-                  </textPath>
-                </text>
               </svg>
+
+              {/* Separate pulsing wrapper div for Left English "NO ONE WILL GET IT" (avoids WebKit GPU text-layer bbox clipping) */}
+              <div className="kk-gpu-ring-pulse pointer-events-none absolute inset-0 w-full h-full">
+                <svg viewBox="0 0 300 300" className="w-full h-full overflow-visible">
+                  <defs>
+                    <path
+                      id="kalaJaduLeftNoWinArc"
+                      d="M 145.65,274.42 A 124.5,124.5 0 0,1 145.65,25.58"
+                    />
+                    <linearGradient
+                      id="kalaJaduNoWinGrad"
+                      gradientUnits="userSpaceOnUse"
+                      x1="25"
+                      y1="220"
+                      x2="25"
+                      y2="80"
+                    >
+                      <stop offset="0%" stopColor="#FDE68A" />
+                      <stop offset="50%" stopColor="#FBBF24" />
+                      <stop offset="100%" stopColor="#FEF08A" />
+                    </linearGradient>
+                  </defs>
+                  <circle cx="150" cy="150" r="145" fill="none" stroke="#000000" strokeOpacity="0.001" strokeWidth="1" />
+                  <text
+                    fill="url(#kalaJaduNoWinGrad)"
+                    fontSize="10.2"
+                    fontWeight="900"
+                    letterSpacing="0.85"
+                  >
+                    <textPath href="#kalaJaduLeftNoWinArc" startOffset="50%" textAnchor="middle">
+                      NO ONE WILL GET IT
+                    </textPath>
+                  </text>
+                </svg>
+              </div>
 
               {/* Star dividers flanking Top English Prizes & Right Bengali "কারোর হবে না" */}
               <span aria-hidden="true" className="kk-gpu-twinkle absolute left-[85.2%] top-[28.0%] -translate-x-1/2 -translate-y-1/2 rotate-[58deg] text-amber-300 text-[10px] leading-none">
