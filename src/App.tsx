@@ -6627,7 +6627,8 @@ export default function App() {
             latestStateRef.current.config,
             authUser.uid,
             (names) => failedNames.push(...names),
-            isOlderThanDefaultWindow
+            isOlderThanDefaultWindow,
+            true
           ),
           shouldSyncAgencyDate
             ? syncAdminAgencyState(latestStateRef.current).catch(() => {})

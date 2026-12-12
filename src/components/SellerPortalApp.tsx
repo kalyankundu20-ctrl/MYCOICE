@@ -164,15 +164,17 @@ function savePartyArchiveCacheSafe(storageKey: string, snapshots: DaySnapshot[])
     const compact = trimmed.map((s) => ({
       ...s,
       entries: { '1PM': [], '6PM': [], '8PM': [] },
-      prizeList: (s.prizeList || []).slice(0, 80),
+      entriesTruncated: true,
+      prizeList: (s.prizeList || []).slice(0, 120),
     }));
     window.localStorage.setItem(storageKey, JSON.stringify(compact));
   } catch {
     try {
-      const minimal = trimmed.slice(0, 7).map((s) => ({
+      const minimal = trimmed.slice(0, 4).map((s) => ({
         ...s,
         entries: { '1PM': [], '6PM': [], '8PM': [] },
-        prizeList: [],
+        entriesTruncated: true,
+        prizeList: (s.prizeList || []).slice(0, 40),
       }));
       window.localStorage.setItem(storageKey, JSON.stringify(minimal));
     } catch {
@@ -513,18 +515,74 @@ export function SellerPortalApp({
     }
   }, [agencyId, partyId, archiveStorageKey, liveAgencyDateStr]);
 
-  const archiveSyncedDateKey = `kk-party-archives-synced-date:v1:${agencyId}:${partyId}`;
+  const archiveSyncedDateKey = `kk-party-archives-synced-date:v2:${agencyId}:${partyId}`;
   const isArchiveViewOpen = activeTab === 'Archive' || Boolean(restoredSnapshot);
   const agencyUpdatedAtMs = getFirestoreTimestampMs(agency?.updatedAt);
+  const lastForegroundAgencyCheckRef = useRef<number>(0);
+  const lastForegroundArchiveBumpRef = useRef<number>(0);
+
+  // Foreground resume sync for already-open tabs / Home Screen PWAs / old links:
+  // On mobile Safari & WhatsApp browsers, Firestore WebChannel sockets often pause in background.
+  // Checking once on visibility/pageshow/online (strictly throttled) keeps old links live forever
+  // without Admin ever needing to share a new link.
+  useEffect(() => {
+    if (!uid || !agencyId || !partyId) return;
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
+      if (isFirestoreQuotaCooldownActive()) return;
+      const now = Date.now();
+      if (now - lastForegroundAgencyCheckRef.current >= 45_000) {
+        lastForegroundAgencyCheckRef.current = now;
+        void fetchAgencyDocOnce(agencyId).then((freshAgency) => {
+          if (freshAgency) {
+            setAgency((prev) => {
+              const prevTs = getFirestoreTimestampMs(prev?.updatedAt);
+              const nextTs = getFirestoreTimestampMs(freshAgency.updatedAt);
+              if (
+                prev &&
+                prev.date === freshAgency.date &&
+                prevTs > 0 &&
+                nextTs > 0 &&
+                nextTs <= prevTs &&
+                prev.winning1PM === freshAgency.winning1PM &&
+                prev.winning6PM === freshAgency.winning6PM &&
+                prev.winning8PM === freshAgency.winning8PM
+              ) {
+                return prev;
+              }
+              return freshAgency;
+            });
+          }
+        });
+      }
+      if (isArchiveViewOpen && now - lastForegroundArchiveBumpRef.current >= 20_000) {
+        lastForegroundArchiveBumpRef.current = now;
+        setArchiveRefreshNonce((n) => n + 1);
+      }
+    };
+
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) handleResumeSync();
+    };
+    document.addEventListener('visibilitychange', handleResumeSync);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('online', handleResumeSync);
+    return () => {
+      document.removeEventListener('visibilitychange', handleResumeSync);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('online', handleResumeSync);
+    };
+  }, [uid, agencyId, partyId, isArchiveViewOpen]);
 
   // Ultra-Low-Read Archive Sync (Strictly Current Day + Previous Day, No Recycle Bin):
   // 1. Cached archives from localStorage render immediately at 0ms & 0 Firestore reads.
   // 2. When Archive tab (or a restored archive) is opened, run a SINGLE stateless one-shot
-  //    fetchPartyArchivesOnce — automatically invalidated whenever Admin updates /agencies/{agencyId}
-  //    (`agency.updatedAt`), billing date changes, or >2 minutes elapsed (manual Refresh always bypasses).
+  //    fetchPartyArchivesOnce — automatically invalidated whenever Firestore server `agency.updatedAt`
+  //    changes (immune to mobile clock skew!), billing date changes, or >30s elapsed (manual Refresh always bypasses).
   useEffect(() => {
     const refDate = liveAgencyDateStr || undefined;
     const archiveFetchedAtKey = `${archiveSyncedDateKey}:ts`;
+    const archiveAgencyTsKey = `${archiveSyncedDateKey}:agencyTs`;
     const applyCloudArchives = (cloudSnaps: DaySnapshot[]) => {
       const nowMs = Date.now();
       const activeSnaps = dedupePartyArchivesByDate(
@@ -546,6 +604,9 @@ export function SellerPortalApp({
             window.localStorage.setItem(archiveSyncedDateKey, liveAgencyDateStr);
           }
           window.localStorage.setItem(archiveFetchedAtKey, String(Date.now()));
+          if (agencyUpdatedAtMs > 0) {
+            window.localStorage.setItem(archiveAgencyTsKey, String(agencyUpdatedAtMs));
+          }
         } catch {
           // Ignore storage quota errors
         }
@@ -555,10 +616,12 @@ export function SellerPortalApp({
     if (isArchiveViewOpen) {
       let lastSyncedDate = '';
       let lastFetchedAt = 0;
+      let lastSeenAgencyTs = 0;
       let adminMutationTs = 0;
       try {
         lastSyncedDate = window.localStorage.getItem(archiveSyncedDateKey) || '';
         lastFetchedAt = Number(window.localStorage.getItem(archiveFetchedAtKey) || '0') || 0;
+        lastSeenAgencyTs = Number(window.localStorage.getItem(archiveAgencyTsKey) || '0') || 0;
         adminMutationTs =
           Number(window.localStorage.getItem(`kk-admin-party-archive-mutation-ts:${agencyId}`) || '0') ||
           0;
@@ -566,14 +629,17 @@ export function SellerPortalApp({
         // Ignore storage errors
       }
       const sameDate = !liveAgencyDateStr || lastSyncedDate === liveAgencyDateStr;
-      const latestRemoteMutationMs = Math.max(adminMutationTs, agencyUpdatedAtMs);
-      const mutatedByAdminAfterFetch = latestRemoteMutationMs > lastFetchedAt;
+      // Compare exact Firestore server timestamp against last seen server timestamp (zero clock-skew!)
+      const agencyChangedOnServer =
+        agencyUpdatedAtMs > 0 && agencyUpdatedAtMs !== lastSeenAgencyTs;
+      const mutatedByAdminAfterFetch =
+        agencyChangedOnServer || adminMutationTs > lastFetchedAt;
       const isFreshCache =
         archiveRefreshNonce === 0 &&
         !mutatedByAdminAfterFetch &&
         sameDate &&
         lastFetchedAt > 0 &&
-        Date.now() - lastFetchedAt < 2 * 60_000;
+        Date.now() - lastFetchedAt < 30_000;
       if (isFreshCache) {
         setArchiveCloudError('');
         return;

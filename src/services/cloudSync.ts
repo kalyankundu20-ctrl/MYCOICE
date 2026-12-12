@@ -5929,7 +5929,8 @@ export async function syncAdminRestoredArchiveToPartiesCloud(
   config: AgencyConfig,
   actorUid?: string,
   onPartialFailure?: (failedNames: string[]) => void,
-  markAdminShared = false
+  markAdminShared = false,
+  forceTouchTimestamp = false
 ): Promise<number> {
   const activeParties = parties.filter((p) => p.active !== false && p.role !== 'admin');
   if (activeParties.length === 0) return 0;
@@ -5955,7 +5956,7 @@ export async function syncAdminRestoredArchiveToPartiesCloud(
     onPartialFailure,
     markAdminShared
   );
-  if (updated > 0) {
+  if (updated > 0 || forceTouchTimestamp) {
     await touchAgencyArchiveTimestampCloud(agencyId);
   }
   return updated;
