@@ -1161,41 +1161,6 @@ export const SellerBillView = memo(function SellerBillView({
                 </text>
               </svg>
 
-              {/* Separate pulsing wrapper div for Left English "NO ONE WILL GET IT" (avoids WebKit GPU text-layer bbox clipping) */}
-              <div className="kk-gpu-ring-pulse pointer-events-none absolute inset-0 w-full h-full">
-                <svg viewBox="0 0 300 300" className="w-full h-full overflow-visible">
-                  <defs>
-                    <path
-                      id="kalaJaduLeftNoWinArc"
-                      d="M 145.65,274.42 A 124.5,124.5 0 0,1 145.65,25.58"
-                    />
-                    <linearGradient
-                      id="kalaJaduNoWinGrad"
-                      gradientUnits="userSpaceOnUse"
-                      x1="25"
-                      y1="220"
-                      x2="25"
-                      y2="80"
-                    >
-                      <stop offset="0%" stopColor="#FDE68A" />
-                      <stop offset="50%" stopColor="#FBBF24" />
-                      <stop offset="100%" stopColor="#FEF08A" />
-                    </linearGradient>
-                  </defs>
-                  <circle cx="150" cy="150" r="145" fill="none" stroke="#000000" strokeOpacity="0.001" strokeWidth="1" />
-                  <text
-                    fill="url(#kalaJaduNoWinGrad)"
-                    fontSize="10.2"
-                    fontWeight="900"
-                    letterSpacing="0.85"
-                  >
-                    <textPath href="#kalaJaduLeftNoWinArc" startOffset="50%" textAnchor="middle">
-                      NO ONE WILL GET IT
-                    </textPath>
-                  </text>
-                </svg>
-              </div>
-
               {/* Star dividers flanking Top English Prizes & Right Bengali "কারোর হবে না" */}
               <span aria-hidden="true" className="kk-gpu-twinkle absolute left-[85.2%] top-[28.0%] -translate-x-1/2 -translate-y-1/2 rotate-[58deg] text-amber-300 text-[10px] leading-none">
                 ✦
@@ -1241,11 +1206,26 @@ export const SellerBillView = memo(function SellerBillView({
                 পুরস্কার
               </span>
 
-              {/* Star dividers flanking Left English "NO ONE WILL GET IT" */}
-              <span aria-hidden="true" className="kk-gpu-twinkle absolute left-[13.7%] top-[70.1%] -translate-x-1/2 -translate-y-1/2 rotate-[241deg] text-amber-300 text-[10px] leading-none">
+              {/* Left Marked Arc: English "NO ONE WILL GET IT" (native word spans avoid iOS SVG textPath clipping) */}
+              <span aria-hidden="true" className="kk-gpu-twinkle absolute left-[14.0%] top-[70.8%] -translate-x-1/2 -translate-y-1/2 rotate-[240deg] text-amber-300 text-[10px] leading-none">
                 ✦
               </span>
-              <span aria-hidden="true" className="kk-gpu-twinkle-delay absolute left-[15.2%] top-[27.4%] -translate-x-1/2 -translate-y-1/2 rotate-[303deg] text-amber-300 text-[10px] leading-none">
+              <span className="kk-gpu-ring-pulse absolute left-[11.3%] top-[64.9%] -translate-x-1/2 -translate-y-1/2 rotate-[249deg] text-amber-200 font-black text-[10px] sm:text-[11.5px] leading-none tracking-wide whitespace-nowrap">
+                NO
+              </span>
+              <span className="kk-gpu-ring-pulse absolute left-[9.1%] top-[57.2%] -translate-x-1/2 -translate-y-1/2 rotate-[260deg] text-yellow-200 font-black text-[10px] sm:text-[11.5px] leading-none tracking-wide whitespace-nowrap">
+                ONE
+              </span>
+              <span className="kk-gpu-ring-pulse absolute left-[8.6%] top-[47.8%] -translate-x-1/2 -translate-y-1/2 rotate-[273deg] text-amber-300 font-black text-[10px] sm:text-[11.5px] leading-none tracking-wide whitespace-nowrap">
+                WILL
+              </span>
+              <span className="kk-gpu-ring-pulse absolute left-[9.9%] top-[39.3%] -translate-x-1/2 -translate-y-1/2 rotate-[285deg] text-yellow-200 font-black text-[10px] sm:text-[11.5px] leading-none tracking-wide whitespace-nowrap">
+                GET
+              </span>
+              <span className="kk-gpu-ring-pulse absolute left-[12.4%] top-[32.5%] -translate-x-1/2 -translate-y-1/2 rotate-[295deg] text-amber-200 font-black text-[10px] sm:text-[11.5px] leading-none tracking-wide whitespace-nowrap">
+                IT
+              </span>
+              <span aria-hidden="true" className="kk-gpu-twinkle-delay absolute left-[15.6%] top-[26.8%] -translate-x-1/2 -translate-y-1/2 rotate-[304deg] text-amber-300 text-[10px] leading-none">
                 ✦
               </span>
             </div>
