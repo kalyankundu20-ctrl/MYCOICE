@@ -46,12 +46,14 @@ import {
   CloudPartyPrivateDoc,
   CloudPartySheetDoc,
   CloudPublicAnnouncement,
+  dedupePartyArchivesByDate,
   deletePartyArchiveCloud,
   fetchAgencyDocOnce,
   fetchPartyArchivesOnce,
   fetchSellerPartyAndSheetOnce,
   getFirestoreTimestampMs,
   isPartyArchiveExpired,
+  makeUniquePartyArchiveId,
   sanitizeSheetEntriesForCloud,
   savePartyArchiveCloud,
   saveSellerOwnSheet,
@@ -496,8 +498,10 @@ export function SellerPortalApp({
 
     const nowMs = Date.now();
     const refDate = liveAgencyDateStr || undefined;
-    const validArchives = parsedArchives.filter(
-      (item) => item && item.id && !isPartyArchiveExpired(item, nowMs, refDate)
+    const validArchives = dedupePartyArchivesByDate(
+      parsedArchives.filter(
+        (item) => item && item.id && !isPartyArchiveExpired(item, nowMs, refDate)
+      )
     );
     setPartyArchives(validArchives);
     if (validArchives.length !== parsedArchives.length) {
@@ -511,20 +515,20 @@ export function SellerPortalApp({
 
   const archiveSyncedDateKey = `kk-party-archives-synced-date:v1:${agencyId}:${partyId}`;
   const isArchiveViewOpen = activeTab === 'Archive' || Boolean(restoredSnapshot);
+  const agencyUpdatedAtMs = getFirestoreTimestampMs(agency?.updatedAt);
 
   // Ultra-Low-Read Archive Sync (Strictly Current Day + Previous Day, No Recycle Bin):
   // 1. Cached archives from localStorage render immediately at 0ms & 0 Firestore reads.
   // 2. When Archive tab (or a restored archive) is opened, run a SINGLE stateless one-shot
-  //    fetchPartyArchivesOnce — skip if already synced for the current billing date within 60 min
-  //    (manual Refresh button always bypasses cache!).
-  //    Avoids holding a permanent onSnapshot over archive docs across active Seller/Master phones.
+  //    fetchPartyArchivesOnce — automatically invalidated whenever Admin updates /agencies/{agencyId}
+  //    (`agency.updatedAt`), billing date changes, or >2 minutes elapsed (manual Refresh always bypasses).
   useEffect(() => {
     const refDate = liveAgencyDateStr || undefined;
     const archiveFetchedAtKey = `${archiveSyncedDateKey}:ts`;
     const applyCloudArchives = (cloudSnaps: DaySnapshot[]) => {
       const nowMs = Date.now();
-      const activeSnaps = cloudSnaps.filter(
-        (s) => s && s.id && !isPartyArchiveExpired(s, nowMs, refDate)
+      const activeSnaps = dedupePartyArchivesByDate(
+        cloudSnaps.filter((s) => s && s.id && !isPartyArchiveExpired(s, nowMs, refDate))
       );
       setPartyArchives(activeSnaps);
       setRestoredSnapshot((curr) => {
@@ -562,13 +566,14 @@ export function SellerPortalApp({
         // Ignore storage errors
       }
       const sameDate = !liveAgencyDateStr || lastSyncedDate === liveAgencyDateStr;
-      const mutatedByAdminAfterFetch = adminMutationTs > lastFetchedAt;
+      const latestRemoteMutationMs = Math.max(adminMutationTs, agencyUpdatedAtMs);
+      const mutatedByAdminAfterFetch = latestRemoteMutationMs > lastFetchedAt;
       const isFreshCache =
         archiveRefreshNonce === 0 &&
         !mutatedByAdminAfterFetch &&
         sameDate &&
         lastFetchedAt > 0 &&
-        Date.now() - lastFetchedAt < 60 * 60_000;
+        Date.now() - lastFetchedAt < 2 * 60_000;
       if (isFreshCache) {
         setArchiveCloudError('');
         return;
@@ -603,6 +608,7 @@ export function SellerPortalApp({
     archiveSyncedDateKey,
     isArchiveViewOpen,
     liveAgencyDateStr,
+    agencyUpdatedAtMs,
     archiveRefreshNonce,
   ]);
 
@@ -1854,9 +1860,18 @@ export function SellerPortalApp({
       prizesForSeller: PrizeListRow[]
     ): SellerBillRow => {
       const rate = rateHint > 0 ? rateHint : sum.sold > 0 ? round2(sum.bill / sum.sold) : 0;
-      const amt1pm = round2(sum.mor * rate);
-      const amt6pm = round2(sum.day * rate);
-      const amt8pm = round2(sum.eve * rate);
+      let p1 = 0;
+      let p6 = 0;
+      let p8 = 0;
+      for (const pr of prizesForSeller) {
+        const amt = Number(pr.total) || 0;
+        if (pr.time === '1PM') p1 += amt;
+        else if (pr.time === '6PM') p6 += amt;
+        else if (pr.time === '8PM') p8 += amt;
+      }
+      const amt1pm = typeof sum.amt1pm === 'number' ? round2(sum.amt1pm) : round2(p1);
+      const amt6pm = typeof sum.amt6pm === 'number' ? round2(sum.amt6pm) : round2(p6);
+      const amt8pm = typeof sum.amt8pm === 'number' ? round2(sum.amt8pm) : round2(p8);
       const dateLabel = formatDateDDMMYYYY(restoredSnapshot.date);
       const msg = [
         `*KK AGENCY BILL (${dateLabel})*`,
@@ -2143,11 +2158,23 @@ export function SellerPortalApp({
   );
 
   const prizeList: PrizeListRow[] = useMemo(() => {
-    if (restoredData && !restoredData.hasRestoredEntries) {
-      return restoredData.snapshot.prizeList || [];
-    }
-    if (restoredData && computedPrizeList.length === 0 && (restoredData.snapshot.prizeList?.length || 0) > 0) {
-      return restoredData.snapshot.prizeList;
+    if (restoredData) {
+      const snap = restoredData.snapshot;
+      const savedPrizes = snap.prizeList || [];
+      if (!restoredData.hasRestoredEntries || snap.entriesTruncated) {
+        return savedPrizes;
+      }
+      if (savedPrizes.length > 0) {
+        const computedSum = round2(computedPrizeList.reduce((a, b) => a + (Number(b.total) || 0), 0));
+        const savedSum = round2(savedPrizes.reduce((a, b) => a + (Number(b.total) || 0), 0));
+        if (
+          computedPrizeList.length === 0 ||
+          Math.abs(computedSum - savedSum) > 0.01 ||
+          computedPrizeList.length !== savedPrizes.length
+        ) {
+          return savedPrizes;
+        }
+      }
     }
     return computedPrizeList;
   }, [restoredData, computedPrizeList]);
@@ -2217,48 +2244,6 @@ export function SellerPortalApp({
 
   const myBill = useMemo(() => {
     if (!effectiveParty) return null;
-    if (restoredData && !restoredData.hasRestoredEntries) {
-      const snap = restoredData.snapshot;
-      const partyUpper = effectiveParty.name.trim().toUpperCase();
-      const matchedSum = (snap.sellerSummaries || []).find(
-        (s) => s.name.trim().toUpperCase() === partyUpper
-      );
-      if (matchedSum) {
-        return restoredData.buildFallbackBillFromSummary(
-          effectiveParty.partyId,
-          matchedSum,
-          effectiveParty.rate,
-          (snap.prizeList || []).filter((p) => p.name.trim().toUpperCase() === partyUpper)
-        );
-      }
-      // Older Master snapshot where sellerSummaries only listed sub-sellers: build aggregate summary
-      const mor = round2((snap.sellerSummaries || []).reduce((a, b) => a + b.mor, 0));
-      const day = round2((snap.sellerSummaries || []).reduce((a, b) => a + b.day, 0));
-      const eve = round2((snap.sellerSummaries || []).reduce((a, b) => a + b.eve, 0));
-      const sold = round2(snap.totalSold || mor + day + eve);
-      const bill = round2(effectiveParty.rate > 0 ? sold * effectiveParty.rate : snap.totalBill);
-      const prizeTotal = round2(snap.totalPrize || 0);
-      const fresh = round2(bill - prizeTotal);
-      const total = round2(fresh + effectiveParty.due - effectiveParty.joma);
-      return restoredData.buildFallbackBillFromSummary(
-        effectiveParty.partyId,
-        {
-          name: effectiveParty.name,
-          mor,
-          day,
-          eve,
-          sold,
-          bill,
-          prizeTotal,
-          fresh,
-          joma: effectiveParty.joma,
-          due: effectiveParty.due,
-          total,
-        },
-        effectiveParty.rate,
-        snap.prizeList || []
-      );
-    }
     const masterOnly: Seller[] = [
       {
         id: effectiveParty.partyId,
@@ -2269,14 +2254,97 @@ export function SellerPortalApp({
         joma: effectiveParty.joma,
       },
     ];
-    const bills = computeSellerBills(
-      masterOnly,
-      chainMasterRollupComputations,
-      masterRollupPrizeList,
-      effectiveBillingDate
-    );
-    return bills[0] || null;
-  }, [effectiveParty, restoredData, chainMasterRollupComputations, masterRollupPrizeList, effectiveBillingDate]);
+    const computedBills =
+      !restoredData || (restoredData.hasRestoredEntries && !restoredData.snapshot.entriesTruncated)
+        ? computeSellerBills(
+            masterOnly,
+            chainMasterRollupComputations,
+            masterRollupPrizeList,
+            effectiveBillingDate
+          )
+        : [];
+    const computedBill = computedBills[0] || null;
+
+    if (restoredData) {
+      const snap = restoredData.snapshot;
+      const partyUpper = effectiveParty.name.trim().toUpperCase();
+      const matchedSum = (snap.sellerSummaries || []).find(
+        (s) => s.name.trim().toUpperCase() === partyUpper
+      );
+      const authSum =
+        isMasterSeller && effectiveSubParties.length > 0
+          ? snap.adminAccountSummary || matchedSum
+          : matchedSum || snap.adminAccountSummary;
+
+      const mustUseAuthoritativeSummary =
+        !restoredData.hasRestoredEntries ||
+        Boolean(snap.entriesTruncated) ||
+        !computedBill ||
+        Boolean(
+          authSum &&
+            (Math.abs(computedBill.sold - authSum.sold) > 0.01 ||
+              Math.abs(computedBill.bill - authSum.bill) > 0.01 ||
+              Math.abs(computedBill.prizeTotal - authSum.prizeTotal) > 0.01 ||
+              Math.abs(computedBill.total - authSum.total) > 0.01)
+        );
+
+      if (mustUseAuthoritativeSummary) {
+        if (authSum) {
+          const partyPrizes = (snap.prizeList || []).filter(
+            (p) => p.name.trim().toUpperCase() === partyUpper
+          );
+          const effectivePrizes =
+            partyPrizes.length > 0
+              ? partyPrizes
+              : isMasterSeller
+                ? snap.prizeList || []
+                : [];
+          return restoredData.buildFallbackBillFromSummary(
+            effectiveParty.partyId,
+            authSum,
+            effectiveParty.rate,
+            effectivePrizes
+          );
+        }
+        // Older Master snapshot where sellerSummaries only listed sub-sellers: build aggregate summary
+        const mor = round2((snap.sellerSummaries || []).reduce((a, b) => a + b.mor, 0));
+        const day = round2((snap.sellerSummaries || []).reduce((a, b) => a + b.day, 0));
+        const eve = round2((snap.sellerSummaries || []).reduce((a, b) => a + b.eve, 0));
+        const sold = round2(snap.totalSold || mor + day + eve);
+        const bill = round2(effectiveParty.rate > 0 ? sold * effectiveParty.rate : snap.totalBill);
+        const prizeTotal = round2(snap.totalPrize || 0);
+        const fresh = round2(bill - prizeTotal);
+        const total = round2(fresh + effectiveParty.due - effectiveParty.joma);
+        return restoredData.buildFallbackBillFromSummary(
+          effectiveParty.partyId,
+          {
+            name: effectiveParty.name,
+            mor,
+            day,
+            eve,
+            sold,
+            bill,
+            prizeTotal,
+            fresh,
+            joma: effectiveParty.joma,
+            due: effectiveParty.due,
+            total,
+          },
+          effectiveParty.rate,
+          snap.prizeList || []
+        );
+      }
+    }
+    return computedBill;
+  }, [
+    effectiveParty,
+    isMasterSeller,
+    effectiveSubParties.length,
+    restoredData,
+    chainMasterRollupComputations,
+    masterRollupPrizeList,
+    effectiveBillingDate,
+  ]);
 
   const ownDirectSold = useMemo(() => {
     const q1 = sessionComputations['1PM'].totalQty || 0;
@@ -2287,25 +2355,6 @@ export function SellerPortalApp({
 
   const subBillsByPartyId: Record<string, SellerBillRow> = useMemo(() => {
     if (!isMasterSeller || effectiveSubParties.length === 0) return {};
-    if (restoredData && !restoredData.hasRestoredEntries) {
-      const map: Record<string, SellerBillRow> = {};
-      const snap = restoredData.snapshot;
-      for (const sp of effectiveSubParties) {
-        const spUpper = sp.name.trim().toUpperCase();
-        const matchedSum = (snap.sellerSummaries || []).find(
-          (s) => s.name.trim().toUpperCase() === spUpper
-        );
-        if (matchedSum) {
-          map[sp.partyId] = restoredData.buildFallbackBillFromSummary(
-            sp.partyId,
-            matchedSum,
-            sp.rate,
-            (snap.prizeList || []).filter((p) => p.name.trim().toUpperCase() === spUpper)
-          );
-        }
-      }
-      return map;
-    }
     const subSellerList: Seller[] = effectiveSubParties.map((sp) => {
       const priv = subPrivates.find((pr) => pr.partyId === sp.partyId);
       return {
@@ -2317,15 +2366,48 @@ export function SellerPortalApp({
         joma: sp.joma,
       };
     });
-    const bills = computeSellerBills(
-      subSellerList,
-      chainDirectBranchComputations,
-      branchRollupPrizeList,
-      effectiveBillingDate
-    );
+    const computedList =
+      !restoredData || (restoredData.hasRestoredEntries && !restoredData.snapshot.entriesTruncated)
+        ? computeSellerBills(
+            subSellerList,
+            chainDirectBranchComputations,
+            branchRollupPrizeList,
+            effectiveBillingDate
+          )
+        : [];
     const map: Record<string, SellerBillRow> = {};
-    for (const b of bills) {
+    for (const b of computedList) {
       map[b.id] = b;
+    }
+
+    if (restoredData) {
+      const snap = restoredData.snapshot;
+      for (const sp of effectiveSubParties) {
+        const spUpper = sp.name.trim().toUpperCase();
+        const matchedSum = (snap.sellerSummaries || []).find(
+          (s) => s.name.trim().toUpperCase() === spUpper
+        );
+        const cur = map[sp.partyId];
+        const mustUseSummary =
+          !restoredData.hasRestoredEntries ||
+          Boolean(snap.entriesTruncated) ||
+          !cur ||
+          Boolean(
+            matchedSum &&
+              (Math.abs(cur.sold - matchedSum.sold) > 0.01 ||
+                Math.abs(cur.bill - matchedSum.bill) > 0.01 ||
+                Math.abs(cur.prizeTotal - matchedSum.prizeTotal) > 0.01 ||
+                Math.abs(cur.total - matchedSum.total) > 0.01)
+          );
+        if (mustUseSummary && matchedSum) {
+          map[sp.partyId] = restoredData.buildFallbackBillFromSummary(
+            sp.partyId,
+            matchedSum,
+            sp.rate,
+            (snap.prizeList || []).filter((p) => p.name.trim().toUpperCase() === spUpper)
+          );
+        }
+      }
     }
     return map;
   }, [
@@ -2529,7 +2611,7 @@ export function SellerPortalApp({
     }
 
     return {
-      id: `snap-${party.partyId.slice(0, 16)}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: makeUniquePartyArchiveId(party.partyId, billingDate),
       date: billingDate,
       savedAt: new Date().toISOString(),
       trigger,
@@ -2593,12 +2675,16 @@ export function SellerPortalApp({
     try {
       const snap = buildPartyArchiveSnapshot('manual');
       const saved = await savePartyArchiveCloud(uid, party, snap, adminPreviewMode);
-      persistLocalPartyArchives([saved, ...partyArchives.filter((s) => s.id !== saved.id)].slice(0, 60));
+      persistLocalPartyArchives(
+        dedupePartyArchivesByDate([saved, ...partyArchives.filter((s) => s.id !== saved.id && s.date !== saved.date)]).slice(0, 60)
+      );
       AppSounds.success();
       showArchiveNotice(`Archive saved (${formatDateDDMMYYYY(billingDate)})`);
     } catch {
       const snap = buildPartyArchiveSnapshot('manual');
-      persistLocalPartyArchives([snap, ...partyArchives].slice(0, 60));
+      persistLocalPartyArchives(
+        dedupePartyArchivesByDate([snap, ...partyArchives.filter((s) => s.date !== snap.date)]).slice(0, 60)
+      );
       AppSounds.success();
       showArchiveNotice(`Archive saved locally (${formatDateDDMMYYYY(billingDate)})`);
     } finally {
@@ -2617,7 +2703,9 @@ export function SellerPortalApp({
     try {
       const snap = buildPartyArchiveSnapshot('day-close');
       const saved = await savePartyArchiveCloud(uid, party, snap, false);
-      persistLocalPartyArchives([saved, ...partyArchives.filter((s) => s.id !== saved.id)].slice(0, 60));
+      persistLocalPartyArchives(
+        dedupePartyArchivesByDate([saved, ...partyArchives.filter((s) => s.id !== saved.id && s.date !== saved.date)]).slice(0, 60)
+      );
       await carryForwardSubSellerBalancesCloud(uid, party, subParties, subBillsByPartyId);
       AppSounds.success();
       showArchiveNotice(
@@ -3371,6 +3459,21 @@ export function SellerPortalApp({
             )}
             {activeTab === 'Archive' && (
               <div className="space-y-3">
+                <div className="flex items-center justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      AppSounds.tap();
+                      setArchiveCloudError('');
+                      setArchiveRefreshNonce((n) => n + 1);
+                      showArchiveNotice('Cloud se latest archive load ho raha hai...');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0D1A33] hover:bg-slate-50 dark:hover:bg-[#132241] border border-slate-200 dark:border-teal-400/35 text-slate-800 dark:text-teal-200 text-xs font-bold shadow-2xs cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Refresh Latest Archive</span>
+                  </button>
+                </div>
                 {archiveCloudError && (
                   <div className="bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-400/40 text-amber-950 dark:text-amber-100 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-bold shadow-xs">
                     <span>{archiveCloudError}</span>

@@ -6503,7 +6503,7 @@ export default function App() {
             const map = rawExisting ? (JSON.parse(rawExisting) as Record<string, string>) : {};
             for (const snap of cascadedSnapshots) {
               if (!snap?.date) continue;
-              map[snap.date] = `${snap.date}:${snap.totalSold}:${snap.totalBill}:${snap.totalPrize}:${snap.totalNetPayable}:${(snap.sellerSummaries || []).map((s) => `${s.name}=${s.sold}/${s.due}/${s.joma}/${s.total}`).join(',')}`;
+              map[snap.date] = `${snap.date}:${snap.totalSold}:${snap.totalBill}:${snap.totalPrize}:${snap.totalNetPayable}:${(snap.prizeList || []).length}:${(snap.sellerSummaries || []).map((s) => `${s.name}=${s.mor}/${s.day}/${s.eve}/${s.sold}/${s.prizeTotal}/${s.due}/${s.joma}/${s.total}`).join(',')}`;
             }
             window.localStorage.setItem(partyArchCacheKey, JSON.stringify(map));
           } catch {
@@ -6828,13 +6828,12 @@ export default function App() {
     // content actually changed or is newly created (NEVER sync >1-day-old dates to Master/Sub-Master!).
     const unsyncedItems: Array<{ snap: DaySnapshot; sig: string }> = [];
     for (const h of recentUnique) {
-      const snapSig = `${h.date}:${h.totalSold}:${h.totalBill}:${h.totalPrize}:${h.totalNetPayable}:${(h.sellerSummaries || []).map((s) => `${s.name}=${s.sold}/${s.due}/${s.joma}/${s.total}`).join(',')}`;
+      const snapSig = `${h.date}:${h.totalSold}:${h.totalBill}:${h.totalPrize}:${h.totalNetPayable}:${(h.prizeList || []).length}:${(h.sellerSummaries || []).map((s) => `${s.name}=${s.mor}/${s.day}/${s.eve}/${s.sold}/${s.prizeTotal}/${s.due}/${s.joma}/${s.total}`).join(',')}`;
       const cachedSig = syncedDateMap[h.date] || '';
       const cachedSnapPart = cachedSig.split('##')[0];
       if (cachedSnapPart !== snapSig) {
         unsyncedItems.push({ snap: h, sig: snapSig });
       }
-      if (unsyncedItems.length >= 1) break;
     }
     if (unsyncedItems.length === 0) return;
 
@@ -6955,8 +6954,9 @@ export default function App() {
         history: nextHistory,
       }));
 
-      // Coalesce heavy archive cloud writes (15s quiet window; instant flush on minimize/Back-to-Live)
-      // so editing 25 cells in a 50,000-ticket archive writes ONCE instead of 25 full archive cascades!
+      // Coalesce rapid archive edits (~2.5s quiet window; instant flush on minimize/Back-to-Live)
+      // so edits reach Master/Sub-Master Archives within seconds without spamming every keystroke.
+      setRestoredSyncState('syncing');
       restoredCloudDirtyRef.current = true;
       pendingRestoredCloudPayloadRef.current = {
         nextHistory,
@@ -6981,7 +6981,7 @@ export default function App() {
           payload.updatedLiveSellers,
           payload.config
         );
-      }, 15000);
+      }, 2500);
     }, 300);
 
     return () => window.clearTimeout(timer);
@@ -8327,7 +8327,7 @@ export default function App() {
               .map((p) => `${p.partyId}:${p.name}:${p.role}:${p.parentMasterId}`)
               .sort()
               .join(',');
-            const snapSig = `${snapshot.date}:${snapshot.totalSold}:${snapshot.totalBill}:${snapshot.totalPrize}:${snapshot.totalNetPayable}:${(snapshot.sellerSummaries || []).map((s) => `${s.name}=${s.sold}/${s.due}/${s.joma}/${s.total}`).join(',')}##${partySig}`;
+            const snapSig = `${snapshot.date}:${snapshot.totalSold}:${snapshot.totalBill}:${snapshot.totalPrize}:${snapshot.totalNetPayable}:${(snapshot.prizeList || []).length}:${(snapshot.sellerSummaries || []).map((s) => `${s.name}=${s.mor}/${s.day}/${s.eve}/${s.sold}/${s.prizeTotal}/${s.due}/${s.joma}/${s.total}`).join(',')}##${partySig}`;
             const partyArchCacheKey = `kk-synced-party-archive-dates:v1:${agencyId}`;
             const existingRaw = window.localStorage.getItem(partyArchCacheKey);
             const map = existingRaw ? (JSON.parse(existingRaw) as Record<string, string>) : {};
@@ -9297,6 +9297,18 @@ export default function App() {
                 <span className="ml-2 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
                   All Synced ✓
                 </span>
+              )}
+              {restoredSyncState === 'error' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    void flushRestoredArchiveEditNow();
+                  }}
+                  className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  Retry Sync
+                </button>
               )}
             </div>
           </div>

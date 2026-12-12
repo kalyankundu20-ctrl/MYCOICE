@@ -94,6 +94,7 @@ export interface CloudAgencyDoc {
   winning6PM: string;
   winning8PM: string;
   theme?: AppThemeId;
+  updatedAt?: unknown;
 }
 
 export type CloudAnnouncementKind = 'offer' | 'urgent' | 'notice';
@@ -4166,10 +4167,11 @@ export async function purgeExpiredPartyArchivesCloud(
 
 function sanitizePartyArchiveEntryRows(
   rows: TicketEntryRow[] | undefined,
-  maxRows = 600
-): TicketEntryRow[] {
-  if (!Array.isArray(rows) || maxRows <= 0) return [];
+  maxRows = 2500
+): { rows: TicketEntryRow[]; truncated: boolean } {
+  if (!Array.isArray(rows) || maxRows <= 0) return { rows: [], truncated: false };
   const out: TicketEntryRow[] = [];
+  let truncated = false;
   for (const r of rows) {
     if (!r || typeof r !== 'object') continue;
     const start = String(r.start || '').trim().slice(0, 20);
@@ -4177,6 +4179,10 @@ function sanitizePartyArchiveEntryRows(
     const qtyOverride = String(r.qtyOverride || '').trim().slice(0, 20);
     const rangeOverride = String(r.rangeOverride || '').trim().slice(0, 20);
     if (!start && !end && !qtyOverride && !rangeOverride) continue;
+    if (out.length >= maxRows) {
+      truncated = true;
+      break;
+    }
     out.push({
       id: String(r.id || `row-${out.length}`).slice(0, 96),
       name: String(r.name || '').trim().slice(0, 60),
@@ -4186,14 +4192,13 @@ function sanitizePartyArchiveEntryRows(
       qtyOverride,
       rangeOverride,
     });
-    if (out.length >= maxRows) break;
   }
-  return out;
+  return { rows: out, truncated };
 }
 
-// Ultra-Low-Write JSON byte cap for each partyArchive doc (~45 KB holds ~2,000+ packed v1 rows
-// + full bills & prizes, keeping a 9-party Day Close well under 500 Firestore Enterprise Write Units!).
-const MAX_PARTY_ARCHIVE_PAYLOAD_BYTES = 45_000;
+// Payload JSON byte cap (~220 KB holds ~8,000+ packed v1 rows + full bills & prizes,
+// safely under Firestore's 1 MiB document limit so 1,000-4,000 row Master/Seller days never truncate).
+const MAX_PARTY_ARCHIVE_PAYLOAD_BYTES = 220_000;
 
 function packPartyArchivePayloadForStorage(
   targetPayload: DaySnapshot,
@@ -4202,9 +4207,9 @@ function packPartyArchivePayloadForStorage(
   return {
     ...targetPayload,
     winningRaw: {
-      '1PM': compactWinningRawForArchive(targetPayload.winningRaw?.['1PM'], 4000),
-      '6PM': compactWinningRawForArchive(targetPayload.winningRaw?.['6PM'], 4000),
-      '8PM': compactWinningRawForArchive(targetPayload.winningRaw?.['8PM'], 4000),
+      '1PM': compactWinningRawForArchive(targetPayload.winningRaw?.['1PM'], 6000),
+      '6PM': compactWinningRawForArchive(targetPayload.winningRaw?.['6PM'], 6000),
+      '8PM': compactWinningRawForArchive(targetPayload.winningRaw?.['8PM'], 6000),
     },
     entries: {
       '1PM': packArchiveRowsToString(targetPayload.entries?.['1PM'] || [], partyDisplayName),
@@ -4217,13 +4222,14 @@ function packPartyArchivePayloadForStorage(
 function buildCompactPartyArchivePayload(payload: DaySnapshot): DaySnapshot {
   return {
     ...payload,
-    prizeList: (payload.prizeList || []).slice(0, 120),
+    prizeList: (payload.prizeList || []).slice(0, 300),
     entries: { '1PM': [], '6PM': [], '8PM': [] },
+    entriesTruncated: true,
   };
 }
 
 function sanitizePartyArchivePayload(snapshot: DaySnapshot, cleanId: string, cleanDate: string): DaySnapshot {
-  const summaries = (snapshot.sellerSummaries || []).slice(0, 120).map((s) => ({
+  const summaries = (snapshot.sellerSummaries || []).slice(0, 200).map((s) => ({
     name: String(s.name || '').slice(0, 60),
     mor: Number(s.mor) || 0,
     day: Number(s.day) || 0,
@@ -4239,7 +4245,7 @@ function sanitizePartyArchivePayload(snapshot: DaySnapshot, cleanId: string, cle
     due: Number(s.due) || 0,
     total: Number(s.total) || 0,
   }));
-  const allPrizes = (snapshot.prizeList || []).slice(0, 300).map((p) => ({
+  const allPrizes = (snapshot.prizeList || []).slice(0, 800).map((p) => ({
     id: String(p.id || '').slice(0, 64),
     time: (p.time === '6PM' || p.time === '8PM' ? p.time : '1PM') as SessionId,
     name: String(p.name || '').slice(0, 60),
@@ -4251,7 +4257,7 @@ function sanitizePartyArchivePayload(snapshot: DaySnapshot, cleanId: string, cle
     svc: Number(p.svc) || 0,
     total: Number(p.total) || 0,
   }));
-  const sellers = (snapshot.sellers || []).slice(0, 120).map((s, idx) => ({
+  const sellers = (snapshot.sellers || []).slice(0, 200).map((s, idx) => ({
     id: String(s.id || `seller-${idx}`).slice(0, 64),
     name: String(s.name || '').trim().slice(0, 60),
     mobile: '',
@@ -4260,9 +4266,9 @@ function sanitizePartyArchivePayload(snapshot: DaySnapshot, cleanId: string, cle
     joma: Number(s.joma) || 0,
   }));
   const winningRaw = {
-    '1PM': compactWinningRawForArchive(snapshot.winningRaw?.['1PM'], 4000),
-    '6PM': compactWinningRawForArchive(snapshot.winningRaw?.['6PM'], 4000),
-    '8PM': compactWinningRawForArchive(snapshot.winningRaw?.['8PM'], 4000),
+    '1PM': compactWinningRawForArchive(snapshot.winningRaw?.['1PM'], 6000),
+    '6PM': compactWinningRawForArchive(snapshot.winningRaw?.['6PM'], 6000),
+    '8PM': compactWinningRawForArchive(snapshot.winningRaw?.['8PM'], 6000),
   };
   const adminAccountSummary = snapshot.adminAccountSummary
     ? {
@@ -4316,41 +4322,42 @@ function sanitizePartyArchivePayload(snapshot: DaySnapshot, cleanId: string, cle
     winningRaw,
   };
 
-  // Fast path: <= 400 total rows is guaranteed well below Firestore's 1 MiB document limit,
-  // avoiding expensive JSON.stringify serialization on every party during Sync IDs & Day Close.
-  const e1Full = sanitizePartyArchiveEntryRows(snapshot.entries?.['1PM'], 600);
-  const e6Full = sanitizePartyArchiveEntryRows(snapshot.entries?.['6PM'], 600);
-  const e8Full = sanitizePartyArchiveEntryRows(snapshot.entries?.['8PM'], 600);
+  const s1 = sanitizePartyArchiveEntryRows(snapshot.entries?.['1PM'], 2500);
+  const s6 = sanitizePartyArchiveEntryRows(snapshot.entries?.['6PM'], 2500);
+  const s8 = sanitizePartyArchiveEntryRows(snapshot.entries?.['8PM'], 2500);
+  const preTruncated = Boolean(snapshot.entriesTruncated) || s1.truncated || s6.truncated || s8.truncated;
   const fullCandidate: DaySnapshot = {
     ...basePayload,
     prizeList: allPrizes,
     entries: {
-      '1PM': e1Full,
-      '6PM': e6Full,
-      '8PM': e8Full,
+      '1PM': s1.rows,
+      '6PM': s6.rows,
+      '8PM': s8.rows,
     },
+    ...(preTruncated ? { entriesTruncated: true } : {}),
   };
   const totalRowCount =
-    e1Full.length + e6Full.length + e8Full.length + allPrizes.length + summaries.length + sellers.length;
+    s1.rows.length + s6.rows.length + s8.rows.length + allPrizes.length + summaries.length + sellers.length;
   const packedCandidateBytes =
-    totalRowCount <= 150
+    totalRowCount <= 350
       ? 0
       : JSON.stringify(packPartyArchivePayloadForStorage(fullCandidate)).length;
   if (packedCandidateBytes <= MAX_PARTY_ARCHIVE_PAYLOAD_BYTES) {
     return fullCandidate;
   }
 
-  // Heavy Master fallback (6,000+ tickets): shrink entries progressively so uploads stay ultra-lean (<45 KB)
-  const shrinkCaps = [350, 180, 75, 0];
+  // Heavy fallback (10,000+ rows): mark entriesTruncated so Portal always defers to authoritative summaries & prizes
+  const shrinkCaps = [1200, 600, 250, 0];
   for (const cap of shrinkCaps) {
     const candidate: DaySnapshot = {
       ...basePayload,
       prizeList: allPrizes,
       entries: {
-        '1PM': e1Full.slice(0, cap),
-        '6PM': e6Full.slice(0, cap),
-        '8PM': e8Full.slice(0, cap),
+        '1PM': s1.rows.slice(0, cap),
+        '6PM': s6.rows.slice(0, cap),
+        '8PM': s8.rows.slice(0, cap),
       },
+      entriesTruncated: true,
     };
     if (
       JSON.stringify(packPartyArchivePayloadForStorage(candidate)).length <=
@@ -4362,8 +4369,9 @@ function sanitizePartyArchivePayload(snapshot: DaySnapshot, cleanId: string, cle
 
   return {
     ...basePayload,
-    prizeList: allPrizes.slice(0, 120),
+    prizeList: allPrizes.slice(0, 300),
     entries: { '1PM': [], '6PM': [], '8PM': [] },
+    entriesTruncated: true,
   };
 }
 
@@ -4614,6 +4622,68 @@ export async function deletePartyArchiveCloud(
   }
 }
 
+export async function touchAgencyArchiveTimestampCloud(agencyId = AGENCY_ID): Promise<void> {
+  if (isFirestoreQuotaCooldownActive()) return;
+  const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  try {
+    await withNetworkTimeout(
+      updateDocLite(docLite(dbLite, 'agencies', cleanAgencyId), {
+        updatedAt: serverTimestampLite(),
+      }),
+      8000
+    );
+  } catch {
+    // Best-effort cache invalidation signal; non-fatal if offline or throttled
+  }
+}
+
+function scorePartyArchiveCandidate(snap: DaySnapshot): number {
+  let score = 0;
+  if (snap.trigger === 'day-close' || snap.trigger === 'daily-auto') score += 1_000_000_000;
+  if (snap.adminShared) score += 500_000_000;
+  if ((snap.id || '').startsWith('pa-')) score += 100_000_000;
+  const entryRows =
+    (snap.entries?.['1PM']?.length || 0) +
+    (snap.entries?.['6PM']?.length || 0) +
+    (snap.entries?.['8PM']?.length || 0);
+  if (entryRows > 0 && !snap.entriesTruncated) score += 10_000_000;
+  score += Math.round((Number(snap.totalSold) || 0) * 10);
+  return score;
+}
+
+export function dedupePartyArchivesByDate(snapshots: DaySnapshot[]): DaySnapshot[] {
+  const byDate = new Map<string, DaySnapshot>();
+  const undated: DaySnapshot[] = [];
+  for (const s of snapshots) {
+    if (!s) continue;
+    const d = (s.date || '').trim();
+    if (!d) {
+      undated.push(s);
+      continue;
+    }
+    const existing = byDate.get(d);
+    if (!existing) {
+      byDate.set(d, s);
+      continue;
+    }
+    const sScore = scorePartyArchiveCandidate(s);
+    const eScore = scorePartyArchiveCandidate(existing);
+    if (
+      sScore > eScore ||
+      (sScore === eScore && (s.savedAt || '').localeCompare(existing.savedAt || '') > 0)
+    ) {
+      byDate.set(d, s);
+    }
+  }
+  const merged = [...Array.from(byDate.values()), ...undated];
+  merged.sort(
+    (a, b) =>
+      (b.date || '').localeCompare(a.date || '') ||
+      (b.savedAt || '').localeCompare(a.savedAt || '')
+  );
+  return merged;
+}
+
 export function subscribePartyArchives(
   agencyId: string,
   partyId: string,
@@ -4662,12 +4732,7 @@ export function subscribePartyArchives(
         if (isPartyArchiveExpired(hydrated, nowMs, referenceIsoDate)) continue;
         list.push(hydrated);
       }
-      list.sort(
-        (a, b) =>
-          (b.date || '').localeCompare(a.date || '') ||
-          (b.savedAt || '').localeCompare(a.savedAt || '')
-      );
-      onSnapshots(list.slice(0, 10));
+      onSnapshots(dedupePartyArchivesByDate(list).slice(0, 10));
     },
     () => {
       // Keep local cached archives visible if offline or permission refresh pending
@@ -4717,12 +4782,7 @@ export async function fetchPartyArchivesOnce(
     if (snap.docs.length > 0) {
       recordFirestoreReadUnits(totalBytes, snap.docs.length, 'archives');
     }
-    list.sort(
-      (a, b) =>
-        (b.date || '').localeCompare(a.date || '') ||
-        (b.savedAt || '').localeCompare(a.savedAt || '')
-    );
-    return list.slice(0, 15);
+    return dedupePartyArchivesByDate(list).slice(0, 15);
   } catch (err) {
     if (isFirestoreQuotaExceededError(err)) {
       markFirestoreQuotaExceeded(5 * 60_000, detectFirestoreQuotaType(err));
@@ -5063,10 +5123,17 @@ async function syncSingleAdminArchiveAgainstExisting(
     const rows = editedAdminSnap.entries?.[sid] || [];
     let lastResolved = '';
     for (const r of rows) {
-      if (isTicketEntryRowBlank(r)) continue;
+      if (!r || typeof r !== 'object') continue;
       const explicit = (r.name || '').trim();
-      const resolved = explicit || lastResolved;
       if (explicit) lastResolved = explicit;
+      if (isTicketEntryRowBlank(r)) continue;
+      const hasTicketData =
+        String(r.item || '').trim() !== '' ||
+        String(r.start || '').trim() !== '' ||
+        String(r.end || '').trim() !== '' ||
+        String(r.qtyOverride || '').trim() !== '' ||
+        String(r.rangeOverride || '').trim() !== '';
+      const resolved = explicit || (hasTicketData ? lastResolved : '');
       if (r.id && r.id.startsWith('sub::')) {
         const parts = r.id.split('::');
         const subPid = parts[1] || '';
@@ -5147,6 +5214,8 @@ async function syncSingleAdminArchiveAgainstExisting(
   let syncedCount = 0;
   const pendingOps: PendingArchiveWriteOp[] = [];
   const failedParties: string[] = [];
+
+  const staleDuplicateDocIds: string[] = [];
 
   for (const party of activeParties) {
     const partyUpper = (party.name || '').trim().toUpperCase();
@@ -5547,40 +5616,53 @@ async function syncSingleAdminArchiveAgainstExisting(
     };
 
     if (existingDocs.length > 0) {
-      for (const item of existingDocs) {
-        const rawEntries = item.data.payload?.entries || { '1PM': [], '6PM': [], '8PM': [] };
-        const fallbackName = item.data.partyName || party.name || '';
-        const existingSnap: DaySnapshot = {
-          ...item.data.payload,
-          id: item.data.snapshotId || item.docId,
-          date: item.data.date || cleanDate,
-          savedAt: item.data.savedAt || item.data.payload.savedAt,
-          trigger: item.data.trigger || item.data.payload.trigger || 'manual',
-          entries: {
-            '1PM': hydrateCloudRows(rawEntries['1PM'], fallbackName),
-            '6PM': hydrateCloudRows(rawEntries['6PM'], fallbackName),
-            '8PM': hydrateCloudRows(rawEntries['8PM'], fallbackName),
-          },
-        };
-        const { payload } = buildUpdatedPayloadForParty(existingSnap);
-        const normalizedExisting = sanitizePartyArchivePayload(
-          existingSnap,
-          existingSnap.id,
-          cleanDate
-        );
-        const packedExisting = packPartyArchivePayloadForStorage(normalizedExisting, fallbackName);
-        const packedNext = packPartyArchivePayloadForStorage(payload, fallbackName);
-        const nextPackedStr = JSON.stringify(packedNext);
-        if (JSON.stringify(packedExisting) === nextPackedStr) continue;
-
-        pendingOps.push({
-          kind: 'update',
-          party,
-          item,
-          payload,
-          approxBytes: nextPackedStr.length + 768,
-        });
+      const canonicalId = makeUniquePartyArchiveId(party.partyId, cleanDate);
+      const sortedExisting = [...existingDocs].sort((a, b) => {
+        const aCanon = a.docId === canonicalId || a.data.snapshotId === canonicalId ? 1 : 0;
+        const bCanon = b.docId === canonicalId || b.data.snapshotId === canonicalId ? 1 : 0;
+        if (aCanon !== bCanon) return bCanon - aCanon;
+        const aClose = a.data.trigger === 'day-close' || a.data.trigger === 'daily-auto' ? 1 : 0;
+        const bClose = b.data.trigger === 'day-close' || b.data.trigger === 'daily-auto' ? 1 : 0;
+        if (aClose !== bClose) return bClose - aClose;
+        return (b.data.savedAt || '').localeCompare(a.data.savedAt || '');
+      });
+      const primaryItem = sortedExisting[0];
+      for (let dIdx = 1; dIdx < sortedExisting.length; dIdx += 1) {
+        staleDuplicateDocIds.push(sortedExisting[dIdx].docId);
       }
+
+      const rawEntries = primaryItem.data.payload?.entries || { '1PM': [], '6PM': [], '8PM': [] };
+      const fallbackName = primaryItem.data.partyName || party.name || '';
+      const existingSnap: DaySnapshot = {
+        ...primaryItem.data.payload,
+        id: primaryItem.data.snapshotId || primaryItem.docId,
+        date: primaryItem.data.date || cleanDate,
+        savedAt: primaryItem.data.savedAt || primaryItem.data.payload.savedAt,
+        trigger: primaryItem.data.trigger || primaryItem.data.payload.trigger || 'manual',
+        entries: {
+          '1PM': hydrateCloudRows(rawEntries['1PM'], fallbackName),
+          '6PM': hydrateCloudRows(rawEntries['6PM'], fallbackName),
+          '8PM': hydrateCloudRows(rawEntries['8PM'], fallbackName),
+        },
+      };
+      const { payload } = buildUpdatedPayloadForParty(existingSnap);
+      const normalizedExisting = sanitizePartyArchivePayload(
+        existingSnap,
+        existingSnap.id,
+        cleanDate
+      );
+      const packedExisting = packPartyArchivePayloadForStorage(normalizedExisting, fallbackName);
+      const packedNext = packPartyArchivePayloadForStorage(payload, fallbackName);
+      const nextPackedStr = JSON.stringify(packedNext);
+      if (JSON.stringify(packedExisting) === nextPackedStr) continue;
+
+      pendingOps.push({
+        kind: 'update',
+        party,
+        item: primaryItem,
+        payload,
+        approxBytes: nextPackedStr.length + 768,
+      });
     } else if (createMissing) {
       // Backfill missing archive ONLY when party has actual activity/balance for this date
       const { payload, hasData } = buildUpdatedPayloadForParty(undefined);
@@ -5595,7 +5677,21 @@ async function syncSingleAdminArchiveAgainstExisting(
     }
   }
 
-  if (pendingOps.length === 0) return 0;
+  if (staleDuplicateDocIds.length > 0) {
+    for (let i = 0; i < staleDuplicateDocIds.length; i += 4) {
+      const slice = staleDuplicateDocIds.slice(i, i + 4);
+      await Promise.all(
+        slice.map((dupId) =>
+          withNetworkTimeout(
+            deleteDocLite(docLite(dbLite, 'agencies', agencyId, 'partyArchives', dupId)),
+            10000
+          ).catch(() => {})
+        )
+      );
+    }
+  }
+
+  if (pendingOps.length === 0) return staleDuplicateDocIds.length > 0 ? 1 : 0;
 
   // Pack writes into stateless dbLite `writeBatchLite` chunks:
   // - Max 5 ops per batch (<= 10 Firestore `exists()` rule reads, safely half of Firestore's 20-read batch cap)
@@ -5847,7 +5943,7 @@ export async function syncAdminRestoredArchiveToPartiesCloud(
     restoredDate
   );
 
-  return syncSingleAdminArchiveAgainstExisting(
+  const updated = await syncSingleAdminArchiveAgainstExisting(
     agencyId,
     ownerUid,
     restoredDate,
@@ -5859,6 +5955,10 @@ export async function syncAdminRestoredArchiveToPartiesCloud(
     onPartialFailure,
     markAdminShared
   );
+  if (updated > 0) {
+    await touchAgencyArchiveTimestampCloud(agencyId);
+  }
+  return updated;
 }
 
 /**
@@ -5913,6 +6013,9 @@ export async function removeAdminArchiveFromPartiesCloud(
   }
   if (deletedCount === 0 && lastQuotaErr) {
     throw lastQuotaErr;
+  }
+  if (deletedCount > 0) {
+    await touchAgencyArchiveTimestampCloud(cleanAgencyId);
   }
   return deletedCount;
 }
@@ -5988,7 +6091,11 @@ export async function syncAdminArchivesBatchToPartiesCloud(
   if (allFailed.length > 0) {
     onPartialFailure?.(Array.from(new Set(allFailed)));
   }
-  return counts.reduce((sum, n) => sum + n, 0);
+  const totalUpdated = counts.reduce((sum, n) => sum + n, 0);
+  if (totalUpdated > 0) {
+    await touchAgencyArchiveTimestampCloud(agencyId);
+  }
+  return totalUpdated;
 }
 
 export async function carryForwardSubSellerBalancesCloud(

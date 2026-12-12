@@ -211,6 +211,7 @@ export interface DaySnapshot {
   limitPrizeGroups: LimitPrizeSessionGroup[];
   sellers: Seller[];
   entries: Record<SessionId, TicketEntryRow[]>;
+  entriesTruncated?: boolean;
   winningRaw: WinningRawBySession;
 }
 
