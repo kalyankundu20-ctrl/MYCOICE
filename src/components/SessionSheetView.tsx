@@ -776,7 +776,24 @@ export const SessionSheetView = memo(function SessionSheetView({
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [searchShowContext, setSearchShowContext] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchSlotRef = useRef<HTMLDivElement>(null);
   const stickySearchBarRef = useRef<HTMLDivElement>(null);
+  const [isSearchFocused, setIsSearchFocused] = useState(false);
+  const [isScrolledPastSearch, setIsScrolledPastSearch] = useState(false);
+  const [searchPinMetrics, setSearchPinMetrics] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+  }>({ top: 0, left: 0, width: 0, height: 56 });
+  const preFocusScrollTopRef = useRef<number>(0);
+  const preFocusSlotOffsetRef = useRef<number>(0);
+  const lockedSearchScrollTopRef = useRef<number>(0);
+  const searchFocusGuardUntilRef = useRef<number>(0);
+  const userScrollingDuringSearchRef = useRef<boolean>(false);
+  const searchGuardTimersRef = useRef<number[]>([]);
+  const isSearchFocusedRef = useRef<boolean>(false);
+  isSearchFocusedRef.current = isSearchFocused;
   const [statusFilter, setStatusFilter] = useState<'all' | 'overlimit'>('all');
   const [inspectedOverLimitRow, setInspectedOverLimitRow] =
     useState<ComputedTicketRow | null>(null);
@@ -1946,8 +1963,258 @@ export const SessionSheetView = memo(function SessionSheetView({
     ]
   );
 
+  // Measure search slot geometry & iOS visualViewport so the Search bar NEVER uses `position: sticky`
+  // (which triggers iOS WebKit's infamous focus scroll-jump to ~50% of tall virtualized tables)
+  const measureSearchPinState = useCallback(
+    (forceFocused?: boolean) => {
+      const slotEl = searchSlotRef.current;
+      if (!slotEl) return null;
+      const scrollRoot = getOuterScrollRoot();
+      const rootRect = scrollRoot ? scrollRoot.getBoundingClientRect() : null;
+      const mainTop = rootRect ? Math.max(0, Math.round(rootRect.top)) : 0;
+      const slotRect = slotEl.getBoundingClientRect();
+      const barHeight = Math.max(
+        48,
+        Math.round(stickySearchBarRef.current?.offsetHeight || slotRect.height || 56)
+      );
+      const scrollTop = scrollRoot ? scrollRoot.scrollTop : window.scrollY;
+      const slotOffsetTop = Math.max(0, Math.round(slotRect.top - mainTop + scrollTop));
+      const scrolledPast = scrollTop > slotOffsetTop + 2;
+
+      const focusedNow = forceFocused !== undefined ? forceFocused : isSearchFocusedRef.current;
+      const vvOffsetTop =
+        typeof window !== 'undefined' && window.visualViewport
+          ? Math.max(0, Math.round(window.visualViewport.offsetTop))
+          : 0;
+      let safeTopPx = 0;
+      if (vvOffsetTop > 0 && typeof window !== 'undefined') {
+        const satRaw = window
+          .getComputedStyle(document.documentElement)
+          .getPropertyValue('--kk-sat');
+        safeTopPx = Math.max(0, Math.round(parseFloat(satRaw) || 0));
+      }
+
+      const pinnedTop = focusedNow
+        ? Math.max(mainTop, vvOffsetTop > 0 ? vvOffsetTop + safeTopPx + 4 : mainTop)
+        : mainTop;
+      const nextLeft = Math.round(slotRect.left);
+      const nextWidth = Math.round(slotRect.width);
+
+      setIsScrolledPastSearch((prev) => (prev === scrolledPast ? prev : scrolledPast));
+      setSearchPinMetrics((prev) =>
+        prev.top === pinnedTop &&
+        prev.left === nextLeft &&
+        prev.width === nextWidth &&
+        prev.height === barHeight
+          ? prev
+          : { top: pinnedTop, left: nextLeft, width: nextWidth, height: barHeight }
+      );
+
+      return { scrollRoot, mainTop, slotOffsetTop, scrolledPast, barHeight };
+    },
+    [getOuterScrollRoot]
+  );
+
+  // Track scroll & resize to smoothly dock/undock the non-sticky Search bar right below the app header
+  useEffect(() => {
+    const scrollRoot = getOuterScrollRoot();
+    const scrollTarget: HTMLElement | Window = scrollRoot || window;
+    let rafId: number | null = null;
+
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        measureSearchPinState();
+      });
+    };
+
+    measureSearchPinState();
+    scrollTarget.addEventListener('scroll', scheduleMeasure, { passive: true });
+    window.addEventListener('resize', scheduleMeasure, { passive: true });
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && stickySearchBarRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        scheduleMeasure();
+      });
+      resizeObserver.observe(stickySearchBarRef.current);
+    }
+
+    return () => {
+      scrollTarget.removeEventListener('scroll', scheduleMeasure);
+      window.removeEventListener('resize', scheduleMeasure);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      resizeObserver?.disconnect();
+    };
+  }, [getOuterScrollRoot, measureSearchPinState, sessionId, isNumberSearch, matchedRowIndices.length]);
+
+  const clearSearchGuardTimers = useCallback(() => {
+    if (searchGuardTimersRef.current.length > 0) {
+      for (const id of searchGuardTimersRef.current) {
+        window.clearTimeout(id);
+      }
+      searchGuardTimersRef.current = [];
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearSearchGuardTimers();
+    };
+  }, [clearSearchGuardTimers]);
+
+  // While Search is focused on iOS/mobile:
+  // 1) Keep window.scrollY at 0 & track visualViewport.offsetTop so the Search bar NEVER flies off screen
+  // 2) Block WebKit's involuntary keyboard-open scroll jump on <main>, while yielding immediately on manual user touch/wheel
+  useEffect(() => {
+    if (!isSearchFocused) return;
+    const scrollRoot = getOuterScrollRoot();
+    const vv = window.visualViewport;
+
+    const stabilizeViewport = () => {
+      if (window.scrollY !== 0 || document.documentElement.scrollTop !== 0) {
+        window.scrollTo(0, 0);
+      }
+      if (
+        scrollRoot &&
+        !userScrollingDuringSearchRef.current &&
+        Date.now() < searchFocusGuardUntilRef.current
+      ) {
+        const target = lockedSearchScrollTopRef.current;
+        if (Math.abs(scrollRoot.scrollTop - target) > 4) {
+          scrollRoot.scrollTop = target;
+        }
+      }
+      measureSearchPinState(true);
+    };
+
+    const onScrollRootScroll = () => {
+      if (
+        scrollRoot &&
+        !userScrollingDuringSearchRef.current &&
+        Date.now() < searchFocusGuardUntilRef.current
+      ) {
+        const target = lockedSearchScrollTopRef.current;
+        if (Math.abs(scrollRoot.scrollTop - target) > 4) {
+          scrollRoot.scrollTop = target;
+          return;
+        }
+      }
+      measureSearchPinState(true);
+    };
+
+    const onManualUserScrollIntent = (ev: Event) => {
+      const targetNode = ev.target as Node | null;
+      if (targetNode && stickySearchBarRef.current?.contains(targetNode)) return;
+      userScrollingDuringSearchRef.current = true;
+      searchFocusGuardUntilRef.current = 0;
+    };
+
+    scrollRoot?.addEventListener('scroll', onScrollRootScroll, { passive: true });
+    scrollRoot?.addEventListener('touchstart', onManualUserScrollIntent, { passive: true });
+    scrollRoot?.addEventListener('wheel', onManualUserScrollIntent, { passive: true });
+    window.addEventListener('scroll', stabilizeViewport, { passive: true });
+    vv?.addEventListener('resize', stabilizeViewport);
+    vv?.addEventListener('scroll', stabilizeViewport);
+
+    return () => {
+      scrollRoot?.removeEventListener('scroll', onScrollRootScroll);
+      scrollRoot?.removeEventListener('touchstart', onManualUserScrollIntent);
+      scrollRoot?.removeEventListener('wheel', onManualUserScrollIntent);
+      window.removeEventListener('scroll', stabilizeViewport);
+      vv?.removeEventListener('resize', stabilizeViewport);
+      vv?.removeEventListener('scroll', stabilizeViewport);
+    };
+  }, [isSearchFocused, getOuterScrollRoot, measureSearchPinState]);
+
+  const handleSearchInputTouchPrep = useCallback(() => {
+    const scrollRoot = getOuterScrollRoot();
+    preFocusScrollTopRef.current = scrollRoot ? scrollRoot.scrollTop : window.scrollY;
+    const measured = measureSearchPinState();
+    if (measured) {
+      preFocusSlotOffsetRef.current = measured.slotOffsetTop;
+    }
+    userScrollingDuringSearchRef.current = false;
+  }, [getOuterScrollRoot, measureSearchPinState]);
+
+  const handleSearchInputFocus = useCallback(() => {
+    const scrollRoot = getOuterScrollRoot();
+    const measured = measureSearchPinState(true);
+    const currentScroll = scrollRoot ? scrollRoot.scrollTop : window.scrollY;
+    const preFocusTop =
+      preFocusScrollTopRef.current >= 0 ? preFocusScrollTopRef.current : currentScroll;
+    const slotOffset =
+      measured?.slotOffsetTop ?? preFocusSlotOffsetRef.current ?? 0;
+
+    // On mobile viewports, if the user tapped Search while still above the search slot (Quick Add visible),
+    // dock cleanly right at the search slot so the Search bar AND top table rows sit completely above the keyboard.
+    const isCompactViewport = window.innerWidth < 1024;
+    const desiredTop =
+      isCompactViewport && preFocusTop < slotOffset - 4 ? slotOffset : preFocusTop;
+    const maxScroll = scrollRoot
+      ? Math.max(0, scrollRoot.scrollHeight - scrollRoot.clientHeight)
+      : Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    const clampedTarget = Math.max(0, Math.min(maxScroll, Math.round(desiredTop)));
+
+    userScrollingDuringSearchRef.current = false;
+    lockedSearchScrollTopRef.current = clampedTarget;
+    searchFocusGuardUntilRef.current = Date.now() + 750;
+    setIsSearchFocused(true);
+
+    const enforceLock = () => {
+      if (window.scrollY !== 0 || document.documentElement.scrollTop !== 0) {
+        window.scrollTo(0, 0);
+      }
+      if (scrollRoot && !userScrollingDuringSearchRef.current) {
+        const liveMax = Math.max(0, scrollRoot.scrollHeight - scrollRoot.clientHeight);
+        const safeTarget = Math.max(0, Math.min(liveMax, clampedTarget));
+        lockedSearchScrollTopRef.current = safeTarget;
+        if (Math.abs(scrollRoot.scrollTop - safeTarget) > 2) {
+          scrollRoot.scrollTop = safeTarget;
+        }
+        syncOuterVirtualWindow(scrollRoot);
+      }
+      measureSearchPinState(true);
+    };
+
+    enforceLock();
+    clearSearchGuardTimers();
+    window.requestAnimationFrame(enforceLock);
+    for (const delay of [50, 140, 260, 420]) {
+      const id = window.setTimeout(enforceLock, delay);
+      searchGuardTimersRef.current.push(id);
+    }
+  }, [
+    getOuterScrollRoot,
+    measureSearchPinState,
+    syncOuterVirtualWindow,
+    clearSearchGuardTimers,
+  ]);
+
+  const handleSearchInputBlur = useCallback(() => {
+    clearSearchGuardTimers();
+    searchFocusGuardUntilRef.current = 0;
+    userScrollingDuringSearchRef.current = false;
+    setIsSearchFocused(false);
+    const settleAfterKeyboard = () => {
+      if (window.scrollY !== 0 || document.documentElement.scrollTop !== 0) {
+        window.scrollTo(0, 0);
+      }
+      measureSearchPinState(false);
+    };
+    window.requestAnimationFrame(settleAfterKeyboard);
+    for (const delay of [90, 240]) {
+      const id = window.setTimeout(settleAfterKeyboard, delay);
+      searchGuardTimersRef.current.push(id);
+    }
+  }, [clearSearchGuardTimers, measureSearchPinState]);
+
   // When matches are pinned at the top of the table, ensure virtualWindow includes index 0 immediately
-  // (never yank the viewport while the user is actively editing an input inside the table!)
+  // and bring the top of the table into view under the pinned Search bar if the user was scrolled far down.
+  // (Never yank the viewport while the user is actively editing an input inside the table!)
   useEffect(() => {
     if (!isPinnedSearchTop) return;
     if (
@@ -1963,7 +2230,23 @@ export const SessionSheetView = memo(function SessionSheetView({
       virtualRangeRef.current = next;
       setVirtualRange(next);
     }
-  }, [isPinnedSearchTop, activeMatchedRowId, filteredRows.length]);
+    if (isSearchFocusedRef.current) {
+      const measured = measureSearchPinState(true);
+      const scrollRoot = measured?.scrollRoot;
+      if (scrollRoot && scrollRoot.scrollTop > (measured?.slotOffsetTop ?? 0) + 60) {
+        const target = Math.max(0, Math.round(measured?.slotOffsetTop ?? 0));
+        lockedSearchScrollTopRef.current = target;
+        scrollRoot.scrollTop = target;
+        syncOuterVirtualWindow(scrollRoot);
+      }
+    }
+  }, [
+    isPinnedSearchTop,
+    activeMatchedRowId,
+    filteredRows.length,
+    measureSearchPinState,
+    syncOuterVirtualWindow,
+  ]);
 
   // When user switches to context view (showing upar/niche surrounding rows), scroll the match cleanly to the top
   useEffect(() => {
@@ -3207,63 +3490,125 @@ export const SessionSheetView = memo(function SessionSheetView({
         </div>
       )}
 
-      {/* Sticky Search & Match Bar (always visible while scrolled so user can search again without scrolling up) */}
+      {/* Non-sticky Fixed-Docked Search & Match Bar (immune to iOS WebKit sticky-input scroll jumps) */}
       <div
-        ref={stickySearchBarRef}
-        className="sticky top-0 z-30 bg-[var(--kk-canvas)] dark:bg-[#071122]/98 pt-0.5 pb-1.5 -mx-2 px-2 sm:mx-0 sm:px-0 space-y-1.5"
+        ref={searchSlotRef}
+        style={
+          isScrolledPastSearch || isSearchFocused
+            ? { minHeight: `${searchPinMetrics.height}px` }
+            : undefined
+        }
+        className="relative -mx-2 sm:mx-0"
       >
-        <div className="kk-surface-card rounded-2xl p-2 flex items-center gap-1.5 shadow-xs">
-          <div className="relative flex-1 min-w-0">
-            <Search className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && isNumberSearch && matchedRowIndices.length > 0) {
-                  e.preventDefault();
-                  searchInputRef.current?.blur();
-                  if (matchedRowIndices.length > 1) {
-                    setActiveMatchIdx((prev) => (prev + 1) % matchedRowIndices.length);
-                  } else if (searchShowContext) {
-                    scrollMatchedRowIntoPosition(2, true, activeMatchOriginalIdx);
-                  } else {
-                    scrollMatchedRowIntoPosition(0, true, 0);
-                  }
+        <div
+          ref={stickySearchBarRef}
+          style={
+            (isScrolledPastSearch || isSearchFocused) && searchPinMetrics.width > 0
+              ? {
+                  position: 'fixed',
+                  top: `${searchPinMetrics.top}px`,
+                  left: `${searchPinMetrics.left}px`,
+                  width: `${searchPinMetrics.width}px`,
                 }
-              }}
-              placeholder="Search..."
-              className="w-full h-8 pl-8 pr-7 text-base sm:text-xs font-medium text-slate-950 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-400 bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-700/80 rounded-xl focus:bg-white dark:focus:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-[var(--kk-brand)] dark:focus:ring-teal-400/70"
-            />
-            {searchQuery && (
+              : undefined
+          }
+          className={`${
+            isSearchFocused
+              ? 'z-[35] shadow-md'
+              : isScrolledPastSearch
+                ? 'z-30 shadow-xs'
+                : 'relative z-20'
+          } bg-[var(--kk-canvas)] dark:bg-[#071122]/98 pt-0.5 pb-1.5 px-2 sm:px-0 space-y-1.5`}
+        >
+          <div className="kk-surface-card rounded-2xl p-2 flex items-center gap-1.5 shadow-xs">
+            <div
+              className="relative flex-1 min-w-0"
+              onTouchStart={handleSearchInputTouchPrep}
+              onPointerDown={handleSearchInputTouchPrep}
+            >
+              <Search className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="search"
+                inputMode="search"
+                enterKeyHint="search"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+                value={searchQuery}
+                onFocus={handleSearchInputFocus}
+                onBlur={handleSearchInputBlur}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && isNumberSearch && matchedRowIndices.length > 0) {
+                    e.preventDefault();
+                    searchInputRef.current?.blur();
+                    if (matchedRowIndices.length > 1) {
+                      setActiveMatchIdx((prev) => (prev + 1) % matchedRowIndices.length);
+                    } else if (searchShowContext) {
+                      scrollMatchedRowIntoPosition(2, true, activeMatchOriginalIdx);
+                    } else {
+                      scrollMatchedRowIntoPosition(0, true, 0);
+                    }
+                  } else if (e.key === 'Escape') {
+                    searchInputRef.current?.blur();
+                  }
+                }}
+                placeholder="Search..."
+                className="w-full h-8 pl-8 pr-7 text-base sm:text-xs font-medium text-slate-950 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-400 bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-700/80 rounded-xl focus:bg-white dark:focus:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-[var(--kk-brand)] dark:focus:ring-teal-400/70 [&::-webkit-search-cancel-button]:hidden"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setSearchQuery('');
+                    searchInputRef.current?.focus();
+                  }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {isSearchFocused && (
               <button
                 type="button"
-                aria-label="Clear search"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
-                  setSearchQuery('');
-                  searchInputRef.current?.focus();
+                  AppSounds.tap();
+                  searchInputRef.current?.blur();
                 }}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white cursor-pointer"
+                title="Close Keyboard"
+                className="sm:hidden h-8 px-3 inline-flex items-center justify-center text-xs font-extrabold text-emerald-950 dark:text-emerald-100 bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-500/25 dark:hover:bg-emerald-500/35 border border-emerald-300 dark:border-emerald-400/45 rounded-xl transition-colors cursor-pointer shrink-0 shadow-xs whitespace-nowrap"
               >
-                <X className="w-3.5 h-3.5" />
+                Done
               </button>
             )}
-          </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              AppSounds.tap();
-              scrollSheetToEdge('top');
-            }}
-            title="Scroll to Top"
-            className="h-8 px-3 inline-flex items-center justify-center gap-1 text-xs font-bold text-white bg-[var(--kk-brand)] hover:bg-[var(--kk-brand-hover)] dark:bg-sky-500/25 dark:hover:bg-sky-500/35 dark:border dark:border-sky-400/40 rounded-xl transition-colors cursor-pointer shrink-0 shadow-xs whitespace-nowrap"
-          >
-            <ChevronUp className="w-3.5 h-3.5 shrink-0" />
-            <span>Top</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                if (isSearchFocused) e.preventDefault();
+              }}
+              onClick={() => {
+                AppSounds.tap();
+                if (isSearchFocused) {
+                  searchInputRef.current?.blur();
+                }
+                scrollSheetToEdge('top');
+              }}
+              title="Scroll to Top"
+              className={`${
+                isSearchFocused ? 'hidden sm:inline-flex' : 'inline-flex'
+              } h-8 px-3 items-center justify-center gap-1 text-xs font-bold text-white bg-[var(--kk-brand)] hover:bg-[var(--kk-brand-hover)] dark:bg-sky-500/25 dark:hover:bg-sky-500/35 dark:border dark:border-sky-400/40 rounded-xl transition-colors cursor-pointer shrink-0 shadow-xs whitespace-nowrap`}
+            >
+              <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+              <span>Top</span>
+            </button>
+          </div>
 
         {isNumberSearch && (
           <div
@@ -3332,6 +3677,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                       <button
                         type="button"
                         aria-label="Previous matching number"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => {
                           AppSounds.tap();
                           setActiveMatchIdx(
@@ -3345,6 +3691,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                       <button
                         type="button"
                         aria-label="Next matching number"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => {
                           AppSounds.tap();
                           setActiveMatchIdx((prev) => (prev + 1) % matchedRowIndices.length);
@@ -3407,6 +3754,7 @@ export const SessionSheetView = memo(function SessionSheetView({
             </div>
           </div>
         )}
+        </div>
       </div>
 
       {/* Compact Sheet Actions Bar (Undo/Redo + Paste/Copy) */}

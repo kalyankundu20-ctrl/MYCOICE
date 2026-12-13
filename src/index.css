@@ -13,6 +13,7 @@
     --kk-surface: #FFFFFF;
     --kk-tint: #EEF4FF;
     --kk-tint-border: #C7D7FE;
+    --kk-sat: env(safe-area-inset-top, 0px);
   }
 
   html,
