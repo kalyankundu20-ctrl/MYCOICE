@@ -780,14 +780,38 @@ export const SellerBillView = memo(function SellerBillView({
                           {formatINR(row.fresh)}
                         </div>
                       </td>
-                      <td className={`min-w-[68px] px-2.5 py-1.5 sm:py-3 text-center text-[13px] sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${row.amt1pm > 0 ? 'font-extrabold text-emerald-700 dark:text-emerald-300' : 'font-bold text-slate-600 dark:text-slate-300'}`}>
-                        {formatINR(row.amt1pm)}
+                      <td className="min-w-[74px] py-0.5 px-1 sm:p-1.5 text-center border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                        <div
+                          className={`w-full h-[29px] sm:h-9 px-2 flex items-center justify-center rounded-lg sm:rounded-md border text-[13px] sm:text-[14.5px] ${
+                            row.amt1pm > 0
+                              ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600 font-extrabold text-emerald-700 dark:text-emerald-300'
+                              : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70 font-bold text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {formatINR(row.amt1pm)}
+                        </div>
                       </td>
-                      <td className={`min-w-[68px] px-2.5 py-1.5 sm:py-3 text-center text-[13px] sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${row.amt6pm > 0 ? 'font-extrabold text-emerald-700 dark:text-emerald-300' : 'font-bold text-slate-600 dark:text-slate-300'}`}>
-                        {formatINR(row.amt6pm)}
+                      <td className="min-w-[74px] py-0.5 px-1 sm:p-1.5 text-center border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                        <div
+                          className={`w-full h-[29px] sm:h-9 px-2 flex items-center justify-center rounded-lg sm:rounded-md border text-[13px] sm:text-[14.5px] ${
+                            row.amt6pm > 0
+                              ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600 font-extrabold text-emerald-700 dark:text-emerald-300'
+                              : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70 font-bold text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {formatINR(row.amt6pm)}
+                        </div>
                       </td>
-                      <td className={`min-w-[68px] px-2.5 py-1.5 sm:py-3 text-center text-[13px] sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${row.amt8pm > 0 ? 'font-extrabold text-emerald-700 dark:text-emerald-300' : 'font-bold text-slate-600 dark:text-slate-300'}`}>
-                        {formatINR(row.amt8pm)}
+                      <td className="min-w-[74px] py-0.5 px-1 sm:p-1.5 text-center border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                        <div
+                          className={`w-full h-[29px] sm:h-9 px-2 flex items-center justify-center rounded-lg sm:rounded-md border text-[13px] sm:text-[14.5px] ${
+                            row.amt8pm > 0
+                              ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600 font-extrabold text-emerald-700 dark:text-emerald-300'
+                              : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70 font-bold text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {formatINR(row.amt8pm)}
+                        </div>
                       </td>
                       <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] py-0.5 px-1 sm:p-1.5 border-r border-slate-200/70 dark:border-slate-700/45">
                         <FormulaNumberInput
@@ -821,16 +845,22 @@ export const SellerBillView = memo(function SellerBillView({
                           }`}
                         />
                       </td>
-                      <td
-                        className={`min-w-[88px] px-2.5 sm:px-3 py-1.5 sm:py-3 text-center text-[14px] sm:text-[15.5px] font-extrabold bg-indigo-50/40 dark:bg-indigo-500/14 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${
-                          row.total > 0
-                            ? 'text-emerald-700 dark:text-emerald-300'
-                            : row.total < 0
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-slate-900 dark:text-slate-100'
-                        }`}
-                      >
-                        {formatINR(row.total)}
+                      <td className="min-w-[96px] py-0.5 px-1 sm:p-1.5 text-center border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                        <div
+                          className={`w-full h-[29px] sm:h-9 px-2 flex items-center justify-center rounded-lg sm:rounded-md border text-[14px] sm:text-[15.5px] font-extrabold ${
+                            row.total !== 0
+                              ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600'
+                              : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70'
+                          } ${
+                            row.total > 0
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : row.total < 0
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {formatINR(row.total)}
+                        </div>
                       </td>
                       {showRateMobile && (
                         <>

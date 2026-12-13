@@ -753,32 +753,50 @@ export function MasterChainTab({
                             {formatINR(bill.fresh)}
                           </div>
                         </td>
-                        <td
-                          className={`px-2 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-slate-200/70 whitespace-nowrap ${
-                            bill.amt1pm > 0 ? 'font-bold text-emerald-700' : 'font-semibold'
-                          }`}
-                        >
-                          {formatINR(bill.amt1pm)}
+                        <td className="min-w-[74px] py-0.5 px-1 sm:p-1.5 text-center border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                          <div
+                            className={`w-full h-[29px] sm:h-9 px-2 flex items-center justify-center rounded-lg sm:rounded-md border text-[13px] sm:text-[14.5px] ${
+                              bill.amt1pm > 0
+                                ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600 font-extrabold text-emerald-700 dark:text-emerald-300'
+                                : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70 font-bold text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
+                            {formatINR(bill.amt1pm)}
+                          </div>
                         </td>
-                        <td
-                          className={`px-2 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-slate-200/70 whitespace-nowrap ${
-                            bill.amt6pm > 0 ? 'font-bold text-emerald-700' : 'font-semibold'
-                          }`}
-                        >
-                          {formatINR(bill.amt6pm)}
+                        <td className="min-w-[74px] py-0.5 px-1 sm:p-1.5 text-center border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                          <div
+                            className={`w-full h-[29px] sm:h-9 px-2 flex items-center justify-center rounded-lg sm:rounded-md border text-[13px] sm:text-[14.5px] ${
+                              bill.amt6pm > 0
+                                ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600 font-extrabold text-emerald-700 dark:text-emerald-300'
+                                : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70 font-bold text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
+                            {formatINR(bill.amt6pm)}
+                          </div>
                         </td>
-                        <td
-                          className={`px-2 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-slate-200/70 whitespace-nowrap ${
-                            bill.amt8pm > 0 ? 'font-bold text-emerald-700' : 'font-semibold'
-                          }`}
-                        >
-                          {formatINR(bill.amt8pm)}
+                        <td className="min-w-[74px] py-0.5 px-1 sm:p-1.5 text-center border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                          <div
+                            className={`w-full h-[29px] sm:h-9 px-2 flex items-center justify-center rounded-lg sm:rounded-md border text-[13px] sm:text-[14.5px] ${
+                              bill.amt8pm > 0
+                                ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600 font-extrabold text-emerald-700 dark:text-emerald-300'
+                                : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70 font-bold text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
+                            {formatINR(bill.amt8pm)}
+                          </div>
                         </td>
-                        <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] p-1 sm:p-1.5 border-r border-slate-200/70">
+                        <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] p-1 sm:p-1.5 border-r border-slate-200/70 dark:border-slate-700/45">
                           {adminPreviewMode ? (
-                            <span className="block px-1.5 py-1.5 text-center text-[13.5px] font-bold">
+                            <div
+                              className={`w-full h-[29px] sm:h-9 px-2 flex items-center justify-center rounded-lg sm:rounded-md border text-[13.5px] font-bold ${
+                                bill.joma !== 0
+                                  ? 'bg-white border-slate-300 text-slate-950 dark:bg-slate-900/90 dark:border-slate-600 dark:text-white'
+                                  : 'bg-slate-50 border-slate-200 text-slate-400 dark:bg-slate-950/60 dark:border-slate-700/70 dark:text-slate-500'
+                              }`}
+                            >
                               {formatINR(bill.joma)}
-                            </span>
+                            </div>
                           ) : (
                             <FormulaNumberInput
                               id={`sub-bill-joma-${sub.partyId}`}
@@ -796,11 +814,17 @@ export function MasterChainTab({
                             />
                           )}
                         </td>
-                        <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] p-1 sm:p-1.5 border-r border-slate-200/70">
+                        <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] p-1 sm:p-1.5 border-r border-slate-200/70 dark:border-slate-700/45">
                           {adminPreviewMode ? (
-                            <span className="block px-1.5 py-1.5 text-center text-[13.5px] font-bold">
+                            <div
+                              className={`w-full h-[29px] sm:h-9 px-2 flex items-center justify-center rounded-lg sm:rounded-md border text-[13.5px] font-bold ${
+                                bill.due !== 0
+                                  ? 'bg-white border-slate-300 text-slate-950 dark:bg-slate-900/90 dark:border-slate-600 dark:text-white'
+                                  : 'bg-slate-50 border-slate-200 text-slate-400 dark:bg-slate-950/60 dark:border-slate-700/70 dark:text-slate-500'
+                              }`}
+                            >
                               {formatINR(bill.due)}
-                            </span>
+                            </div>
                           ) : (
                             <FormulaNumberInput
                               id={`sub-bill-due-${sub.partyId}`}
@@ -818,16 +842,22 @@ export function MasterChainTab({
                             />
                           )}
                         </td>
-                        <td
-                          className={`px-2.5 sm:px-3 py-2.5 sm:py-3 text-center text-[13.5px] sm:text-[14.5px] font-extrabold bg-indigo-50/40 border-r border-slate-200/70 whitespace-nowrap ${
-                            bill.total > 0
-                              ? 'text-emerald-700'
-                              : bill.total < 0
-                                ? 'text-rose-600'
-                                : 'text-slate-900'
-                          }`}
-                        >
-                          {formatINR(bill.total)}
+                        <td className="min-w-[96px] py-0.5 px-1 sm:p-1.5 text-center border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                          <div
+                            className={`w-full h-[29px] sm:h-9 px-2 flex items-center justify-center rounded-lg sm:rounded-md border text-[13.5px] sm:text-[14.5px] font-extrabold ${
+                              bill.total !== 0
+                                ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600'
+                                : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70'
+                            } ${
+                              bill.total > 0
+                                ? 'text-emerald-700 dark:text-emerald-300'
+                                : bill.total < 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
+                            {formatINR(bill.total)}
+                          </div>
                         </td>
                         {showRateMobile && (
                           <>

@@ -673,7 +673,7 @@ export function SettingsDrawer({
                     </label>
                     <div className="flex items-center gap-1.5">
                       <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Quick set:</span>
-                      {[10, 15, 20].map((val) => (
+                      {[5, 10, 15, 20].map((val) => (
                         <button
                           key={val}
                           type="button"
@@ -712,7 +712,7 @@ export function SettingsDrawer({
                     </label>
                     <div className="flex items-center gap-1.5">
                       <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Quick set:</span>
-                      {[10, 15, 20].map((val) => (
+                      {[5, 10, 15, 20].map((val) => (
                         <button
                           key={val}
                           type="button"
