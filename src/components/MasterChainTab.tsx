@@ -711,31 +711,47 @@ export function MasterChainTab({
                             {sub.name}
                           </span>
                         </td>
-                        <td className={`bill-col-sess px-[1px] sm:px-2.5 py-3 text-center font-extrabold border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${bill.mor > 0 ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'}`}>
-                          {formatINR(bill.mor)}
+                        <td className="bill-col-sess py-0.5 px-[2px] sm:p-1.5 text-center font-extrabold border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                          <div className={`w-full h-[29px] sm:h-9 px-[1px] sm:px-2 flex items-center justify-center rounded-[7px] sm:rounded-md border ${bill.mor !== 0 ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600 text-slate-900 dark:text-slate-100' : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70 text-slate-400 dark:text-slate-500'}`}>
+                            {formatINR(bill.mor)}
+                          </div>
                         </td>
-                        <td className={`bill-col-day px-[1px] sm:px-2.5 py-3 text-center font-extrabold border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${bill.day > 0 ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'}`}>
-                          {formatINR(bill.day)}
+                        <td className="bill-col-day py-0.5 px-[2px] sm:p-1.5 text-center font-extrabold border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                          <div className={`w-full h-[29px] sm:h-9 px-[1px] sm:px-2 flex items-center justify-center rounded-[7px] sm:rounded-md border ${bill.day !== 0 ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600 text-slate-900 dark:text-slate-100' : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70 text-slate-400 dark:text-slate-500'}`}>
+                            {formatINR(bill.day)}
+                          </div>
                         </td>
-                        <td className={`bill-col-sess px-[1px] sm:px-2.5 py-3 text-center font-extrabold border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${bill.eve > 0 ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'}`}>
-                          {formatINR(bill.eve)}
+                        <td className="bill-col-sess py-0.5 px-[2px] sm:p-1.5 text-center font-extrabold border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                          <div className={`w-full h-[29px] sm:h-9 px-[1px] sm:px-2 flex items-center justify-center rounded-[7px] sm:rounded-md border ${bill.eve !== 0 ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600 text-slate-900 dark:text-slate-100' : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70 text-slate-400 dark:text-slate-500'}`}>
+                            {formatINR(bill.eve)}
+                          </div>
                         </td>
-                        <td className={`bill-col-sold px-[1px] sm:px-2.5 py-3 text-center font-extrabold border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${bill.sold > 0 ? 'text-slate-950 dark:text-white' : 'text-slate-400 dark:text-slate-500'}`}>
-                          {formatINR(bill.sold)}
+                        <td className="bill-col-sold py-0.5 px-[2px] sm:p-1.5 text-center font-extrabold border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                          <div className={`w-full h-[29px] sm:h-9 px-[1px] sm:px-2 flex items-center justify-center rounded-[7px] sm:rounded-md border ${bill.sold !== 0 ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600 text-slate-950 dark:text-white' : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70 text-slate-400 dark:text-slate-500'}`}>
+                            {formatINR(bill.sold)}
+                          </div>
                         </td>
-                        <td className="bill-col-bill px-[1px] sm:px-2.5 py-3 text-center font-extrabold text-slate-900 dark:text-white border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
-                          {formatINR(bill.bill)}
+                        <td className="bill-col-bill py-0.5 px-[2px] sm:p-1.5 text-center font-extrabold border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                          <div className={`w-full h-[29px] sm:h-9 px-[1px] sm:px-2 flex items-center justify-center rounded-[7px] sm:rounded-md border text-slate-900 dark:text-white ${bill.bill !== 0 ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600' : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70'}`}>
+                            {formatINR(bill.bill)}
+                          </div>
                         </td>
-                        <td
-                          className={`bill-col-fresh px-[1px] sm:px-2.5 py-3 text-center font-extrabold border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${
-                            bill.fresh > 0
-                              ? 'text-emerald-700 dark:text-emerald-300'
-                              : bill.fresh < 0
-                                ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-slate-400 dark:text-slate-500'
-                          }`}
-                        >
-                          {formatINR(bill.fresh)}
+                        <td className="bill-col-fresh py-0.5 px-[2px] sm:p-1.5 text-center font-extrabold border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                          <div
+                            className={`w-full h-[29px] sm:h-9 px-[1px] sm:px-2 flex items-center justify-center rounded-[7px] sm:rounded-md border ${
+                              bill.fresh !== 0
+                                ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600'
+                                : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70'
+                            } ${
+                              bill.fresh > 0
+                                ? 'text-emerald-700 dark:text-emerald-300'
+                                : bill.fresh < 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
+                            {formatINR(bill.fresh)}
+                          </div>
                         </td>
                         <td
                           className={`px-2 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-slate-200/70 whitespace-nowrap ${

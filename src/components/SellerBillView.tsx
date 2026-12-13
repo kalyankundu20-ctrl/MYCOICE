@@ -738,23 +738,47 @@ export const SellerBillView = memo(function SellerBillView({
                           {row.name}
                         </span>
                       </td>
-                      <td className={`bill-col-sess px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center font-extrabold sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${row.mor > 0 ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'}`}>{formatINR(row.mor)}</td>
-                      <td className={`bill-col-day px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center font-extrabold sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${row.day > 0 ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'}`}>{formatINR(row.day)}</td>
-                      <td className={`bill-col-sess px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center font-extrabold sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${row.eve > 0 ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'}`}>{formatINR(row.eve)}</td>
-                      <td className={`bill-col-sold px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center font-extrabold sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${row.sold > 0 ? 'text-slate-950 dark:text-white' : 'text-slate-400 dark:text-slate-500'}`}>
-                        {formatINR(row.sold)}
+                      <td className="bill-col-sess py-0.5 px-[2px] sm:p-1.5 text-center font-extrabold sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                        <div className={`w-full h-[29px] sm:h-9 px-[1px] sm:px-2 flex items-center justify-center rounded-[7px] sm:rounded-md border ${row.mor !== 0 ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600 text-slate-900 dark:text-slate-100' : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70 text-slate-400 dark:text-slate-500'}`}>
+                          {formatINR(row.mor)}
+                        </div>
                       </td>
-                      <td className="bill-col-bill px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center font-extrabold sm:text-[14.5px] text-slate-900 dark:text-white border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">{formatINR(row.bill)}</td>
-                      <td
-                        className={`bill-col-fresh px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center font-extrabold sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${
-                          row.fresh > 0
-                            ? 'text-emerald-700 dark:text-emerald-300'
-                            : row.fresh < 0
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-slate-400 dark:text-slate-500'
-                        }`}
-                      >
-                        {formatINR(row.fresh)}
+                      <td className="bill-col-day py-0.5 px-[2px] sm:p-1.5 text-center font-extrabold sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                        <div className={`w-full h-[29px] sm:h-9 px-[1px] sm:px-2 flex items-center justify-center rounded-[7px] sm:rounded-md border ${row.day !== 0 ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600 text-slate-900 dark:text-slate-100' : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70 text-slate-400 dark:text-slate-500'}`}>
+                          {formatINR(row.day)}
+                        </div>
+                      </td>
+                      <td className="bill-col-sess py-0.5 px-[2px] sm:p-1.5 text-center font-extrabold sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                        <div className={`w-full h-[29px] sm:h-9 px-[1px] sm:px-2 flex items-center justify-center rounded-[7px] sm:rounded-md border ${row.eve !== 0 ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600 text-slate-900 dark:text-slate-100' : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70 text-slate-400 dark:text-slate-500'}`}>
+                          {formatINR(row.eve)}
+                        </div>
+                      </td>
+                      <td className="bill-col-sold py-0.5 px-[2px] sm:p-1.5 text-center font-extrabold sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                        <div className={`w-full h-[29px] sm:h-9 px-[1px] sm:px-2 flex items-center justify-center rounded-[7px] sm:rounded-md border ${row.sold !== 0 ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600 text-slate-950 dark:text-white' : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70 text-slate-400 dark:text-slate-500'}`}>
+                          {formatINR(row.sold)}
+                        </div>
+                      </td>
+                      <td className="bill-col-bill py-0.5 px-[2px] sm:p-1.5 text-center font-extrabold sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                        <div className={`w-full h-[29px] sm:h-9 px-[1px] sm:px-2 flex items-center justify-center rounded-[7px] sm:rounded-md border text-slate-900 dark:text-white ${row.bill !== 0 ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600' : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70'}`}>
+                          {formatINR(row.bill)}
+                        </div>
+                      </td>
+                      <td className="bill-col-fresh py-0.5 px-[2px] sm:p-1.5 text-center font-extrabold sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                        <div
+                          className={`w-full h-[29px] sm:h-9 px-[1px] sm:px-2 flex items-center justify-center rounded-[7px] sm:rounded-md border ${
+                            row.fresh !== 0
+                              ? 'bg-white border-slate-300 dark:bg-slate-900/90 dark:border-slate-600'
+                              : 'bg-slate-50 border-slate-200 dark:bg-slate-950/60 dark:border-slate-700/70'
+                          } ${
+                            row.fresh > 0
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : row.fresh < 0
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {formatINR(row.fresh)}
+                        </div>
                       </td>
                       <td className={`min-w-[68px] px-2.5 py-1.5 sm:py-3 text-center text-[13px] sm:text-[14.5px] border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap ${row.amt1pm > 0 ? 'font-extrabold text-emerald-700 dark:text-emerald-300' : 'font-bold text-slate-600 dark:text-slate-300'}`}>
                         {formatINR(row.amt1pm)}
