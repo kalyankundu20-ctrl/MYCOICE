@@ -133,8 +133,8 @@ export function ArchiveView({
         key,
         label: info.label,
         meta: resolvedMobileByUpperName[key]
-          ? `₹${formatINR(info.latestTotal)} · ${resolvedMobileByUpperName[key]}`
-          : `₹${formatINR(info.latestTotal)}`,
+          ? `${formatINR(info.latestTotal)} · ${resolvedMobileByUpperName[key]}`
+          : `${formatINR(info.latestTotal)}`,
       }))
       .sort((a, b) => a.label.localeCompare(b.label));
   }, [snapshots, resolvedMobileByUpperName]);
@@ -371,20 +371,20 @@ export function ArchiveView({
       lines.push(
         `*${r.dateFormatted}* (${r.weekday || '-'})\n` +
           `Sold: 1PM ${formatINR(r.mor)} | 6PM ${formatINR(r.day)} | 8PM ${formatINR(r.eve)} = *${formatINR(r.sold)}*\n` +
-          `Bill: ₹${formatINR(r.bill)}\n` +
-          `Prize: 1PM ₹${formatINR(r.prize1pm)} | 6PM ₹${formatINR(r.prize6pm)} | 8PM ₹${formatINR(r.prize8pm)} = *₹${formatINR(r.prize)}*\n` +
-          `Fresh: ₹${formatINR(r.fresh)} | Due: ₹${formatINR(r.due)} | Joma: ₹${formatINR(r.joma)}\n` +
-          `*Net Total: ₹${formatINR(r.total)}*`
+          `Bill: ${formatINR(r.bill)}\n` +
+          `Prize: 1PM ${formatINR(r.prize1pm)} | 6PM ${formatINR(r.prize6pm)} | 8PM ${formatINR(r.prize8pm)} = *${formatINR(r.prize)}*\n` +
+          `Fresh: ${formatINR(r.fresh)} | Due: ${formatINR(r.due)} | Joma: ${formatINR(r.joma)}\n` +
+          `*Net Total: ${formatINR(r.total)}*`
       );
     }
     lines.push(`----------------------------`);
     lines.push(
       `*GRAND TOTAL (${rows.length} Days)*\n` +
         `Sold: 1PM ${formatINR(totals.mor)} | 6PM ${formatINR(totals.day)} | 8PM ${formatINR(totals.eve)} = *${formatINR(totals.sold)}*\n` +
-        `Bill: ₹${formatINR(totals.bill)}\n` +
-        `Prize: 1PM ₹${formatINR(totals.prize1pm)} | 6PM ₹${formatINR(totals.prize6pm)} | 8PM ₹${formatINR(totals.prize8pm)} = *₹${formatINR(totals.prize)}*\n` +
-        `Fresh: ₹${formatINR(totals.fresh)} | Total Due: ₹${formatINR(totals.due)} | Total Joma: ₹${formatINR(totals.joma)}\n` +
-        `*Latest Net Total: ₹${formatINR(totals.latestNet)}*`
+        `Bill: ${formatINR(totals.bill)}\n` +
+        `Prize: 1PM ${formatINR(totals.prize1pm)} | 6PM ${formatINR(totals.prize6pm)} | 8PM ${formatINR(totals.prize8pm)} = *${formatINR(totals.prize)}*\n` +
+        `Fresh: ${formatINR(totals.fresh)} | Total Due: ${formatINR(totals.due)} | Total Joma: ${formatINR(totals.joma)}\n` +
+        `*Latest Net Total: ${formatINR(totals.latestNet)}*`
     );
     return lines.join('\n');
   };
@@ -685,7 +685,7 @@ export function ArchiveView({
                 <div className="text-base sm:text-lg font-extrabold font-mono-tabular text-slate-950 dark:text-white mt-0.5 truncate">
                   {formatINR(dateWiseReportTotals.sold)}{' '}
                   <span className="text-xs font-bold text-sky-700 dark:text-sky-300">
-                    · ₹{formatINR(dateWiseReportTotals.bill)}
+                    · {formatINR(dateWiseReportTotals.bill)}
                   </span>
                 </div>
                 <div className="text-[10.5px] font-semibold font-mono-tabular text-slate-600 dark:text-slate-300 mt-0.5 truncate">
@@ -697,10 +697,10 @@ export function ArchiveView({
                   Time-Wise Prize Payout
                 </div>
                 <div className="text-base sm:text-lg font-extrabold font-mono-tabular text-emerald-700 dark:text-emerald-300 mt-0.5">
-                  ₹{formatINR(dateWiseReportTotals.prize)}
+                  {formatINR(dateWiseReportTotals.prize)}
                 </div>
                 <div className="text-[10.5px] font-semibold font-mono-tabular text-slate-600 dark:text-slate-300 mt-0.5 truncate">
-                  1PM ₹{formatINR(dateWiseReportTotals.prize1pm)} · 6PM ₹{formatINR(dateWiseReportTotals.prize6pm)} · 8PM ₹{formatINR(dateWiseReportTotals.prize8pm)}
+                  1PM {formatINR(dateWiseReportTotals.prize1pm)} · 6PM {formatINR(dateWiseReportTotals.prize6pm)} · 8PM {formatINR(dateWiseReportTotals.prize8pm)}
                 </div>
               </div>
               <div className="kk-surface-card rounded-2xl px-3.5 py-2.5">
@@ -716,10 +716,10 @@ export function ArchiveView({
                         : 'text-slate-950 dark:text-white'
                   }`}
                 >
-                  ₹{formatINR(dateWiseReportTotals.fresh)}
+                  {formatINR(dateWiseReportTotals.fresh)}
                 </div>
                 <div className="text-[10.5px] font-semibold font-mono-tabular text-slate-600 dark:text-slate-300 mt-0.5 truncate">
-                  Latest Net: ₹{formatINR(dateWiseReportTotals.latestNet)}
+                  Latest Net: {formatINR(dateWiseReportTotals.latestNet)}
                 </div>
               </div>
               <div className="kk-surface-card rounded-2xl px-3.5 py-2.5">
@@ -727,13 +727,13 @@ export function ArchiveView({
                   Total Due · Total Joma
                 </div>
                 <div className="text-base sm:text-lg font-extrabold font-mono-tabular text-amber-700 dark:text-amber-300 mt-0.5 truncate">
-                  ₹{formatINR(dateWiseReportTotals.due)}{' '}
+                  {formatINR(dateWiseReportTotals.due)}{' '}
                   <span className="text-xs font-bold text-sky-700 dark:text-sky-300">
-                    · ₹{formatINR(dateWiseReportTotals.joma)}
+                    · {formatINR(dateWiseReportTotals.joma)}
                   </span>
                 </div>
                 <div className="text-[10.5px] font-semibold font-mono-tabular text-slate-600 dark:text-slate-300 mt-0.5 truncate">
-                  Latest: Due ₹{formatINR(dateWiseReportTotals.latestDue)} · Joma ₹{formatINR(dateWiseReportTotals.latestJoma)}
+                  Latest: Due {formatINR(dateWiseReportTotals.latestDue)} · Joma {formatINR(dateWiseReportTotals.latestJoma)}
                 </div>
               </div>
             </div>
@@ -790,7 +790,7 @@ export function ArchiveView({
                                   : 'text-white'
                             }`}
                           >
-                            ₹{formatINR(row.total)}
+                            {formatINR(row.total)}
                           </div>
                         </div>
                       </button>
@@ -819,19 +819,19 @@ export function ArchiveView({
                       <div className="grid grid-cols-4 text-center border-b border-slate-200 dark:border-slate-700/60 bg-emerald-50/35 dark:bg-emerald-500/8 font-mono-tabular text-[11px]">
                         <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
                           <div className="font-sans text-[9px] font-bold text-emerald-800 dark:text-emerald-300">1PM PRIZE</div>
-                          <div className="font-bold text-emerald-700 dark:text-emerald-300">₹{formatINR(row.prize1pm)}</div>
+                          <div className="font-bold text-emerald-700 dark:text-emerald-300">{formatINR(row.prize1pm)}</div>
                         </div>
                         <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
                           <div className="font-sans text-[9px] font-bold text-emerald-800 dark:text-emerald-300">6PM PRIZE</div>
-                          <div className="font-bold text-emerald-700 dark:text-emerald-300">₹{formatINR(row.prize6pm)}</div>
+                          <div className="font-bold text-emerald-700 dark:text-emerald-300">{formatINR(row.prize6pm)}</div>
                         </div>
                         <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
                           <div className="font-sans text-[9px] font-bold text-emerald-800 dark:text-emerald-300">8PM PRIZE</div>
-                          <div className="font-bold text-emerald-700 dark:text-emerald-300">₹{formatINR(row.prize8pm)}</div>
+                          <div className="font-bold text-emerald-700 dark:text-emerald-300">{formatINR(row.prize8pm)}</div>
                         </div>
                         <div className="p-1.5 bg-emerald-100/60 dark:bg-emerald-500/18">
                           <div className="font-sans text-[9px] font-bold text-emerald-900 dark:text-emerald-200">PRIZE</div>
-                          <div className="font-extrabold text-emerald-700 dark:text-emerald-200">₹{formatINR(row.prize)}</div>
+                          <div className="font-extrabold text-emerald-700 dark:text-emerald-200">{formatINR(row.prize)}</div>
                         </div>
                       </div>
 
@@ -839,7 +839,7 @@ export function ArchiveView({
                       <div className="grid grid-cols-4 text-center font-mono-tabular text-[11px]">
                         <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
                           <div className="font-sans text-[9px] font-bold text-slate-600 dark:text-slate-300">BILL</div>
-                          <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(row.bill)}</div>
+                          <div className="font-bold text-slate-950 dark:text-white">{formatINR(row.bill)}</div>
                         </div>
                         <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
                           <div className="font-sans text-[9px] font-bold text-slate-600 dark:text-slate-300">FRESH</div>
@@ -852,23 +852,23 @@ export function ArchiveView({
                                   : 'text-slate-950 dark:text-white'
                             }`}
                           >
-                            ₹{formatINR(row.fresh)}
+                            {formatINR(row.fresh)}
                           </div>
                         </div>
                         <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
                           <div className="font-sans text-[9px] font-bold text-amber-800 dark:text-amber-300">DUE</div>
-                          <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(row.due)}</div>
+                          <div className="font-bold text-slate-950 dark:text-white">{formatINR(row.due)}</div>
                         </div>
                         <div className="p-1.5">
                           <div className="font-sans text-[9px] font-bold text-sky-800 dark:text-sky-300">JOMA</div>
-                          <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(row.joma)}</div>
+                          <div className="font-bold text-slate-950 dark:text-white">{formatINR(row.joma)}</div>
                         </div>
                       </div>
 
                       {!hideLimitPrize && row.limitTotal > 0 && (
                         <div className="px-3 py-1.5 border-t border-slate-200 dark:border-slate-700/60 bg-slate-50/80 dark:bg-slate-900/50 flex items-center justify-between text-[11px] font-mono-tabular">
                           <span className="font-sans text-[10px] font-bold text-slate-600 dark:text-slate-300">LIMIT PRIZE</span>
-                          <span className="font-bold text-slate-950 dark:text-white">₹{formatINR(row.limitTotal)}</span>
+                          <span className="font-bold text-slate-950 dark:text-white">{formatINR(row.limitTotal)}</span>
                         </div>
                       )}
                     </div>
@@ -887,7 +887,7 @@ export function ArchiveView({
                               : 'text-white'
                         }`}
                       >
-                        Latest: ₹{formatINR(dateWiseReportTotals.latestNet)}
+                        Latest: {formatINR(dateWiseReportTotals.latestNet)}
                       </span>
                     </div>
                     <div className="grid grid-cols-4 text-center border-b border-white/10 font-mono-tabular text-[11px]">
@@ -911,37 +911,37 @@ export function ArchiveView({
                     <div className="grid grid-cols-4 text-center border-b border-white/10 font-mono-tabular text-[11px]">
                       <div className="p-1.5 border-r border-white/10">
                         <div className="font-sans text-[9px] text-emerald-200">1PM PRIZE</div>
-                        <div className="font-bold text-emerald-300">₹{formatINR(dateWiseReportTotals.prize1pm)}</div>
+                        <div className="font-bold text-emerald-300">{formatINR(dateWiseReportTotals.prize1pm)}</div>
                       </div>
                       <div className="p-1.5 border-r border-white/10">
                         <div className="font-sans text-[9px] text-emerald-200">6PM PRIZE</div>
-                        <div className="font-bold text-emerald-300">₹{formatINR(dateWiseReportTotals.prize6pm)}</div>
+                        <div className="font-bold text-emerald-300">{formatINR(dateWiseReportTotals.prize6pm)}</div>
                       </div>
                       <div className="p-1.5 border-r border-white/10">
                         <div className="font-sans text-[9px] text-emerald-200">8PM PRIZE</div>
-                        <div className="font-bold text-emerald-300">₹{formatINR(dateWiseReportTotals.prize8pm)}</div>
+                        <div className="font-bold text-emerald-300">{formatINR(dateWiseReportTotals.prize8pm)}</div>
                       </div>
                       <div className="p-1.5">
                         <div className="font-sans text-[9px] text-emerald-200">PRIZE</div>
-                        <div className="font-bold text-emerald-300">₹{formatINR(dateWiseReportTotals.prize)}</div>
+                        <div className="font-bold text-emerald-300">{formatINR(dateWiseReportTotals.prize)}</div>
                       </div>
                     </div>
                     <div className="grid grid-cols-4 text-center font-mono-tabular text-[11px]">
                       <div className="p-1.5 border-r border-white/10">
                         <div className="font-sans text-[9px] text-indigo-200">BILL</div>
-                        <div className="font-bold">₹{formatINR(dateWiseReportTotals.bill)}</div>
+                        <div className="font-bold">{formatINR(dateWiseReportTotals.bill)}</div>
                       </div>
                       <div className="p-1.5 border-r border-white/10">
                         <div className="font-sans text-[9px] text-indigo-200">FRESH</div>
-                        <div className="font-bold">₹{formatINR(dateWiseReportTotals.fresh)}</div>
+                        <div className="font-bold">{formatINR(dateWiseReportTotals.fresh)}</div>
                       </div>
                       <div className="p-1.5 border-r border-white/10">
                         <div className="font-sans text-[9px] text-amber-200">DUE</div>
-                        <div className="font-bold text-amber-200">₹{formatINR(dateWiseReportTotals.due)}</div>
+                        <div className="font-bold text-amber-200">{formatINR(dateWiseReportTotals.due)}</div>
                       </div>
                       <div className="p-1.5">
                         <div className="font-sans text-[9px] text-sky-200">JOMA</div>
-                        <div className="font-bold text-sky-200">₹{formatINR(dateWiseReportTotals.joma)}</div>
+                        <div className="font-bold text-sky-200">{formatINR(dateWiseReportTotals.joma)}</div>
                       </div>
                     </div>
                   </div>
@@ -995,11 +995,11 @@ export function ArchiveView({
                           <td className="px-2 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.day)}</td>
                           <td className="px-2 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.eve)}</td>
                           <td className="px-2.5 py-2.5 text-right font-bold dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.sold)}</td>
-                          <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.bill)}</td>
-                          <td className="px-2 py-2.5 text-right text-emerald-700 dark:text-emerald-300/90 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.prize1pm)}</td>
-                          <td className="px-2 py-2.5 text-right text-emerald-700 dark:text-emerald-300/90 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.prize6pm)}</td>
-                          <td className="px-2 py-2.5 text-right text-emerald-700 dark:text-emerald-300/90 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.prize8pm)}</td>
-                          <td className="px-2.5 py-2.5 text-right font-semibold text-emerald-700 dark:text-emerald-300 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.prize)}</td>
+                          <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.bill)}</td>
+                          <td className="px-2 py-2.5 text-right text-emerald-700 dark:text-emerald-300/90 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.prize1pm)}</td>
+                          <td className="px-2 py-2.5 text-right text-emerald-700 dark:text-emerald-300/90 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.prize6pm)}</td>
+                          <td className="px-2 py-2.5 text-right text-emerald-700 dark:text-emerald-300/90 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.prize8pm)}</td>
+                          <td className="px-2.5 py-2.5 text-right font-semibold text-emerald-700 dark:text-emerald-300 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.prize)}</td>
                           <td
                             className={`px-2.5 py-2.5 text-right font-bold border-r border-slate-200/70 dark:border-slate-700/50 ${
                               row.fresh > 0
@@ -1009,10 +1009,10 @@ export function ArchiveView({
                                   : 'text-slate-900 dark:text-white'
                             }`}
                           >
-                            ₹{formatINR(row.fresh)}
+                            {formatINR(row.fresh)}
                           </td>
-                          <td className="px-2.5 py-2.5 text-right text-amber-800 dark:text-amber-300 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.due)}</td>
-                          <td className="px-2.5 py-2.5 text-right text-sky-800 dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.joma)}</td>
+                          <td className="px-2.5 py-2.5 text-right text-amber-800 dark:text-amber-300 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.due)}</td>
+                          <td className="px-2.5 py-2.5 text-right text-sky-800 dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.joma)}</td>
                           <td
                             className={`px-2.5 py-2.5 text-right font-extrabold border-r border-slate-200/70 dark:border-slate-700/50 ${
                               row.total > 0
@@ -1022,10 +1022,10 @@ export function ArchiveView({
                                   : 'text-slate-900 dark:text-white'
                             }`}
                           >
-                            ₹{formatINR(row.total)}
+                            {formatINR(row.total)}
                           </td>
                           {!hideLimitPrize && (
-                            <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(row.limitTotal)}</td>
+                            <td className="px-2.5 py-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(row.limitTotal)}</td>
                           )}
                           <td className="px-2.5 py-2.5 text-center font-sans">
                             <button
@@ -1054,11 +1054,11 @@ export function ArchiveView({
                         <td className="px-2 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.day)}</td>
                         <td className="px-2 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.eve)}</td>
                         <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.sold)}</td>
-                        <td className="px-2.5 py-2.5 text-right border-r border-white/10">₹{formatINR(dateWiseReportTotals.bill)}</td>
-                        <td className="px-2 py-2.5 text-right text-emerald-300 border-r border-white/10">₹{formatINR(dateWiseReportTotals.prize1pm)}</td>
-                        <td className="px-2 py-2.5 text-right text-emerald-300 border-r border-white/10">₹{formatINR(dateWiseReportTotals.prize6pm)}</td>
-                        <td className="px-2 py-2.5 text-right text-emerald-300 border-r border-white/10">₹{formatINR(dateWiseReportTotals.prize8pm)}</td>
-                        <td className="px-2.5 py-2.5 text-right text-emerald-300 border-r border-white/10">₹{formatINR(dateWiseReportTotals.prize)}</td>
+                        <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.bill)}</td>
+                        <td className="px-2 py-2.5 text-right text-emerald-300 border-r border-white/10">{formatINR(dateWiseReportTotals.prize1pm)}</td>
+                        <td className="px-2 py-2.5 text-right text-emerald-300 border-r border-white/10">{formatINR(dateWiseReportTotals.prize6pm)}</td>
+                        <td className="px-2 py-2.5 text-right text-emerald-300 border-r border-white/10">{formatINR(dateWiseReportTotals.prize8pm)}</td>
+                        <td className="px-2.5 py-2.5 text-right text-emerald-300 border-r border-white/10">{formatINR(dateWiseReportTotals.prize)}</td>
                         <td
                           className={`px-2.5 py-2.5 text-right border-r border-white/10 ${
                             dateWiseReportTotals.fresh > 0
@@ -1068,10 +1068,10 @@ export function ArchiveView({
                                 : 'text-white'
                           }`}
                         >
-                          ₹{formatINR(dateWiseReportTotals.fresh)}
+                          {formatINR(dateWiseReportTotals.fresh)}
                         </td>
-                        <td className="px-2.5 py-2.5 text-right text-amber-200 border-r border-white/10">₹{formatINR(dateWiseReportTotals.due)}</td>
-                        <td className="px-2.5 py-2.5 text-right text-sky-200 border-r border-white/10">₹{formatINR(dateWiseReportTotals.joma)}</td>
+                        <td className="px-2.5 py-2.5 text-right text-amber-200 border-r border-white/10">{formatINR(dateWiseReportTotals.due)}</td>
+                        <td className="px-2.5 py-2.5 text-right text-sky-200 border-r border-white/10">{formatINR(dateWiseReportTotals.joma)}</td>
                         <td
                           className={`px-2.5 py-2.5 text-right border-r border-white/10 ${
                             dateWiseReportTotals.latestNet > 0
@@ -1083,10 +1083,10 @@ export function ArchiveView({
                           title="Latest date's Net Payable"
                         >
                           <span className="font-sans text-[9px] text-indigo-200 mr-1">Latest</span>
-                          ₹{formatINR(dateWiseReportTotals.latestNet)}
+                          {formatINR(dateWiseReportTotals.latestNet)}
                         </td>
                         {!hideLimitPrize && (
-                          <td className="px-2.5 py-2.5 text-right border-r border-white/10">₹{formatINR(dateWiseReportTotals.limitTotal)}</td>
+                          <td className="px-2.5 py-2.5 text-right border-r border-white/10">{formatINR(dateWiseReportTotals.limitTotal)}</td>
                         )}
                         <td className="px-2.5 py-2.5" />
                       </tr>
@@ -1145,14 +1145,14 @@ export function ArchiveView({
                                 ({formatINR(item.totals.mor)}/{formatINR(item.totals.day)}/{formatINR(item.totals.eve)})
                               </span>
                               <span>
-                                Prize: <strong className="text-emerald-700 dark:text-emerald-300">₹{formatINR(item.totals.prize)}</strong>{' '}
-                                (₹{formatINR(item.totals.prize1pm)}/₹{formatINR(item.totals.prize6pm)}/₹{formatINR(item.totals.prize8pm)})
+                                Prize: <strong className="text-emerald-700 dark:text-emerald-300">{formatINR(item.totals.prize)}</strong>{' '}
+                                ({formatINR(item.totals.prize1pm)}/{formatINR(item.totals.prize6pm)}/{formatINR(item.totals.prize8pm)})
                               </span>
                               <span>
-                                Due: <strong className="text-amber-700 dark:text-amber-300">₹{formatINR(item.totals.due)}</strong>
+                                Due: <strong className="text-amber-700 dark:text-amber-300">{formatINR(item.totals.due)}</strong>
                               </span>
                               <span>
-                                Joma: <strong className="text-sky-700 dark:text-sky-300">₹{formatINR(item.totals.joma)}</strong>
+                                Joma: <strong className="text-sky-700 dark:text-sky-300">{formatINR(item.totals.joma)}</strong>
                               </span>
                               <span>
                                 Net:{' '}
@@ -1165,7 +1165,7 @@ export function ArchiveView({
                                         : 'text-slate-950 dark:text-white'
                                   }
                                 >
-                                  ₹{formatINR(item.totals.latestNet)}
+                                  {formatINR(item.totals.latestNet)}
                                 </strong>
                               </span>
                             </div>
@@ -1281,7 +1281,7 @@ export function ArchiveView({
                         </span>
                       </div>
                       <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 font-mono-tabular mt-0.5">
-                        Sold: {formatINR(snap.totalSold)} · Bill: ₹{formatINR(snap.totalBill)} · Prize: ₹{formatINR(snap.totalPrize)} · Net:{' '}
+                        Sold: {formatINR(snap.totalSold)} · Bill: {formatINR(snap.totalBill)} · Prize: {formatINR(snap.totalPrize)} · Net:{' '}
                         <span
                           className={
                             snap.totalNetPayable > 0
@@ -1291,9 +1291,9 @@ export function ArchiveView({
                                 : ''
                           }
                         >
-                          ₹{formatINR(snap.totalNetPayable)}
+                          {formatINR(snap.totalNetPayable)}
                         </span>
-                        {!hideLimitPrize && <> · Limit Prize: ₹{formatINR(snap.limitGrandTotal)}</>}
+                        {!hideLimitPrize && <> · Limit Prize: {formatINR(snap.limitGrandTotal)}</>}
                       </div>
                     </div>
                   </button>
@@ -1407,7 +1407,7 @@ export function ArchiveView({
                           options={sellerSummaries.map((s) => ({
                             key: s.name.trim().toUpperCase(),
                             label: s.name,
-                            meta: `₹${formatINR(s.total)}`,
+                            meta: `${formatINR(s.total)}`,
                           }))}
                           selectedKeys={selectedNames}
                           onChange={setSelectedNames}
@@ -1438,15 +1438,15 @@ export function ArchiveView({
                             {adminSum ? (
                               <>
                                 <span>Sold: {formatINR(adminSum.sold)}</span>
-                                <span>Bill: ₹{formatINR(adminSum.bill)}</span>
+                                <span>Bill: {formatINR(adminSum.bill)}</span>
                                 <span className="text-emerald-700">
-                                  Prize: ₹{formatINR(adminSum.prizeTotal)}
+                                  Prize: {formatINR(adminSum.prizeTotal)}
                                 </span>
                                 <span className="text-sky-800">
-                                  Joma: ₹{formatINR(adminSum.joma)}
+                                  Joma: {formatINR(adminSum.joma)}
                                 </span>
                                 <span className="text-amber-800">
-                                  Due: ₹{formatINR(adminSum.due)}
+                                  Due: {formatINR(adminSum.due)}
                                 </span>
                                 <span
                                   className={
@@ -1457,17 +1457,17 @@ export function ArchiveView({
                                         : ''
                                   }
                                 >
-                                  Total: ₹{formatINR(adminSum.total)}
+                                  Total: {formatINR(adminSum.total)}
                                 </span>
                               </>
                             ) : (
                               <>
-                                <span>Rate: ₹{formatINR(ownSeller!.rate)}</span>
+                                <span>Rate: {formatINR(ownSeller!.rate)}</span>
                                 <span className="text-sky-800">
-                                  Joma: ₹{formatINR(ownSeller!.joma)}
+                                  Joma: {formatINR(ownSeller!.joma)}
                                 </span>
                                 <span className="text-amber-800">
-                                  Due: ₹{formatINR(ownSeller!.due)}
+                                  Due: {formatINR(ownSeller!.due)}
                                 </span>
                               </>
                             )}
@@ -1496,7 +1496,7 @@ export function ArchiveView({
                                         : 'text-white'
                                   }`}
                                 >
-                                  Total: ₹{formatINR(s.total)}
+                                  Total: {formatINR(s.total)}
                                 </span>
                               </div>
                               <div className="grid grid-cols-4 text-center border-b border-slate-200 dark:border-slate-700/60 bg-slate-50 dark:bg-slate-900/70 font-mono-tabular text-[11px]">
@@ -1520,11 +1520,11 @@ export function ArchiveView({
                               <div className="grid grid-cols-3 text-center border-b border-slate-200 dark:border-slate-700/60 font-mono-tabular text-[11px]">
                                 <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
                                   <div className="font-sans text-[9px] font-bold text-slate-600 dark:text-slate-300">BILL</div>
-                                  <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(s.bill)}</div>
+                                  <div className="font-bold text-slate-950 dark:text-white">{formatINR(s.bill)}</div>
                                 </div>
                                 <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60 bg-emerald-50/50 dark:bg-emerald-500/12">
                                   <div className="font-sans text-[9px] font-bold text-emerald-800 dark:text-emerald-300">PRIZE</div>
-                                  <div className="font-bold text-emerald-700 dark:text-emerald-300">₹{formatINR(s.prizeTotal)}</div>
+                                  <div className="font-bold text-emerald-700 dark:text-emerald-300">{formatINR(s.prizeTotal)}</div>
                                 </div>
                                 <div className="p-1.5">
                                   <div className="font-sans text-[9px] font-bold text-slate-600 dark:text-slate-300">FRESH</div>
@@ -1537,18 +1537,18 @@ export function ArchiveView({
                                           : 'text-slate-950 dark:text-white'
                                     }`}
                                   >
-                                    ₹{formatINR(s.fresh)}
+                                    {formatINR(s.fresh)}
                                   </div>
                                 </div>
                               </div>
                               <div className="grid grid-cols-3 text-center font-mono-tabular text-[11px]">
                                 <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
                                   <div className="font-sans text-[9px] font-bold text-sky-800 dark:text-sky-300">JOMA</div>
-                                  <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(s.joma)}</div>
+                                  <div className="font-bold text-slate-950 dark:text-white">{formatINR(s.joma)}</div>
                                 </div>
                                 <div className="p-1.5 border-r border-slate-200 dark:border-slate-700/60">
                                   <div className="font-sans text-[9px] font-bold text-amber-800 dark:text-amber-300">DUE</div>
-                                  <div className="font-bold text-slate-950 dark:text-white">₹{formatINR(s.due)}</div>
+                                  <div className="font-bold text-slate-950 dark:text-white">{formatINR(s.due)}</div>
                                 </div>
                                 <div className="p-1.5 bg-indigo-50/70 dark:bg-teal-500/15">
                                   <div className="font-sans text-[9px] font-bold text-[var(--kk-brand)] dark:text-teal-200">TOTAL</div>
@@ -1561,7 +1561,7 @@ export function ArchiveView({
                                           : 'text-slate-950 dark:text-white'
                                     }`}
                                   >
-                                    ₹{formatINR(s.total)}
+                                    {formatINR(s.total)}
                                   </div>
                                 </div>
                               </div>
@@ -1580,7 +1580,7 @@ export function ArchiveView({
                                       : 'text-white'
                                 }`}
                               >
-                                ₹{formatINR(sellerTotals.total)}
+                                {formatINR(sellerTotals.total)}
                               </span>
                             </div>
                             <div className="grid grid-cols-4 text-center border-b border-white/10 font-mono-tabular text-[10.5px]">
@@ -1604,11 +1604,11 @@ export function ArchiveView({
                             <div className="grid grid-cols-3 text-center border-b border-white/10 font-mono-tabular text-[10.5px]">
                               <div className="p-1.5 border-r border-white/10">
                                 <div className="font-sans text-[9px] text-indigo-200">BILL</div>
-                                <div className="font-bold">₹{formatINR(sellerTotals.bill)}</div>
+                                <div className="font-bold">{formatINR(sellerTotals.bill)}</div>
                               </div>
                               <div className="p-1.5 border-r border-white/10">
                                 <div className="font-sans text-[9px] text-emerald-300">PRIZE</div>
-                                <div className="font-bold text-emerald-300">₹{formatINR(sellerTotals.prizeTotal)}</div>
+                                <div className="font-bold text-emerald-300">{formatINR(sellerTotals.prizeTotal)}</div>
                               </div>
                               <div className="p-1.5">
                                 <div className="font-sans text-[9px] text-indigo-200">FRESH</div>
@@ -1621,18 +1621,18 @@ export function ArchiveView({
                                         : 'text-white'
                                   }`}
                                 >
-                                  ₹{formatINR(sellerTotals.fresh)}
+                                  {formatINR(sellerTotals.fresh)}
                                 </div>
                               </div>
                             </div>
                             <div className="grid grid-cols-3 text-center font-mono-tabular text-[10.5px]">
                               <div className="p-1.5 border-r border-white/10">
                                 <div className="font-sans text-[9px] text-indigo-200">JOMA</div>
-                                <div className="font-bold">₹{formatINR(sellerTotals.joma)}</div>
+                                <div className="font-bold">{formatINR(sellerTotals.joma)}</div>
                               </div>
                               <div className="p-1.5 border-r border-white/10">
                                 <div className="font-sans text-[9px] text-amber-300">DUE</div>
-                                <div className="font-bold text-amber-200">₹{formatINR(sellerTotals.due)}</div>
+                                <div className="font-bold text-amber-200">{formatINR(sellerTotals.due)}</div>
                               </div>
                               <div className="p-1.5">
                                 <div className="font-sans text-[9px] text-indigo-200">TOTAL</div>
@@ -1645,7 +1645,7 @@ export function ArchiveView({
                                         : 'text-white'
                                   }`}
                                 >
-                                  ₹{formatINR(sellerTotals.total)}
+                                  {formatINR(sellerTotals.total)}
                                 </div>
                               </div>
                             </div>
@@ -1663,7 +1663,7 @@ export function ArchiveView({
                                     options={sellerSummaries.map((s) => ({
                                       key: s.name.trim().toUpperCase(),
                                       label: s.name,
-                                      meta: `₹${formatINR(s.total)}`,
+                                      meta: `${formatINR(s.total)}`,
                                     }))}
                                     selectedKeys={selectedNames}
                                     onChange={setSelectedNames}
@@ -1693,8 +1693,8 @@ export function ArchiveView({
                                   <td className="px-2.5 py-2 text-center font-bold text-slate-900 dark:text-slate-100 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.day)}</td>
                                   <td className="px-2.5 py-2 text-center font-bold text-slate-900 dark:text-slate-100 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.eve)}</td>
                                   <td className="px-2.5 py-2 text-center font-bold dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.sold)}</td>
-                                  <td className="px-2.5 py-2 text-center border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.bill)}</td>
-                                  <td className="px-2.5 py-2 text-center font-semibold text-emerald-700 dark:text-emerald-300 border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.prizeTotal)}</td>
+                                  <td className="px-2.5 py-2 text-center border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.bill)}</td>
+                                  <td className="px-2.5 py-2 text-center font-semibold text-emerald-700 dark:text-emerald-300 border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.prizeTotal)}</td>
                                   <td
                                     className={`px-2.5 py-2 text-center font-bold border-r border-slate-200/70 dark:border-slate-700/50 ${
                                       s.fresh > 0
@@ -1704,10 +1704,10 @@ export function ArchiveView({
                                           : 'text-slate-900 dark:text-white'
                                     }`}
                                   >
-                                    ₹{formatINR(s.fresh)}
+                                    {formatINR(s.fresh)}
                                   </td>
-                                  <td className="px-2.5 py-2 text-center border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.joma)}</td>
-                                  <td className="px-2.5 py-2 text-center border-r border-slate-200/70 dark:border-slate-700/50">₹{formatINR(s.due)}</td>
+                                  <td className="px-2.5 py-2 text-center border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.joma)}</td>
+                                  <td className="px-2.5 py-2 text-center border-r border-slate-200/70 dark:border-slate-700/50">{formatINR(s.due)}</td>
                                   <td
                                     className={`px-2.5 py-2 text-center font-bold ${
                                       s.total > 0
@@ -1717,7 +1717,7 @@ export function ArchiveView({
                                           : 'text-slate-900 dark:text-white'
                                     }`}
                                   >
-                                    ₹{formatINR(s.total)}
+                                    {formatINR(s.total)}
                                   </td>
                                 </tr>
                               ))}
@@ -1729,8 +1729,8 @@ export function ArchiveView({
                                 <td className="px-2.5 py-2.5 text-center border-r border-white/10">{formatINR(sellerTotals.day)}</td>
                                 <td className="px-2.5 py-2.5 text-center border-r border-white/10">{formatINR(sellerTotals.eve)}</td>
                                 <td className="px-2.5 py-2.5 text-center border-r border-white/10">{formatINR(sellerTotals.sold)}</td>
-                                <td className="px-2.5 py-2.5 text-center border-r border-white/10">₹{formatINR(sellerTotals.bill)}</td>
-                                <td className="px-2.5 py-2.5 text-center text-emerald-300 border-r border-white/10">₹{formatINR(sellerTotals.prizeTotal)}</td>
+                                <td className="px-2.5 py-2.5 text-center border-r border-white/10">{formatINR(sellerTotals.bill)}</td>
+                                <td className="px-2.5 py-2.5 text-center text-emerald-300 border-r border-white/10">{formatINR(sellerTotals.prizeTotal)}</td>
                                 <td
                                   className={`px-2.5 py-2.5 text-center border-r border-white/10 ${
                                     sellerTotals.fresh > 0
@@ -1740,10 +1740,10 @@ export function ArchiveView({
                                         : 'text-white'
                                   }`}
                                 >
-                                  ₹{formatINR(sellerTotals.fresh)}
+                                  {formatINR(sellerTotals.fresh)}
                                 </td>
-                                <td className="px-2.5 py-2.5 text-center border-r border-white/10">₹{formatINR(sellerTotals.joma)}</td>
-                                <td className="px-2.5 py-2.5 text-center border-r border-white/10">₹{formatINR(sellerTotals.due)}</td>
+                                <td className="px-2.5 py-2.5 text-center border-r border-white/10">{formatINR(sellerTotals.joma)}</td>
+                                <td className="px-2.5 py-2.5 text-center border-r border-white/10">{formatINR(sellerTotals.due)}</td>
                                 <td
                                   className={`px-2.5 py-2.5 text-center ${
                                     sellerTotals.total > 0
@@ -1753,7 +1753,7 @@ export function ArchiveView({
                                         : 'text-white'
                                   }`}
                                 >
-                                  ₹{formatINR(sellerTotals.total)}
+                                  {formatINR(sellerTotals.total)}
                                 </td>
                               </tr>
                             </tfoot>
@@ -1768,7 +1768,7 @@ export function ArchiveView({
                         <div className="font-mono-tabular font-semibold space-y-0.5">
                           {limitGroups.map((g) => (
                             <div key={g.sessionId}>
-                              {g.sessionId}: {g.rows.length} entries · Total ₹{formatINR(g.sessionTotal)}
+                              {g.sessionId}: {g.rows.length} entries · Total {formatINR(g.sessionTotal)}
                             </div>
                           ))}
                         </div>
@@ -1865,7 +1865,7 @@ export function ArchiveView({
                             </span>
                           </div>
                           <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 font-mono-tabular mt-0.5">
-                            Sold: {formatINR(binSnap.totalSold)} · Bill: ₹{formatINR(binSnap.totalBill)} · Prize: ₹{formatINR(binSnap.totalPrize)} · Net:{' '}
+                            Sold: {formatINR(binSnap.totalSold)} · Bill: {formatINR(binSnap.totalBill)} · Prize: {formatINR(binSnap.totalPrize)} · Net:{' '}
                             <span
                               className={
                                 binSnap.totalNetPayable > 0
@@ -1875,7 +1875,7 @@ export function ArchiveView({
                                     : ''
                               }
                             >
-                              ₹{formatINR(binSnap.totalNetPayable)}
+                              {formatINR(binSnap.totalNetPayable)}
                             </span>
                           </div>
                         </div>
@@ -1957,10 +1957,10 @@ export function ArchiveView({
                     Date: {formatDateDDMMYYYY(pendingRestoreSnap.date)}
                   </div>
                   <div className="font-mono-tabular text-slate-700 dark:text-slate-300">
-                    Sold: {formatINR(pendingRestoreSnap.totalSold)} · Bill: ₹{formatINR(pendingRestoreSnap.totalBill)}
+                    Sold: {formatINR(pendingRestoreSnap.totalSold)} · Bill: {formatINR(pendingRestoreSnap.totalBill)}
                   </div>
                   <div className="font-mono-tabular text-slate-700 dark:text-slate-300">
-                    Prize: ₹{formatINR(pendingRestoreSnap.totalPrize)} · Net: ₹{formatINR(pendingRestoreSnap.totalNetPayable)}
+                    Prize: {formatINR(pendingRestoreSnap.totalPrize)} · Net: {formatINR(pendingRestoreSnap.totalNetPayable)}
                   </div>
                 </div>
                 <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
@@ -2102,10 +2102,10 @@ export function ArchiveView({
                     Date: {formatDateDDMMYYYY(pendingDeleteSnap.date)}
                   </div>
                   <div className="font-mono-tabular text-slate-700 dark:text-slate-300">
-                    Sold: {formatINR(pendingDeleteSnap.totalSold)} · Bill: ₹{formatINR(pendingDeleteSnap.totalBill)}
+                    Sold: {formatINR(pendingDeleteSnap.totalSold)} · Bill: {formatINR(pendingDeleteSnap.totalBill)}
                   </div>
                   <div className="font-mono-tabular text-slate-700 dark:text-slate-300">
-                    Prize: ₹{formatINR(pendingDeleteSnap.totalPrize)} · Net: ₹{formatINR(pendingDeleteSnap.totalNetPayable)}
+                    Prize: {formatINR(pendingDeleteSnap.totalPrize)} · Net: {formatINR(pendingDeleteSnap.totalNetPayable)}
                   </div>
                 </div>
                 <p className="text-xs font-medium text-slate-600 dark:text-slate-300">

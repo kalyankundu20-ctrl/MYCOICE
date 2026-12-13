@@ -1251,9 +1251,9 @@ function formatLedgerRow(label: string, value: string, width = 27): string {
 
 function formatSignedRupee(val: number, forceSign?: '+' | '-'): string {
   const abs = formatINRWhole(Math.abs(val));
-  if (forceSign === '-') return `-₹${abs}`;
-  if (forceSign === '+') return `+₹${abs}`;
-  return val < 0 ? `-₹${abs}` : `₹${abs}`;
+  if (forceSign === '-') return `-${abs}`;
+  if (forceSign === '+') return `+${abs}`;
+  return val < 0 ? `-${abs}` : `${abs}`;
 }
 
 function buildDigitalInvoiceMessage(params: {

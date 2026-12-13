@@ -111,7 +111,7 @@ export function MasterChainTab({
     const dateStr = formatDateDDMMYYYY(billingDate);
     onPreviewMessage(
       `${subName} — Bill Card`,
-      `${dateStr} • Net ₹${formatINR(bill.total)}`,
+      `${dateStr} • Net ${formatINR(bill.total)}`,
       bill.waMessage,
       '',
       { bill, dateStr }
@@ -395,7 +395,7 @@ export function MasterChainTab({
           <div className="kk-surface-card rounded-2xl px-4 py-3">
             <div className="text-[11px] font-semibold text-slate-500">Gross Bill</div>
             <div className="mt-1 text-xl font-bold font-mono-tabular text-slate-950">
-              ₹{formatINR(totals.bill)}
+              {formatINR(totals.bill)}
             </div>
             <div className="text-[10.5px] font-semibold text-slate-500 mt-0.5">
               1PM + 6PM + 8PM
@@ -404,7 +404,7 @@ export function MasterChainTab({
           <div className="kk-surface-card rounded-2xl px-4 py-3">
             <div className="text-[11px] font-semibold text-slate-500">Sub Prizes (-)</div>
             <div className="mt-1 text-xl font-bold font-mono-tabular text-emerald-700">
-              ₹{formatINR(totals.prize)}
+              {formatINR(totals.prize)}
             </div>
             <div className="text-[10.5px] font-semibold text-slate-500 mt-0.5">
               Winning Total
@@ -421,7 +421,7 @@ export function MasterChainTab({
                     : 'text-slate-950'
               }`}
             >
-              ₹{formatINR(totals.fresh)}
+              {formatINR(totals.fresh)}
             </div>
             <div className="text-[10.5px] font-semibold text-slate-500 mt-0.5">
               Bill − Prize
@@ -440,7 +440,7 @@ export function MasterChainTab({
                     : 'text-white'
               }`}
             >
-              ₹{formatINR(totals.total)}
+              {formatINR(totals.total)}
             </div>
             <div className="text-[11px] font-semibold text-indigo-100/90 mt-1">
               Joma − / Due +
@@ -577,7 +577,7 @@ export function MasterChainTab({
               />
             </label>
             <label className="flex flex-col gap-1 text-xs font-bold text-slate-800">
-              <span>Rate (₹)</span>
+              <span>Rate</span>
               <input
                 type="number"
                 step="0.05"
@@ -588,7 +588,7 @@ export function MasterChainTab({
               />
             </label>
             <label className="flex flex-col gap-1 text-xs font-bold text-slate-800">
-              <span>Due (₹)</span>
+              <span>Due</span>
               <FormulaNumberInput
                 id="new-sub-seller-due"
                 label="NEW SUB · DUE"
@@ -647,9 +647,9 @@ export function MasterChainTab({
                   <th className="bill-col-sold px-[1px] sm:px-2.5 py-3 text-center text-slate-100 border-r border-white/10 whitespace-nowrap">SOLD</th>
                   <th className="bill-col-bill px-[1px] sm:px-2.5 py-3 text-center text-white border-r border-white/10 whitespace-nowrap">BILL</th>
                   <th className="bill-col-fresh px-[1px] sm:px-2.5 py-3 text-center text-emerald-200 border-r border-white/10 whitespace-nowrap">FRESH</th>
-                  <th className="px-2 sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">1PM ₹</th>
-                  <th className="px-2 sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">6PM ₹</th>
-                  <th className="px-2 sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">8PM ₹</th>
+                  <th className="px-2 sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">1PM</th>
+                  <th className="px-2 sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">6PM</th>
+                  <th className="px-2 sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">8PM</th>
                   <th className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] px-1.5 sm:px-2.5 py-3 text-center border-r border-white/10 whitespace-nowrap">
                     JOMA<span className="hidden sm:inline"> (-)</span>
                   </th>
@@ -999,7 +999,7 @@ export function MasterChainTab({
                             : 'text-white'
                       }`}
                     >
-                      ₹{formatINR(totals.total)}
+                      {formatINR(totals.total)}
                     </td>
                     {showRateMobile && (
                       <>
@@ -1046,7 +1046,7 @@ export function MasterChainTab({
                       </span>
                       {showRateMobile && (
                         <span className="text-xs font-mono-tabular font-semibold text-white/80 shrink-0">
-                          ₹{sub.rate}
+                          {sub.rate}
                         </span>
                       )}
                     </div>
@@ -1083,13 +1083,13 @@ export function MasterChainTab({
                         <div className="border border-slate-200 rounded-xl p-2.5">
                           <div className="font-sans text-[11px] font-bold text-slate-600">BILL</div>
                           <div className="mt-0.5 text-sm font-extrabold text-slate-950">
-                            ₹{formatINR(bill.bill)}
+                            {formatINR(bill.bill)}
                           </div>
                         </div>
                         <div className="border border-emerald-200 bg-emerald-50/60 rounded-xl p-2.5">
                           <div className="font-sans text-[11px] font-bold text-emerald-800">PRIZE (-)</div>
                           <div className="mt-0.5 text-sm font-extrabold text-emerald-700">
-                            ₹{formatINR(bill.prizeTotal)}
+                            {formatINR(bill.prizeTotal)}
                           </div>
                         </div>
                         <div className="border border-slate-200 rounded-xl p-2.5">
@@ -1103,7 +1103,7 @@ export function MasterChainTab({
                                   : 'text-slate-950'
                             }`}
                           >
-                            ₹{formatINR(bill.fresh)}
+                            {formatINR(bill.fresh)}
                           </div>
                         </div>
                       </div>
@@ -1166,7 +1166,7 @@ export function MasterChainTab({
                             />
                           </label>
                           <label className="space-y-1">
-                            <span className="text-xs font-bold text-slate-600">Rate (₹)</span>
+                            <span className="text-xs font-bold text-slate-600">Rate</span>
                             <input
                               type="number"
                               step="0.05"
@@ -1200,7 +1200,7 @@ export function MasterChainTab({
                                   : 'text-slate-950'
                             }`}
                           >
-                            ₹{formatINR(bill.total)}
+                            {formatINR(bill.total)}
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5">
@@ -1283,7 +1283,7 @@ export function MasterChainTab({
                         : 'text-white'
                   }`}
                 >
-                  ₹{formatINR(totals.total)}
+                  {formatINR(totals.total)}
                 </span>
               </div>
               <div className="grid grid-cols-4 sm:grid-cols-8 text-center font-mono-tabular">
@@ -1305,22 +1305,22 @@ export function MasterChainTab({
                 </div>
                 <div className="px-2 py-2.5 border-r border-white/10">
                   <div className="font-sans text-[11px] font-semibold text-indigo-200">BILL</div>
-                  <div className="mt-0.5 text-xs sm:text-sm font-bold">₹{formatINR(totals.bill)}</div>
+                  <div className="mt-0.5 text-xs sm:text-sm font-bold">{formatINR(totals.bill)}</div>
                 </div>
                 <div className="px-2 py-2.5 border-r border-white/10">
                   <div className="font-sans text-[11px] font-semibold text-emerald-300">PRIZE</div>
                   <div className="mt-0.5 text-xs sm:text-sm font-bold text-emerald-300">
-                    ₹{formatINR(totals.prize)}
+                    {formatINR(totals.prize)}
                   </div>
                 </div>
                 <div className="px-2 py-2.5 border-r border-white/10">
                   <div className="font-sans text-[11px] font-semibold text-indigo-200">JOMA</div>
-                  <div className="mt-0.5 text-xs sm:text-sm font-bold">₹{formatINR(totals.joma)}</div>
+                  <div className="mt-0.5 text-xs sm:text-sm font-bold">{formatINR(totals.joma)}</div>
                 </div>
                 <div className="px-2 py-2.5">
                   <div className="font-sans text-[11px] font-semibold text-amber-300">DUE</div>
                   <div className="mt-0.5 text-xs sm:text-sm font-bold text-amber-200">
-                    ₹{formatINR(totals.due)}
+                    {formatINR(totals.due)}
                   </div>
                 </div>
               </div>

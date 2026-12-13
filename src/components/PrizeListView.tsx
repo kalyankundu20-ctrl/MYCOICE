@@ -125,7 +125,7 @@ export const PrizeListView = memo(function PrizeListView({
       .map(([key, info]) => ({
         key,
         label: info.label,
-        meta: `${info.count} · ₹${formatINR(info.total)}`,
+        meta: `${info.count} · ${formatINR(info.total)}`,
       }));
   }, [visiblePrizeList, sessionFilter]);
 
@@ -303,7 +303,7 @@ export const PrizeListView = memo(function PrizeListView({
                     transition={{ duration: 0.35, delay: 0.15 }}
                     className="text-lg sm:text-xl font-bold font-mono-tabular text-emerald-300 leading-tight"
                   >
-                    ₹{formatINR(animatedGrandTotal)}
+                    {formatINR(animatedGrandTotal)}
                   </motion.div>
                 </div>
 
@@ -417,7 +417,7 @@ export const PrizeListView = memo(function PrizeListView({
                       </div>
                       <div className="flex items-center gap-1.5 mt-0.5">
                         <span className="text-xs font-extrabold font-mono-tabular text-emerald-700 dark:text-emerald-300">
-                          ₹{formatINR(d.total)}
+                          {formatINR(d.total)}
                         </span>
                         <span className="text-[10px] font-semibold text-slate-400 truncate">
                           · {d.time} Total
@@ -458,7 +458,7 @@ export const PrizeListView = memo(function PrizeListView({
                         AppSounds.tap();
                         onPreviewMessage(
                           `${d.time} - ${d.name} Prize List`,
-                          `Date: ${formatDateDDMM(date)} · ${d.ticketCount} winning • ₹${formatINR(d.total)}`,
+                          `Date: ${formatDateDDMM(date)} · ${d.ticketCount} winning • ${formatINR(d.total)}`,
                           d.waMessage,
                           d.waUrl
                         );
@@ -601,7 +601,7 @@ export const PrizeListView = memo(function PrizeListView({
                   {formatINR(totals.svc)}
                 </td>
                 <td className="px-1 sm:px-3 py-2.5 sm:py-3 text-center text-emerald-800 dark:text-emerald-300 tracking-[-0.04em] sm:tracking-normal whitespace-nowrap">
-                  <span className="hidden sm:inline">₹</span>{formatINR(totals.total)}
+                  {formatINR(totals.total)}
                 </td>
               </tr>
             </tfoot>

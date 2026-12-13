@@ -475,7 +475,7 @@ export function buildSellerInviteWhatsAppUrl(
     ? [
         `*KK Agency — Mobile App Login*`,
         `Name: *${sellerName}*`,
-        `Rate: ₹${rate}`,
+        `Rate: ${rate}`,
         ``,
         `Login ID: *${loginId}*`,
         `Password: *${loginPassword}*`,
@@ -488,7 +488,7 @@ export function buildSellerInviteWhatsAppUrl(
     : [
         `*KK Agency — Mobile App Login*`,
         `Name: *${sellerName}*`,
-        `Rate: ₹${rate}`,
+        `Rate: ${rate}`,
         ``,
         `Direct App Link:`,
         link,

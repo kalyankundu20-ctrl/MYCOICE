@@ -1944,11 +1944,11 @@ export function SellerPortalApp({
         `Name: *${sum.name}*`,
         `1PM: ${formatINR(sum.mor)} | 6PM: ${formatINR(sum.day)} | 8PM: ${formatINR(sum.eve)}`,
         `Total Sold: ${formatINR(sum.sold)}`,
-        `Gross Bill: ₹${formatINR(sum.bill)}`,
-        `Prize (-): ₹${formatINR(sum.prizeTotal)}`,
-        `Fresh: ₹${formatINR(sum.fresh)}`,
-        `Joma (-): ₹${formatINR(sum.joma)} | Due (+): ₹${formatINR(sum.due)}`,
-        `*NET TOTAL: ₹${formatINR(sum.total)}*`,
+        `Gross Bill: ${formatINR(sum.bill)}`,
+        `Prize (-): ${formatINR(sum.prizeTotal)}`,
+        `Fresh: ${formatINR(sum.fresh)}`,
+        `Joma (-): ${formatINR(sum.joma)} | Due (+): ${formatINR(sum.due)}`,
+        `*NET TOTAL: ${formatINR(sum.total)}*`,
       ].join('\n');
       return {
         id,
@@ -2550,7 +2550,7 @@ export function SellerPortalApp({
     setPreviewModal({
       isOpen: true,
       title: `${myBill.name} — Bill Card`,
-      subtitle: `${dateStr} • Net ₹${formatINR(myBill.total)}`,
+      subtitle: `${dateStr} • Net ${formatINR(myBill.total)}`,
       message: myBill.waMessage,
       waUrl: '',
       billData: { bill: myBill, dateStr },
@@ -3053,7 +3053,7 @@ export function SellerPortalApp({
                 <span>Restored Archive · {formatDateDDMMYYYY(restoredSnapshot.date)}</span>
               </div>
               <div className="text-[11px] font-mono-tabular text-white/85">
-                Sold: {formatINR(restoredSnapshot.totalSold)} · Bill: ₹{formatINR(restoredSnapshot.totalBill)} · Prize: ₹{formatINR(restoredSnapshot.totalPrize)} · Net:{' '}
+                Sold: {formatINR(restoredSnapshot.totalSold)} · Bill: {formatINR(restoredSnapshot.totalBill)} · Prize: {formatINR(restoredSnapshot.totalPrize)} · Net:{' '}
                 <span
                   className={
                     restoredSnapshot.totalNetPayable > 0
@@ -3063,7 +3063,7 @@ export function SellerPortalApp({
                         : 'text-white font-bold'
                   }
                 >
-                  ₹{formatINR(restoredSnapshot.totalNetPayable)}
+                  {formatINR(restoredSnapshot.totalNetPayable)}
                 </span>
               </div>
             </div>
@@ -3155,7 +3155,7 @@ export function SellerPortalApp({
                   <div className="kk-surface-card kk-kpi-gross rounded-2xl p-3.5">
                     <div className="text-[11px] font-bold text-slate-500 dark:text-teal-200/85">Gross Bill</div>
                     <div className="text-xl sm:text-2xl font-black font-mono-tabular text-slate-950 dark:text-white mt-0.5">
-                      ₹{formatINR(myBill.bill)}
+                      {formatINR(myBill.bill)}
                     </div>
                     <div className="text-[11px] font-semibold font-mono-tabular mt-0.5">
                       <span className="text-slate-500 dark:text-slate-300">Fresh: </span>
@@ -3168,14 +3168,14 @@ export function SellerPortalApp({
                               : 'text-slate-700 dark:text-slate-200'
                         }
                       >
-                        ₹{formatINR(myBill.fresh)}
+                        {formatINR(myBill.fresh)}
                       </span>
                     </div>
                   </div>
                   <div className="kk-surface-card kk-kpi-prizes rounded-2xl p-3.5">
                     <div className="text-[11px] font-bold text-slate-500 dark:text-rose-300/90">Prize (-)</div>
                     <div className="text-xl sm:text-2xl font-black font-mono-tabular text-emerald-700 dark:text-rose-400 mt-0.5">
-                      ₹{formatINR(myBill.prizeTotal)}
+                      {formatINR(myBill.prizeTotal)}
                     </div>
                     <div className="text-[11px] font-semibold text-emerald-700 dark:text-rose-300 mt-0.5">
                       {hasAnyWinningNumbers ? `${myBill.prizes.length} Wins` : 'Waiting Win #'}
@@ -3192,7 +3192,7 @@ export function SellerPortalApp({
                             : 'text-white'
                       }`}
                     >
-                      ₹{formatINR(myBill.total)}
+                      {formatINR(myBill.total)}
                     </div>
                     <div className="text-[10.5px] font-semibold text-indigo-100 font-mono-tabular mt-0.5">
                       Joma − / Due +
@@ -3255,7 +3255,7 @@ export function SellerPortalApp({
                           {formatINR(myBill.mor)}
                         </div>
                         <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                          ₹{formatINR(myBill.amt1pm)}
+                          {formatINR(myBill.amt1pm)}
                         </div>
                       </div>
                       <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-sky-400/25 rounded-xl p-2 sm:p-2.5 text-center">
@@ -3264,7 +3264,7 @@ export function SellerPortalApp({
                           {formatINR(myBill.day)}
                         </div>
                         <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                          ₹{formatINR(myBill.amt6pm)}
+                          {formatINR(myBill.amt6pm)}
                         </div>
                       </div>
                       <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-violet-400/25 rounded-xl p-2 sm:p-2.5 text-center">
@@ -3273,7 +3273,7 @@ export function SellerPortalApp({
                           {formatINR(myBill.eve)}
                         </div>
                         <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                          ₹{formatINR(myBill.amt8pm)}
+                          {formatINR(myBill.amt8pm)}
                         </div>
                       </div>
                       <div className="bg-indigo-50/70 dark:bg-teal-500/15 border border-indigo-200/80 dark:border-teal-400/35 rounded-xl p-2 sm:p-2.5 text-center">
@@ -3282,7 +3282,7 @@ export function SellerPortalApp({
                           {formatINR(myBill.sold)}
                         </div>
                         <div className="text-[10px] font-semibold text-slate-600 dark:text-teal-200/90">
-                          ₹{formatINR(myBill.bill)}
+                          {formatINR(myBill.bill)}
                         </div>
                       </div>
                     </div>
@@ -3292,7 +3292,7 @@ export function SellerPortalApp({
                       <div className="bg-emerald-50/60 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-400/30 rounded-xl p-2.5 text-center">
                         <div className="font-sans text-[10px] font-bold text-emerald-800 dark:text-emerald-300">PRIZE (-)</div>
                         <div className="text-sm sm:text-base font-black text-emerald-800 dark:text-emerald-200 mt-0.5">
-                          ₹{formatINR(myBill.prizeTotal)}
+                          {formatINR(myBill.prizeTotal)}
                         </div>
                       </div>
                       <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-slate-700/75 rounded-xl p-2.5 text-center">
@@ -3306,19 +3306,19 @@ export function SellerPortalApp({
                                 : 'text-slate-950 dark:text-white'
                           }`}
                         >
-                          ₹{formatINR(myBill.fresh)}
+                          {formatINR(myBill.fresh)}
                         </div>
                       </div>
                       <div className="bg-sky-50/70 dark:bg-sky-500/15 border border-sky-200/80 dark:border-sky-400/30 rounded-xl p-2.5 text-center">
                         <div className="font-sans text-[10px] font-bold text-sky-900 dark:text-sky-300">JOMA (-)</div>
                         <div className="text-sm sm:text-base font-black text-sky-950 dark:text-sky-200 mt-0.5">
-                          ₹{formatINR(myBill.joma)}
+                          {formatINR(myBill.joma)}
                         </div>
                       </div>
                       <div className="bg-amber-50/70 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-400/30 rounded-xl p-2.5 text-center">
                         <div className="font-sans text-[10px] font-bold text-amber-900 dark:text-amber-300">DUE (+)</div>
                         <div className="text-sm sm:text-base font-black text-amber-950 dark:text-amber-200 mt-0.5">
-                          ₹{formatINR(myBill.due)}
+                          {formatINR(myBill.due)}
                         </div>
                       </div>
                       <div className="col-span-2 sm:col-span-1 bg-indigo-50/90 dark:bg-teal-500/20 border border-indigo-200 dark:border-teal-400/40 rounded-xl p-2.5 text-center">
@@ -3332,7 +3332,7 @@ export function SellerPortalApp({
                                 : 'text-slate-950 dark:text-white'
                           }`}
                         >
-                          ₹{formatINR(myBill.total)}
+                          {formatINR(myBill.total)}
                         </div>
                       </div>
                     </div>

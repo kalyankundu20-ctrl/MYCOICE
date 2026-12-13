@@ -537,7 +537,7 @@ export function WinningNumberView({
               >
                 <Trophy className="w-3.5 h-3.5 text-amber-300" />
                 <span>
-                  Prize List ({prizeCount} • ₹{formatINR(prizeTotal)})
+                  Prize List ({prizeCount} • {formatINR(prizeTotal)})
                 </span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </motion.button>

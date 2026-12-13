@@ -125,9 +125,9 @@ function VisualBillReceiptCard({ billData }: { billData: BillReceiptPayload }) {
   const statusLabel = isAdvance ? 'Advance / Credit' : isSettled ? 'Settled' : 'Payable';
   const formatSigned = (val: number, sign?: '+' | '-') => {
     const abs = formatINRWhole(Math.abs(val));
-    if (sign === '-') return `-₹${abs}`;
-    if (sign === '+') return `+₹${abs}`;
-    return val < 0 ? `-₹${abs}` : `₹${abs}`;
+    if (sign === '-') return `-${abs}`;
+    if (sign === '+') return `+${abs}`;
+    return val < 0 ? `-${abs}` : `${abs}`;
   };
 
   return (
@@ -189,21 +189,21 @@ function VisualBillReceiptCard({ billData }: { billData: BillReceiptPayload }) {
               <div className="font-sans text-[9.5px] font-extrabold text-amber-800">1PM MOR</div>
               <div className="text-sm font-black text-slate-950 mt-0.5">{formatINRWhole(bill.mor)}</div>
               <div className="text-[9.5px] font-bold text-emerald-700">
-                {bill.amt1pm > 0 ? `₹${formatINRWhole(bill.amt1pm)}` : '—'}
+                {bill.amt1pm > 0 ? `${formatINRWhole(bill.amt1pm)}` : '—'}
               </div>
             </div>
             <div className="rounded-xl bg-sky-50/80 border border-sky-200/80 py-2 px-1">
               <div className="font-sans text-[9.5px] font-extrabold text-sky-800">6PM DAY</div>
               <div className="text-sm font-black text-slate-950 mt-0.5">{formatINRWhole(bill.day)}</div>
               <div className="text-[9.5px] font-bold text-emerald-700">
-                {bill.amt6pm > 0 ? `₹${formatINRWhole(bill.amt6pm)}` : '—'}
+                {bill.amt6pm > 0 ? `${formatINRWhole(bill.amt6pm)}` : '—'}
               </div>
             </div>
             <div className="rounded-xl bg-violet-50/80 border border-violet-200/80 py-2 px-1">
               <div className="font-sans text-[9.5px] font-extrabold text-violet-800">8PM EVE</div>
               <div className="text-sm font-black text-slate-950 mt-0.5">{formatINRWhole(bill.eve)}</div>
               <div className="text-[9.5px] font-bold text-emerald-700">
-                {bill.amt8pm > 0 ? `₹${formatINRWhole(bill.amt8pm)}` : '—'}
+                {bill.amt8pm > 0 ? `${formatINRWhole(bill.amt8pm)}` : '—'}
               </div>
             </div>
             <div className="rounded-xl bg-indigo-50/90 border border-indigo-200/90 py-2 px-1">
@@ -212,7 +212,7 @@ function VisualBillReceiptCard({ billData }: { billData: BillReceiptPayload }) {
                 {formatINRWhole(bill.sold)}
               </div>
               <div className="text-[9.5px] font-bold text-emerald-700">
-                {bill.prizeTotal > 0 ? `₹${formatINRWhole(bill.prizeTotal)}` : '—'}
+                {bill.prizeTotal > 0 ? `${formatINRWhole(bill.prizeTotal)}` : '—'}
               </div>
             </div>
           </div>
@@ -349,7 +349,7 @@ function VisualPrizeListCard({ billData }: { billData: BillReceiptPayload }) {
               Total Winning Prize
             </div>
             <div className="text-base font-black font-mono-tabular text-emerald-700">
-              ₹{formatINRWhole(bill.prizeTotal)}
+              {formatINRWhole(bill.prizeTotal)}
             </div>
           </div>
         </div>
@@ -362,7 +362,7 @@ function VisualPrizeListCard({ billData }: { billData: BillReceiptPayload }) {
                 1PM MOR ({count1pm})
               </div>
               <div className="text-xs font-black text-emerald-700 mt-0.5">
-                ₹{formatINRWhole(bill.amt1pm)}
+                {formatINRWhole(bill.amt1pm)}
               </div>
             </div>
             <div className="rounded-xl bg-sky-50/80 border border-sky-200/80 py-2 px-1">
@@ -370,7 +370,7 @@ function VisualPrizeListCard({ billData }: { billData: BillReceiptPayload }) {
                 6PM DAY ({count6pm})
               </div>
               <div className="text-xs font-black text-emerald-700 mt-0.5">
-                ₹{formatINRWhole(bill.amt6pm)}
+                {formatINRWhole(bill.amt6pm)}
               </div>
             </div>
             <div className="rounded-xl bg-violet-50/80 border border-violet-200/80 py-2 px-1">
@@ -378,7 +378,7 @@ function VisualPrizeListCard({ billData }: { billData: BillReceiptPayload }) {
                 8PM EVE ({count8pm})
               </div>
               <div className="text-xs font-black text-emerald-700 mt-0.5">
-                ₹{formatINRWhole(bill.amt8pm)}
+                {formatINRWhole(bill.amt8pm)}
               </div>
             </div>
           </div>
@@ -419,7 +419,7 @@ function VisualPrizeListCard({ billData }: { billData: BillReceiptPayload }) {
                   </span>
                 </span>
                 <span className="font-extrabold text-emerald-700 shrink-0">
-                  ₹{formatINRWhole(p.total)}
+                  {formatINRWhole(p.total)}
                 </span>
               </div>
             ))}
@@ -436,7 +436,7 @@ function VisualPrizeListCard({ billData }: { billData: BillReceiptPayload }) {
               </div>
             </div>
             <div className="text-xl font-black font-mono-tabular tracking-tight">
-              ₹{formatINRWhole(bill.prizeTotal)}
+              {formatINRWhole(bill.prizeTotal)}
             </div>
           </div>
         </div>

@@ -34,7 +34,7 @@ export const LimitPrizeView = memo(function LimitPrizeView({
         <div className="text-right">
           <div className="text-xs font-bold text-slate-600 dark:text-slate-300">Grand Total</div>
           <div className="text-lg font-extrabold font-mono-tabular text-red-700 dark:text-rose-400">
-            ₹{formatINR(grandTotal)}
+            {formatINR(grandTotal)}
           </div>
         </div>
       </div>
@@ -146,7 +146,7 @@ export const LimitPrizeView = memo(function LimitPrizeView({
                             AppSounds.tap();
                             onPreviewMessage(
                               `${group.sessionId} Limit Prize`,
-                              `${group.sessionId} Total: ₹${formatINR(group.sessionTotal)}`,
+                              `${group.sessionId} Total: ${formatINR(group.sessionTotal)}`,
                               group.waMessage,
                               group.waUrl
                             );
@@ -159,7 +159,7 @@ export const LimitPrizeView = memo(function LimitPrizeView({
                       </div>
                     </td>
                     <td colSpan={3} className="px-2 sm:px-3.5 py-2 text-center font-mono-tabular font-extrabold text-slate-950 dark:text-white whitespace-nowrap">
-                      {group.sessionId} ₹{formatINR(group.sessionTotal)}
+                      {group.sessionId} {formatINR(group.sessionTotal)}
                     </td>
                   </tr>
                 </Fragment>
@@ -173,7 +173,7 @@ export const LimitPrizeView = memo(function LimitPrizeView({
                   GRAND TOTAL
                 </td>
                 <td colSpan={3} className="px-2 sm:px-3.5 py-2.5 sm:py-3 text-center font-mono-tabular whitespace-nowrap">
-                  ₹{formatINR(grandTotal)}
+                  {formatINR(grandTotal)}
                 </td>
               </tr>
             </tfoot>

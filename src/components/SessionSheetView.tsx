@@ -34,6 +34,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  computeRowQtyAndRange,
   formatINR,
   formatSessionRowsForCopy,
   getRangeEndInt,
@@ -894,6 +895,12 @@ export const SessionSheetView = memo(function SessionSheetView({
   const [pasteText, setPasteText] = useState('');
   const [copiedBanner, setCopiedBanner] = useState(false);
   const [pasteFeedback, setPasteFeedback] = useState('');
+  const [topCopyPasteBanner, setTopCopyPasteBanner] = useState<{
+    mode: 'copy' | 'paste';
+    rows: number;
+    qty: number;
+    detail?: string;
+  } | null>(null);
   const [pendingPasteConfirm, setPendingPasteConfirm] = useState<{
     allEntries: Array<Omit<TicketEntryRow, 'id'>>;
     uniqueEntries: Array<Omit<TicketEntryRow, 'id'>>;
@@ -903,6 +910,17 @@ export const SessionSheetView = memo(function SessionSheetView({
     sampleLabel: string;
   } | null>(null);
   const pasteTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const sumEntriesQty = useCallback((entries: Array<Omit<TicketEntryRow, 'id'>>) => {
+    let total = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const calc = computeRowQtyAndRange({ id: '', ...entries[i] });
+      if (Number.isFinite(calc.qty)) {
+        total += calc.qty;
+      }
+    }
+    return Math.round(total * 100) / 100;
+  }, []);
 
   const existingTicketDupKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -965,8 +983,34 @@ export const SessionSheetView = memo(function SessionSheetView({
     setRangeAnchor(null);
     setRangeFocus(null);
     setPendingPasteConfirm(null);
+    setTopCopyPasteBanner(null);
     lastCheckedIdxRef.current = null;
   }, [sessionId, sessionDefaultItem]);
+
+  // Live preview of Quick Entry count as soon as Item + Start (+ End) are typed — BEFORE tapping "+ Add Entry"
+  const quickEntryPreview = useMemo(() => {
+    const startTrim = qStart.trim();
+    if (!startTrim) return null;
+    const effectiveItem = qItem.trim().toUpperCase() || sessionDefaultItem;
+    const calc = computeRowQtyAndRange({
+      id: '__quick_preview__',
+      name: qName,
+      item: effectiveItem,
+      start: startTrim,
+      end: qEnd.trim(),
+      qtyOverride: '',
+      rangeOverride: '',
+    });
+    if (calc.qty <= 0 && calc.range <= 0) return null;
+    return {
+      item: effectiveItem,
+      qty: calc.qty,
+      range: calc.range,
+      multiplier: calc.itemMultiplier,
+      startLabel: calc.startNumInt !== null ? pad5(calc.startNumInt) : startTrim,
+      endLabel: calc.rangeEndInt !== null ? pad5(calc.rangeEndInt) : null,
+    };
+  }, [qName, qItem, qStart, qEnd, sessionDefaultItem]);
 
   useEffect(() => {
     let dragRaf: number | null = null;
@@ -1218,6 +1262,11 @@ export const SessionSheetView = memo(function SessionSheetView({
     [pasteText, qName, qItem, availableNames]
   );
 
+  const parsedPasteTotalQty = useMemo(
+    () => sumEntriesQty(parsedPasteRows),
+    [parsedPasteRows, sumEntriesQty]
+  );
+
   const showPasteNotice = useCallback((msg: string) => {
     setPasteFeedback(msg);
     window.setTimeout(() => {
@@ -1412,9 +1461,17 @@ export const SessionSheetView = memo(function SessionSheetView({
       }
 
       if (duplicateEntries.length === 0) {
+        const addedQty = sumEntriesQty(entries);
         AppSounds.success();
         onBulkAddEntries(entries, targetRowId);
-        showPasteNotice(`Added ${entries.length} row${entries.length > 1 ? 's' : ''} to ${sessionId}`);
+        setTopCopyPasteBanner({
+          mode: 'paste',
+          rows: entries.length,
+          qty: addedQty,
+        });
+        showPasteNotice(
+          `Pasted ${entries.length} row${entries.length > 1 ? 's' : ''} · Count: ${formatINR(addedQty)}`
+        );
         if (fromBulkBox) {
           setPasteText('');
           setPastePanelOpen(false);
@@ -1434,7 +1491,7 @@ export const SessionSheetView = memo(function SessionSheetView({
         sampleLabel,
       });
     },
-    [existingTicketDupKeys, onBulkAddEntries, sessionId, showPasteNotice]
+    [existingTicketDupKeys, onBulkAddEntries, sumEntriesQty, showPasteNotice]
   );
 
   const handleApplyBulkPaste = () => {
@@ -2600,18 +2657,75 @@ export const SessionSheetView = memo(function SessionSheetView({
     await writeClipboard(text);
     AppSounds.success();
     setCopiedBanner(true);
+
+    const effectiveRowQty = (r: ComputedTicketRow) => {
+      if (r.isExcludedFromCount) return 0;
+      const v = r.qtyOverride !== '' ? Number(r.qtyOverride) : r.qty;
+      return Number.isFinite(v) ? v : 0;
+    };
+
     if (selectedRowIds.size > 0) {
-      showPasteNotice(`Copied ${selectedRowIds.size} selected row${selectedRowIds.size > 1 ? 's' : ''}`);
+      let qtySum = 0;
+      let count = 0;
+      for (const r of filteredRows) {
+        if (!selectedRowIds.has(r.id)) continue;
+        count++;
+        qtySum += effectiveRowQty(r);
+      }
+      const roundedQty = Math.round(qtySum * 100) / 100;
+      setTopCopyPasteBanner({ mode: 'copy', rows: count, qty: roundedQty });
+      showPasteNotice(
+        `Copied ${count} row${count > 1 ? 's' : ''} · Count: ${formatINR(roundedQty)}`
+      );
     } else if (hasMultiCellRange && cellRangeBounds) {
-      showPasteNotice(`Copied ${cellRangeBounds.cellCount} selected cells`);
+      let qtySum = 0;
+      let rowCount = 0;
+      for (let rIdx = cellRangeBounds.minRow; rIdx <= cellRangeBounds.maxRow; rIdx++) {
+        const r = filteredRows[rIdx];
+        if (!r) continue;
+        rowCount++;
+        qtySum += effectiveRowQty(r);
+      }
+      const roundedQty = Math.round(qtySum * 100) / 100;
+      setTopCopyPasteBanner({
+        mode: 'copy',
+        rows: rowCount,
+        qty: roundedQty,
+        detail: `${cellRangeBounds.cellCount} cells`,
+      });
+      showPasteNotice(
+        `Copied ${cellRangeBounds.cellCount} cells · Count: ${formatINR(roundedQty)}`
+      );
+    } else {
+      let filledCount = 0;
+      for (let i = 0; i < computation.rows.length; i++) {
+        const r = computation.rows[i];
+        if (
+          (r.name || r.item || r.start || r.end || r.qtyOverride || r.rangeOverride) &&
+          !r.isExcludedFromCount
+        ) {
+          filledCount++;
+        }
+      }
+      setTopCopyPasteBanner({
+        mode: 'copy',
+        rows: filledCount,
+        qty: computation.totalQty,
+      });
+      showPasteNotice(
+        `Copied ${filledCount} row${filledCount === 1 ? '' : 's'} · Count: ${formatINR(computation.totalQty)}`
+      );
     }
     window.setTimeout(() => setCopiedBanner(false), 2000);
   }, [
     buildCopyTextFromSelection,
     writeClipboard,
-    selectedRowIds.size,
+    selectedRowIds,
+    filteredRows,
     hasMultiCellRange,
     cellRangeBounds,
+    computation.rows,
+    computation.totalQty,
     showPasteNotice,
   ]);
 
@@ -2885,9 +2999,34 @@ export const SessionSheetView = memo(function SessionSheetView({
               patches.push({ rowId: targetRow.id, patch });
             }
             if (patches.length > 0) {
+              let qtySum = 0;
+              for (const p of patches) {
+                const orig = filteredRows.find((r) => r.id === p.rowId);
+                if (!orig) continue;
+                const merged: TicketEntryRow = {
+                  id: orig.id,
+                  name: p.patch.name ?? orig.name,
+                  item: p.patch.item ?? orig.item,
+                  start: p.patch.start ?? orig.start,
+                  end: p.patch.end ?? orig.end,
+                  qtyOverride: p.patch.qtyOverride ?? orig.qtyOverride,
+                  rangeOverride: p.patch.rangeOverride ?? orig.rangeOverride,
+                };
+                const calc = computeRowQtyAndRange(merged);
+                if (Number.isFinite(calc.qty)) qtySum += calc.qty;
+              }
+              const roundedQty = Math.round(qtySum * 100) / 100;
               AppSounds.success();
               onBatchPatchRows(patches);
-              showPasteNotice(`Pasted into ${patches.length} cells`);
+              setTopCopyPasteBanner({
+                mode: 'paste',
+                rows: patches.length,
+                qty: roundedQty,
+                detail: `${patches.length} cells`,
+              });
+              showPasteNotice(
+                `Pasted ${patches.length} cells · Count: ${formatINR(roundedQty)}`
+              );
               clearSelection();
               return;
             }
@@ -3108,6 +3247,49 @@ export const SessionSheetView = memo(function SessionSheetView({
       tabIndex={-1}
       onKeyDown={handleSheetKeyDown}
     >
+      {/* TOP Copy / Paste Count Banner (always visible at the very top of the sheet) */}
+      {topCopyPasteBanner && (
+        <div
+          className={`rounded-2xl px-3.5 py-2 border-2 flex items-center justify-between gap-2 shadow-xs ${
+            topCopyPasteBanner.mode === 'paste'
+              ? 'bg-blue-50 dark:bg-sky-500/20 border-blue-500 dark:border-cyan-400/70 text-blue-950 dark:text-sky-100'
+              : 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-500 dark:border-emerald-400/70 text-emerald-950 dark:text-emerald-100'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold min-w-0">
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wide text-white ${
+                topCopyPasteBanner.mode === 'paste'
+                  ? 'bg-blue-600 dark:bg-cyan-500/45'
+                  : 'bg-emerald-600 dark:bg-emerald-500/45'
+              }`}
+            >
+              {topCopyPasteBanner.mode === 'paste' ? (
+                <ClipboardPaste className="w-3 h-3" />
+              ) : (
+                <Copy className="w-3 h-3" />
+              )}
+              <span>{topCopyPasteBanner.mode === 'paste' ? 'Pasted' : 'Copied'}</span>
+            </span>
+            <span className="font-mono-tabular text-sm font-black">
+              Count: {formatINR(topCopyPasteBanner.qty)}
+            </span>
+            <span className="text-[11px] font-bold opacity-80 font-mono-tabular">
+              ({topCopyPasteBanner.rows} {topCopyPasteBanner.rows === 1 ? 'row' : 'rows'}
+              {topCopyPasteBanner.detail ? ` · ${topCopyPasteBanner.detail}` : ''})
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTopCopyPasteBanner(null)}
+            aria-label="Dismiss copy/paste count"
+            className="p-1 rounded-lg opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Executive Session Header + Quick Entry */}
       <form
         onSubmit={handleQuickSubmit}
@@ -3127,7 +3309,14 @@ export const SessionSheetView = memo(function SessionSheetView({
           <div className="flex items-center gap-3 text-[11px] sm:text-xs font-mono-tabular font-semibold text-indigo-100 shrink-0">
             <span>Rows: <strong className="text-white">{filledRowCount}</strong></span>
             <span>Limit: <strong className="text-white">{limitThreshold}</strong></span>
-            <span>Qty: <strong className="text-white">{formatINR(computation.totalQty)}</strong></span>
+            <span className="inline-flex items-center gap-1">
+              <span>Qty: <strong className="text-white">{formatINR(computation.totalQty)}</strong></span>
+              {quickEntryPreview && (
+                <span className="px-1.5 py-0.5 rounded-md bg-emerald-400/25 border border-emerald-300/60 text-emerald-200 text-[10.5px] font-black leading-none">
+                  +{formatINR(quickEntryPreview.qty)}
+                </span>
+              )}
+            </span>
           </div>
         </div>
 
@@ -3199,16 +3388,41 @@ export const SessionSheetView = memo(function SessionSheetView({
             />
           </label>
 
+          {quickEntryPreview && (
+            <div className="col-span-2 sm:col-span-5 sm:order-6 rounded-xl px-3 py-1.5 bg-emerald-50 dark:bg-emerald-500/18 border border-emerald-300/90 dark:border-emerald-400/45 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-emerald-950 dark:text-emerald-100">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-600 dark:bg-emerald-500/40 text-white font-mono-tabular font-black text-xs">
+                  <Calculator className="w-3.5 h-3.5" />
+                  <span>Count: {formatINR(quickEntryPreview.qty)}</span>
+                </span>
+                <span className="font-mono-tabular text-[11.5px] font-bold text-emerald-800 dark:text-emerald-200">
+                  {quickEntryPreview.range} {quickEntryPreview.range === 1 ? 'no' : 'nos'} × {quickEntryPreview.multiplier}
+                </span>
+              </div>
+              <span className="font-mono-tabular text-[11px] font-extrabold text-emerald-900/80 dark:text-emerald-200/90">
+                {quickEntryPreview.item} · {quickEntryPreview.startLabel}
+                {quickEntryPreview.endLabel && quickEntryPreview.endLabel !== quickEntryPreview.startLabel
+                  ? `–${quickEntryPreview.endLabel}`
+                  : ''}
+              </span>
+            </div>
+          )}
+
           <button
             type="submit"
-            className="col-span-2 sm:col-span-1 h-9 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-bold text-white bg-[var(--kk-brand)] hover:bg-[var(--kk-brand-hover)] dark:bg-gradient-to-r dark:from-sky-500 dark:to-teal-500 dark:hover:from-sky-400 dark:hover:to-teal-400 rounded-xl transition-colors cursor-pointer shadow-xs"
+            className="col-span-2 sm:col-span-1 sm:order-5 h-9 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-bold text-white bg-[var(--kk-brand)] hover:bg-[var(--kk-brand-hover)] dark:bg-gradient-to-r dark:from-sky-500 dark:to-teal-500 dark:hover:from-sky-400 dark:hover:to-teal-400 rounded-xl transition-colors cursor-pointer shadow-xs"
           >
             <Plus className="w-4 h-4" />
             <span>Add Entry</span>
+            {quickEntryPreview && (
+              <span className="ml-0.5 px-1.5 py-0.5 rounded-md bg-white/20 text-[11px] font-mono-tabular font-black leading-none">
+                {formatINR(quickEntryPreview.qty)}
+              </span>
+            )}
           </button>
 
           {/* One-tap Session Item Code Bar + All / Limit Filter */}
-          <div className="col-span-2 sm:col-span-5 flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-700/55">
+          <div className="col-span-2 sm:col-span-5 sm:order-7 flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-700/55">
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
               <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 shrink-0 mr-0.5 hidden min-[410px]:inline">
                 Quick Item:
@@ -3373,10 +3587,15 @@ export const SessionSheetView = memo(function SessionSheetView({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-bold text-slate-700 dark:text-slate-200 font-mono-tabular">
               {parsedPasteRows.length > 0 ? (
-                <span className="text-emerald-700 dark:text-emerald-300">
-                  Detected {parsedPasteRows.length} row{parsedPasteRows.length > 1 ? 's' : ''} · First:{' '}
-                  {parsedPasteRows[0].item} {parsedPasteRows[0].start}
-                  {parsedPasteRows[0].end ? `-${parsedPasteRows[0].end}` : ''}
+                <span className="inline-flex flex-wrap items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
+                  <span className="px-2 py-0.5 rounded-lg bg-emerald-600 text-white font-black text-[11px]">
+                    Count: {formatINR(parsedPasteTotalQty)}
+                  </span>
+                  <span>
+                    {parsedPasteRows.length} row{parsedPasteRows.length > 1 ? 's' : ''} · First:{' '}
+                    {parsedPasteRows[0].item} {parsedPasteRows[0].start}
+                    {parsedPasteRows[0].end ? `-${parsedPasteRows[0].end}` : ''}
+                  </span>
                 </span>
               ) : (
                 <span className="text-slate-500 dark:text-slate-400">Paste numbers above to preview</span>
@@ -3399,7 +3618,10 @@ export const SessionSheetView = memo(function SessionSheetView({
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold text-white bg-[var(--kk-brand)] hover:bg-[var(--kk-brand-hover)] dark:bg-gradient-to-r dark:from-sky-500 dark:to-teal-500 disabled:opacity-40 rounded-xl cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Add {parsedPasteRows.length || ''} Rows</span>
+                <span>
+                  Add {parsedPasteRows.length || ''} Rows
+                  {parsedPasteTotalQty > 0 ? ` (${formatINR(parsedPasteTotalQty)})` : ''}
+                </span>
               </button>
             </div>
           </div>
@@ -3436,13 +3658,19 @@ export const SessionSheetView = memo(function SessionSheetView({
               <button
                 type="button"
                 onClick={() => {
+                  const addedQty = sumEntriesQty(pendingPasteConfirm.uniqueEntries);
                   AppSounds.success();
                   onBulkAddEntries(
                     pendingPasteConfirm.uniqueEntries,
                     pendingPasteConfirm.targetRowId
                   );
+                  setTopCopyPasteBanner({
+                    mode: 'paste',
+                    rows: pendingPasteConfirm.uniqueEntries.length,
+                    qty: addedQty,
+                  });
                   showPasteNotice(
-                    `Skipped ${pendingPasteConfirm.duplicateEntries.length} duplicates · Added ${pendingPasteConfirm.uniqueEntries.length} new rows`
+                    `Skipped ${pendingPasteConfirm.duplicateEntries.length} duplicates · Added ${pendingPasteConfirm.uniqueEntries.length} rows · Count: ${formatINR(addedQty)}`
                   );
                   if (pendingPasteConfirm.fromBulkBox) {
                     setPasteText('');
@@ -3458,13 +3686,19 @@ export const SessionSheetView = memo(function SessionSheetView({
             <button
               type="button"
               onClick={() => {
+                const addedQty = sumEntriesQty(pendingPasteConfirm.allEntries);
                 AppSounds.success();
                 onBulkAddEntries(
                   pendingPasteConfirm.allEntries,
                   pendingPasteConfirm.targetRowId
                 );
+                setTopCopyPasteBanner({
+                  mode: 'paste',
+                  rows: pendingPasteConfirm.allEntries.length,
+                  qty: addedQty,
+                });
                 showPasteNotice(
-                  `Pasted all ${pendingPasteConfirm.allEntries.length} rows to ${sessionId}`
+                  `Pasted ${pendingPasteConfirm.allEntries.length} rows · Count: ${formatINR(addedQty)}`
                 );
                 if (pendingPasteConfirm.fromBulkBox) {
                   setPasteText('');
@@ -3732,7 +3966,12 @@ export const SessionSheetView = memo(function SessionSheetView({
                   if (!text) return;
                   await writeClipboard(text);
                   AppSounds.success();
-                  showPasteNotice(`Copied ${chosen.length} pasted rows (Sum: ${formatINR(pastedSummary.qtySum)})`);
+                  setTopCopyPasteBanner({
+                    mode: 'copy',
+                    rows: chosen.length,
+                    qty: pastedSummary.qtySum,
+                  });
+                  showPasteNotice(`Copied ${chosen.length} pasted rows (Count: ${formatINR(pastedSummary.qtySum)})`);
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-blue-900 dark:text-sky-100 bg-white dark:bg-white/10 hover:bg-blue-100 dark:hover:bg-white/20 border border-blue-300 dark:border-sky-400/40 rounded-lg cursor-pointer transition-colors"
               >
@@ -3752,6 +3991,38 @@ export const SessionSheetView = memo(function SessionSheetView({
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {isScrolledPastSearch && topCopyPasteBanner && !pastedSummary && (
+          <div
+            className={`rounded-2xl px-3 py-1.5 border flex items-center justify-between gap-2 text-xs font-bold shadow-xs ${
+              topCopyPasteBanner.mode === 'paste'
+                ? 'bg-blue-50 dark:bg-sky-500/20 border-blue-400 dark:border-cyan-400/60 text-blue-950 dark:text-sky-100'
+                : 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-400/60 text-emerald-950 dark:text-emerald-100'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 min-w-0 font-mono-tabular">
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase text-white ${
+                  topCopyPasteBanner.mode === 'paste' ? 'bg-blue-600' : 'bg-emerald-600'
+                }`}
+              >
+                {topCopyPasteBanner.mode === 'paste' ? 'Pasted' : 'Copied'}
+              </span>
+              <span className="font-black">Count: {formatINR(topCopyPasteBanner.qty)}</span>
+              <span className="text-[11px] opacity-80">
+                ({topCopyPasteBanner.rows} {topCopyPasteBanner.rows === 1 ? 'row' : 'rows'})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTopCopyPasteBanner(null)}
+              aria-label="Dismiss copy/paste count"
+              className="p-0.5 opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
         </div>

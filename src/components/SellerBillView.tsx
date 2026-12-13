@@ -118,7 +118,7 @@ export const SellerBillView = memo(function SellerBillView({
     const dateStr = formatDateDDMMYYYY(date);
     onPreviewMessage(
       `${row.name} — Bill Card`,
-      `${dateStr} • Net ₹${formatINR(row.total)}`,
+      `${dateStr} • Net ${formatINR(row.total)}`,
       row.waMessage,
       '',
       { bill: row, dateStr }
@@ -373,13 +373,13 @@ export const SellerBillView = memo(function SellerBillView({
         <div className="kk-surface-card kk-kpi-gross rounded-xl sm:rounded-2xl px-3 py-1.5 sm:px-4 sm:py-3 text-center">
           <div className="text-[10.5px] sm:text-[11px] leading-tight font-semibold text-slate-500 dark:text-teal-200/85">Gross Bill</div>
           <div className="mt-0.5 sm:mt-1 text-[17px] leading-tight sm:text-xl font-bold font-mono-tabular text-slate-950 dark:text-white">
-            ₹{formatINR(totals.bill)}
+            {formatINR(totals.bill)}
           </div>
         </div>
         <div className="kk-surface-card kk-kpi-prizes rounded-xl sm:rounded-2xl px-3 py-1.5 sm:px-4 sm:py-3 text-center">
           <div className="text-[10.5px] sm:text-[11px] leading-tight font-semibold text-slate-500 dark:text-rose-300/90">Seller Prizes (-)</div>
           <div className="mt-0.5 sm:mt-1 text-[17px] leading-tight sm:text-xl font-bold font-mono-tabular text-emerald-700 dark:text-rose-400">
-            ₹{formatINR(totals.prize)}
+            {formatINR(totals.prize)}
           </div>
         </div>
         <div className="kk-surface-card kk-kpi-fresh rounded-xl sm:rounded-2xl px-3 py-1.5 sm:px-4 sm:py-3 text-center">
@@ -393,7 +393,7 @@ export const SellerBillView = memo(function SellerBillView({
                   : 'text-slate-950 dark:text-white'
             }`}
           >
-            ₹{formatINR(totals.fresh)}
+            {formatINR(totals.fresh)}
           </div>
         </div>
         <div className="col-span-2 lg:col-span-1 kk-brand-gradient kk-kpi-net text-white rounded-xl sm:rounded-2xl px-3 py-2.5 sm:px-5 sm:py-3.5 flex flex-col items-center justify-center text-center">
@@ -401,7 +401,7 @@ export const SellerBillView = memo(function SellerBillView({
             Net Payable Total
           </div>
           {(() => {
-            const netText = `₹${formatINR(totals.total)}`;
+            const netText = `${formatINR(totals.total)}`;
             const mobileSizeClass =
               netText.length <= 8
                 ? 'text-[48px] min-[390px]:text-[54px] sm:text-[58px]'
@@ -615,7 +615,7 @@ export const SellerBillView = memo(function SellerBillView({
             />
           </label>
           <label className="flex flex-col gap-1 text-xs font-bold text-slate-800 dark:text-slate-200">
-            <span>Rate (₹)</span>
+            <span>Rate</span>
             <input
               type="number"
               step="0.05"
@@ -625,7 +625,7 @@ export const SellerBillView = memo(function SellerBillView({
             />
           </label>
           <label className="flex flex-col gap-1 text-xs font-bold text-slate-800 dark:text-slate-200">
-            <span>Due (₹)</span>
+            <span>Due</span>
             <FormulaNumberInput
               id="new-seller-due"
               label="NEW · DUE"
@@ -682,9 +682,9 @@ export const SellerBillView = memo(function SellerBillView({
                   <th className="bill-col-sold px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center text-slate-100 border-r border-white/10 whitespace-nowrap">SOLD</th>
                   <th className="bill-col-bill px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center text-white border-r border-white/10 whitespace-nowrap">BILL</th>
                   <th className="bill-col-fresh px-[1px] sm:px-2.5 py-1.5 sm:py-3 text-center text-emerald-200 border-r border-white/10 whitespace-nowrap">FRESH</th>
-                  <th className="min-w-[68px] px-2.5 py-1.5 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">1PM ₹</th>
-                  <th className="min-w-[68px] px-2.5 py-1.5 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">6PM ₹</th>
-                  <th className="min-w-[68px] px-2.5 py-1.5 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">8PM ₹</th>
+                  <th className="min-w-[68px] px-2.5 py-1.5 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">1PM</th>
+                  <th className="min-w-[68px] px-2.5 py-1.5 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">6PM</th>
+                  <th className="min-w-[68px] px-2.5 py-1.5 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">8PM</th>
                   <th className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] px-1.5 sm:px-2.5 py-1.5 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">
                     JOMA<span className="hidden sm:inline"> (-)</span>
                   </th>
@@ -959,7 +959,7 @@ export const SellerBillView = memo(function SellerBillView({
                             : 'text-white'
                       }`}
                     >
-                      ₹{formatINR(totals.total)}
+                      {formatINR(totals.total)}
                     </td>
                     {showRateMobile && (
                       <>
@@ -1388,15 +1388,15 @@ export const SellerBillView = memo(function SellerBillView({
                   <div className="flex items-center justify-between font-bold text-slate-950 text-sm">
                     <span>{deleteConfirm.seller.name}</span>
                     <span className="font-mono-tabular text-[var(--kk-brand)]">
-                      Total: ₹{formatINR(deleteConfirm.seller.total)}
+                      Total: {formatINR(deleteConfirm.seller.total)}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 font-mono-tabular">
                     <span>Sold: {formatINR(deleteConfirm.seller.sold)}</span>
                     <span>·</span>
-                    <span>Bill: ₹{formatINR(deleteConfirm.seller.bill)}</span>
+                    <span>Bill: {formatINR(deleteConfirm.seller.bill)}</span>
                     <span>·</span>
-                    <span>Due: ₹{formatINR(deleteConfirm.seller.due)}</span>
+                    <span>Due: {formatINR(deleteConfirm.seller.due)}</span>
                   </div>
                 </div>
 
@@ -1406,7 +1406,7 @@ export const SellerBillView = memo(function SellerBillView({
                   </p>
                 ) : (
                   <p className="text-xs sm:text-sm font-semibold text-red-800 leading-relaxed">
-                    Final confirmation: Deleting <strong className="text-red-950">{deleteConfirm.seller.name}</strong> will permanently remove their Due (₹{formatINR(deleteConfirm.seller.due)}) and Seller Bill card from this sheet.
+                    Final confirmation: Deleting <strong className="text-red-950">{deleteConfirm.seller.name}</strong> will permanently remove their Due ({formatINR(deleteConfirm.seller.due)}) and Seller Bill card from this sheet.
                   </p>
                 )}
 

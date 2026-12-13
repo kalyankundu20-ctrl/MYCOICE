@@ -61,13 +61,13 @@ function drawRoundedRect(
 
 function formatSignedCurrency(val: number, signMode: 'none' | 'minus' | 'plus' | 'auto'): string {
   const absStr = formatINRWhole(Math.abs(val));
-  if (signMode === 'minus') return `-₹${absStr}`;
-  if (signMode === 'plus') return `+₹${absStr}`;
+  if (signMode === 'minus') return `-${absStr}`;
+  if (signMode === 'plus') return `+${absStr}`;
   if (signMode === 'auto') {
-    if (val < 0) return `-₹${absStr}`;
-    return `₹${absStr}`;
+    if (val < 0) return `-${absStr}`;
+    return `${absStr}`;
   }
-  return `₹${absStr}`;
+  return `${absStr}`;
 }
 
 /**
@@ -317,7 +317,7 @@ export async function renderBillReceiptPngBlob(payload: BillReceiptPayload): Pro
 
     ctx.fillStyle = sb.prize > 0 ? '#047857' : '#94A3B8';
     ctx.font = `700 9.5px ${fontMono}`;
-    ctx.fillText(sb.prize > 0 ? `₹${formatINRWhole(sb.prize)}` : '—', bx + boxW / 2, boxY + 48);
+    ctx.fillText(sb.prize > 0 ? `${formatINRWhole(sb.prize)}` : '—', bx + boxW / 2, boxY + 48);
   });
 
   y += sessionsH;
@@ -600,7 +600,7 @@ export async function renderPrizeListReceiptPngBlob(
 
   ctx.fillStyle = '#047857';
   ctx.font = `800 18px ${fontMono}`;
-  ctx.fillText(`₹${formatINRWhole(bill.prizeTotal)}`, innerX + innerW, y + 29);
+  ctx.fillText(`${formatINRWhole(bill.prizeTotal)}`, innerX + innerW, y + 29);
 
   y += metaH;
 
@@ -631,7 +631,7 @@ export async function renderPrizeListReceiptPngBlob(
 
     ctx.fillStyle = sp.amt > 0 ? '#047857' : '#94A3B8';
     ctx.font = `800 14.5px ${fontMono}`;
-    ctx.fillText(sp.amt > 0 ? `₹${formatINRWhole(sp.amt)}` : '₹0', bx + boxW / 2, boxY + 28);
+    ctx.fillText(sp.amt > 0 ? `${formatINRWhole(sp.amt)}` : '0', bx + boxW / 2, boxY + 28);
   });
 
   y += summaryH;
@@ -716,7 +716,7 @@ export async function renderPrizeListReceiptPngBlob(
     ctx.textAlign = 'right';
     ctx.fillStyle = '#047857';
     ctx.font = `800 12px ${fontMono}`;
-    ctx.fillText(`₹${formatINRWhole(p.total)}`, colX + colW, textY);
+    ctx.fillText(`${formatINRWhole(p.total)}`, colX + colW, textY);
   });
 
   y += listBodyH;
@@ -741,7 +741,7 @@ export async function renderPrizeListReceiptPngBlob(
   ctx.textAlign = 'right';
   ctx.fillStyle = '#FFFFFF';
   ctx.font = `800 22px ${fontMono}`;
-  ctx.fillText(`₹${formatINRWhole(bill.prizeTotal)}`, innerX + innerW - 16, y + 17);
+  ctx.fillText(`${formatINRWhole(bill.prizeTotal)}`, innerX + innerW - 16, y + 17);
 
   y += totalBannerH;
 

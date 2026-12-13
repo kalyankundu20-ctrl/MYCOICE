@@ -883,7 +883,7 @@ export function SellerIdManagerModal({
                           min="0"
                           value={newRate}
                           onChange={(e) => setNewRate(e.target.value)}
-                          placeholder="Rate ₹"
+                          placeholder="Rate"
                           required
                           className="sm:col-span-2 px-3 py-2 text-xs font-bold font-mono-tabular text-slate-950 dark:text-white placeholder:text-slate-400 bg-slate-50 dark:bg-[#091326] border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400 focus:bg-white dark:focus:bg-[#0B1730]"
                         />
@@ -934,7 +934,7 @@ export function SellerIdManagerModal({
                                   {seller.name || 'Unnamed Seller'}
                                 </div>
                                 <div className="text-[11px] text-slate-500 dark:text-slate-300">
-                                  Rate ₹{seller.rate} · ID sync pending...
+                                  Rate {seller.rate} · ID sync pending...
                                 </div>
                               </div>
                               <button
@@ -979,7 +979,7 @@ export function SellerIdManagerModal({
                                     {party.name}
                                   </span>
                                   <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 text-[11px] font-bold font-mono-tabular text-slate-800 dark:text-slate-200">
-                                    Rate ₹{party.rate}
+                                    Rate {party.rate}
                                   </span>
                                   {isClaimed ? (
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-[10.5px] font-extrabold">
@@ -1249,7 +1249,7 @@ export function SellerIdManagerModal({
                                               {sub.name}
                                             </span>
                                             <span className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-bold font-mono-tabular text-slate-800 dark:text-slate-200">
-                                              ₹{sub.rate}
+                                              {sub.rate}
                                             </span>
                                             {sub.assignedUid ? (
                                               <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-[10px] font-extrabold">
@@ -1474,7 +1474,7 @@ export function SellerIdManagerModal({
                                               min="0"
                                               value={subRate}
                                               onChange={(e) => setSubRate(e.target.value)}
-                                              placeholder="Rate ₹"
+                                              placeholder="Rate"
                                               required
                                               className="sm:col-span-2 px-2.5 py-1.5 text-xs font-bold font-mono-tabular bg-slate-50 dark:bg-[#132340] text-slate-950 dark:text-white border border-slate-200 dark:border-slate-600 rounded-lg"
                                             />
@@ -1572,7 +1572,7 @@ export function SellerIdManagerModal({
                                         min="0"
                                         value={subRate}
                                         onChange={(e) => setSubRate(e.target.value)}
-                                        placeholder="Rate ₹"
+                                        placeholder="Rate"
                                         required
                                         className="sm:col-span-2 px-2.5 py-2 text-xs font-bold font-mono-tabular bg-white dark:bg-[#132340] text-slate-950 dark:text-white border border-slate-200 dark:border-slate-600 rounded-lg outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400"
                                       />
