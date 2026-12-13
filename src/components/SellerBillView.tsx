@@ -7,9 +7,6 @@ import { BillReceiptPayload, sendBillCardDirectToWhatsApp } from '../utils/billI
 import { getSellerSessionLockStatus } from '../utils/sessionLock';
 import { AppSounds } from '../utils/sound';
 import { ActiveFormulaSession, FormulaNumberInput, SheetFormulaBar } from './FormulaNumberInput';
-import kalaJaduLogo from '../assets/kala-jadu-logo.png';
-import mithunRashiImg from '../assets/mithun-rashi.jpg';
-import dhanlaxmiYantraImg from '../assets/dhanlaxmi-yantra.jpg';
 
 /** Bill tab only separates entries whose output limit ("jo limit nikla") is strictly > 10 (e.g. M15, M20=61070; NOT M5 or M10). */
 const BILL_EXCESS_LIMIT_CUTOFF = 10;
@@ -934,119 +931,50 @@ export const SellerBillView = memo(function SellerBillView({
                       </>
                     )}
                     <td className="px-1 sm:px-2 py-1 sm:py-1.5 text-center font-sans whitespace-nowrap align-middle">
-                      <div className="relative inline-flex items-center justify-between gap-1.5 sm:gap-2 w-full max-w-[278px] sm:max-w-[340px] h-10 sm:h-11 rounded-xl border border-amber-400/75 bg-gradient-to-r from-[#08132d] via-[#1b1236] to-[#231206] px-1.5 sm:px-2.5 overflow-hidden shadow-[inset_0_0_16px_rgba(251,191,36,0.28),0_3px_14px_rgba(0,0,0,0.5)]">
-                        {/* Warm Center Nebula Aura */}
+                      <div className="relative inline-flex items-center justify-center gap-2 sm:gap-3 w-full h-10 sm:h-11 rounded-xl border border-amber-400/80 bg-gradient-to-r from-[#071330] via-[#1c1042] to-[#081a38] px-3 sm:px-4 overflow-hidden shadow-[inset_0_0_18px_rgba(251,191,36,0.28),0_3px_14px_rgba(0,0,0,0.5)] select-none">
+                        {/* Pulsing Center Nebula Aura */}
                         <span
                           aria-hidden="true"
-                          className="kk-gpu-nebula pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-28 h-28 rounded-full bg-[radial-gradient(circle,rgba(251,191,36,0.28)_0%,rgba(168,85,247,0.12)_48%,transparent_72%)]"
+                          className="kk-gpu-nebula pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-40 h-28 rounded-full bg-[radial-gradient(circle,rgba(251,191,36,0.34)_0%,rgba(56,189,248,0.18)_48%,transparent_72%)]"
                         />
 
                         {/* Sweeping Golden Shimmer Beam */}
                         <span
                           aria-hidden="true"
-                          className="kk-gpu-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/2 z-20 bg-gradient-to-r from-transparent via-amber-200/25 to-transparent"
+                          className="kk-gpu-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/2 z-20 bg-gradient-to-r from-transparent via-amber-100/30 to-transparent"
                         />
 
                         {/* Inner ornate gold hairline frame */}
                         <span
                           aria-hidden="true"
-                          className="pointer-events-none absolute inset-[2px] rounded-[9px] border border-amber-300/30"
+                          className="pointer-events-none absolute inset-[2px] rounded-[9px] border border-amber-300/35"
                         />
 
-                        {/* Left: Mithun Rashi Medallion + Stacked Title */}
-                        <span className="relative z-10 inline-flex items-center gap-1.5 shrink-0">
-                          <span className="relative inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-full overflow-hidden ring-1 ring-amber-300/90 bg-[#091834] shadow-[0_0_8px_rgba(251,191,36,0.45)] shrink-0">
-                            <img
-                              src={mithunRashiImg}
-                              alt="Mithun Rashi"
-                              decoding="async"
-                              className="kk-gpu-spin-cw-slow w-full h-full object-cover scale-[1.08]"
-                            />
-                          </span>
-                          <span className="flex flex-col items-start leading-none">
-                            <span className="bg-gradient-to-r from-amber-100 via-yellow-200 to-amber-300 bg-clip-text text-transparent font-extrabold text-[10.5px] sm:text-[12px] leading-tight tracking-tight">
-                              मिथुन राशि
-                            </span>
-                            <span className="text-[7px] sm:text-[7.5px] font-bold tracking-[0.14em] text-amber-300/80 uppercase mt-0.5">
-                              ♊ GEMINI
-                            </span>
-                          </span>
-                        </span>
-
-                        {/* Center Bridge: Ornate Golden Energy Rays + Rotating Sacred Chakra (fills the middle gap cleanly) */}
+                        {/* Left Animated Accent Ray + Sparkle */}
                         <span
                           aria-hidden="true"
-                          className="relative z-10 flex-1 min-w-[44px] flex items-center justify-center gap-1 px-0.5"
+                          className="relative z-10 flex-1 min-w-[14px] flex items-center gap-1"
                         >
-                          <span className="h-[1.5px] flex-1 rounded-full bg-gradient-to-r from-amber-400/20 via-amber-300/85 to-yellow-200" />
-                          <span className="kk-gpu-twinkle text-amber-200 text-[8px] leading-none shrink-0">
+                          <span className="h-[1.5px] flex-1 rounded-full bg-gradient-to-r from-transparent via-amber-300/80 to-cyan-200" />
+                          <span className="kk-gpu-twinkle text-amber-200 text-[10px] leading-none shrink-0">
                             ✦
                           </span>
-                          <span className="relative inline-flex items-center justify-center w-6 h-6 sm:w-7 sm:h-7 shrink-0">
-                            <svg
-                              viewBox="0 0 36 36"
-                              className="kk-gpu-spin-cw-slow absolute inset-0 w-full h-full"
-                            >
-                              <circle
-                                cx="18"
-                                cy="18"
-                                r="16"
-                                fill="none"
-                                stroke="#FBBF24"
-                                strokeOpacity="0.6"
-                                strokeWidth="1"
-                                strokeDasharray="3 2.5"
-                              />
-                              <polygon
-                                points="18,4 21.5,14.5 32,18 21.5,21.5 18,32 14.5,21.5 4,18 14.5,14.5"
-                                fill="none"
-                                stroke="#FDE68A"
-                                strokeOpacity="0.8"
-                                strokeWidth="0.95"
-                              />
-                            </svg>
-                            <svg
-                              viewBox="0 0 36 36"
-                              className="kk-gpu-spin-ccw absolute inset-0 w-full h-full"
-                            >
-                              <circle
-                                cx="18"
-                                cy="18"
-                                r="11"
-                                fill="rgba(251,191,36,0.12)"
-                                stroke="#F59E0B"
-                                strokeOpacity="0.7"
-                                strokeWidth="0.9"
-                              />
-                            </svg>
-                            <span className="kk-gpu-ring-pulse relative z-10 text-amber-100 font-black text-[9.5px] sm:text-[10.5px] leading-none drop-shadow-[0_0_4px_rgba(251,191,36,0.8)]">
-                              श्री
-                            </span>
-                          </span>
-                          <span className="kk-gpu-twinkle-delay text-amber-200 text-[8px] leading-none shrink-0">
-                            ✦
-                          </span>
-                          <span className="h-[1.5px] flex-1 rounded-full bg-gradient-to-l from-amber-400/20 via-amber-300/85 to-yellow-200" />
                         </span>
 
-                        {/* Right: Dhanlaxmi Yantra Stacked Title + Plaque */}
-                        <span className="relative z-10 inline-flex items-center gap-1.5 shrink-0">
-                          <span className="flex flex-col items-end leading-none">
-                            <span className="bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent font-extrabold text-[10.5px] sm:text-[12px] leading-tight tracking-tight">
-                              धनलक्ष्मी यन्त्रम्
-                            </span>
-                            <span className="text-[7px] sm:text-[7.5px] font-bold tracking-[0.12em] text-amber-300/80 uppercase mt-0.5">
-                              SHREE YANTRA
-                            </span>
+                        {/* Full-Box Animated CHOICE NUMBER Title */}
+                        <span className="kk-choice-text-shine relative z-10 font-black text-[15px] sm:text-[18px] leading-none tracking-[0.18em] sm:tracking-[0.22em] uppercase whitespace-nowrap">
+                          CHOICE NUMBER
+                        </span>
+
+                        {/* Right Sparkle + Animated Accent Ray */}
+                        <span
+                          aria-hidden="true"
+                          className="relative z-10 flex-1 min-w-[14px] flex items-center gap-1"
+                        >
+                          <span className="kk-gpu-twinkle-delay text-cyan-200 text-[10px] leading-none shrink-0">
+                            ✦
                           </span>
-                          <span className="relative inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-md overflow-hidden ring-1 ring-amber-300/90 bg-[#1b0e06] shadow-[0_0_8px_rgba(251,191,36,0.45)] shrink-0">
-                            <img
-                              src={dhanlaxmiYantraImg}
-                              alt="Shree Dhan Lakshmi Yantra"
-                              decoding="async"
-                              className="kk-gpu-yantra-breathe w-full h-full object-cover"
-                            />
-                          </span>
+                          <span className="h-[1.5px] flex-1 rounded-full bg-gradient-to-l from-transparent via-amber-300/80 to-cyan-200" />
                         </span>
                       </div>
                     </td>
@@ -1057,208 +985,6 @@ export const SellerBillView = memo(function SellerBillView({
           </div>
         </div>
       ) : null}
-
-      {/* BIG ANIMATED KALA JADU CREST BELOW BILL (100% GPU-composited transform/opacity for 60fps mobile) */}
-      {viewMode !== 'limit' && (
-        <div className="relative rounded-2xl overflow-hidden border border-purple-400/35 bg-gradient-to-b from-slate-950 via-[#150c2b] to-slate-950 py-5 sm:py-6 px-3 flex items-center justify-center shadow-[0_12px_34px_rgba(88,28,135,0.34)] select-none">
-          {/* Sweeping mystic shimmer */}
-          <span
-            aria-hidden="true"
-            className="kk-gpu-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-purple-400/15 to-transparent"
-          />
-
-          {/* Pulsing cosmic nebula glow behind seal (pure radial-gradient, zero Gaussian blur cost) */}
-          <span
-            aria-hidden="true"
-            className="kk-gpu-nebula pointer-events-none absolute w-80 h-80 sm:w-96 sm:h-96 rounded-full bg-[radial-gradient(circle,rgba(168,85,247,0.36)_0%,rgba(251,191,36,0.12)_42%,transparent_72%)]"
-          />
-
-          {/* Twinkling mystic sparkles in corners */}
-          <span aria-hidden="true" className="kk-gpu-twinkle pointer-events-none absolute left-[10%] top-5 text-purple-300 text-xs">
-            ✦
-          </span>
-          <span aria-hidden="true" className="kk-gpu-twinkle-delay pointer-events-none absolute right-[10%] top-5 text-amber-300 text-xs">
-            ✦
-          </span>
-          <span aria-hidden="true" className="kk-gpu-twinkle-delay pointer-events-none absolute left-[12%] bottom-5 text-cyan-300 text-[11px]">
-            ✦
-          </span>
-          <span aria-hidden="true" className="kk-gpu-twinkle pointer-events-none absolute right-[12%] bottom-5 text-purple-300 text-[11px]">
-            ✦
-          </span>
-
-          {/* Large Circular Arcane Seal containing Round Text + Big Kala Jadu Crest */}
-          <div className="relative inline-flex items-center justify-center w-[292px] h-[292px] sm:w-[336px] sm:h-[336px]">
-            {/* Outer continuously spinning purple & gold dashed rune rings */}
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 300 300"
-              className="kk-gpu-spin-cw-slow pointer-events-none absolute inset-0 w-full h-full opacity-70"
-            >
-              <circle
-                cx="150"
-                cy="150"
-                r="146"
-                fill="none"
-                stroke="#C084FC"
-                strokeWidth="1.3"
-                strokeDasharray="7 8"
-              />
-              <circle
-                cx="150"
-                cy="150"
-                r="140"
-                fill="none"
-                stroke="#FBBF24"
-                strokeWidth="0.9"
-                strokeDasharray="2 10"
-              />
-            </svg>
-
-            {/* Continuously Rotating Circular Text Ring: Prizes + English & Bengali "কারোর হবে না" on marked side arcs */}
-            <div className="kk-gpu-spin-cw pointer-events-none absolute inset-0 w-full h-full z-20">
-              <svg viewBox="0 0 300 300" className="w-full h-full overflow-visible">
-                <defs>
-                  <path
-                    id="kalaJaduTopPrizeArc"
-                    d="M 25.5,150 A 124.5,124.5 0 1,1 274.5,150"
-                  />
-                  <linearGradient id="kalaJaduPrizeTextGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                    <stop offset="0%" stopColor="#FDE68A" />
-                    <stop offset="32%" stopColor="#FBBF24" />
-                    <stop offset="50%" stopColor="#67E8F9" />
-                    <stop offset="70%" stopColor="#E9D5FF" />
-                    <stop offset="100%" stopColor="#FDE68A" />
-                  </linearGradient>
-                </defs>
-                <circle
-                  cx="150"
-                  cy="150"
-                  r="138"
-                  fill="none"
-                  stroke="#A855F7"
-                  strokeOpacity="0.38"
-                  strokeWidth="1"
-                />
-                <circle
-                  cx="150"
-                  cy="150"
-                  r="111"
-                  fill="none"
-                  stroke="#F59E0B"
-                  strokeOpacity="0.34"
-                  strokeWidth="1"
-                />
-                <text
-                  fill="url(#kalaJaduPrizeTextGrad)"
-                  fontSize="10.5"
-                  fontWeight="800"
-                  letterSpacing="1.05"
-                >
-                  <textPath href="#kalaJaduTopPrizeArc" startOffset="50%" textAnchor="middle">
-                    1ST PRIZE · 2ND PRIZE · 3RD PRIZE
-                  </textPath>
-                </text>
-              </svg>
-
-              {/* Star dividers flanking Top English Prizes & Right Bengali "কারোর হবে না" */}
-              <span aria-hidden="true" className="kk-gpu-twinkle absolute left-[85.2%] top-[28.0%] -translate-x-1/2 -translate-y-1/2 rotate-[58deg] text-amber-300 text-[10px] leading-none">
-                ✦
-              </span>
-
-              {/* Right Marked Arc: Bengali "কারোর হবে না" (native word spans preserve conjuncts on iOS) */}
-              <span className="kk-gpu-ring-pulse absolute left-[90.5%] top-[41.0%] -translate-x-1/2 -translate-y-1/2 rotate-[78deg] text-amber-200 font-black text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
-                কারোর
-              </span>
-              <span className="kk-gpu-ring-pulse absolute left-[91.4%] top-[53.3%] -translate-x-1/2 -translate-y-1/2 rotate-[95deg] text-yellow-200 font-black text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
-                হবে
-              </span>
-              <span className="kk-gpu-ring-pulse absolute left-[89.6%] top-[62.3%] -translate-x-1/2 -translate-y-1/2 rotate-[107deg] text-amber-300 font-black text-[11px] sm:text-[12.5px] leading-none whitespace-nowrap">
-                না
-              </span>
-              <span aria-hidden="true" className="kk-gpu-twinkle-delay absolute left-[86.3%] top-[70.1%] -translate-x-1/2 -translate-y-1/2 rotate-[119deg] text-amber-300 text-[10px] leading-none">
-                ✦
-              </span>
-
-              {/* Bottom Arc: Bengali Prizes (native word spans preserve conjuncts on iOS) */}
-              <span className="absolute left-[80.8%] top-[77.8%] -translate-x-1/2 -translate-y-1/2 rotate-[132deg] text-amber-200 font-extrabold text-[10.5px] sm:text-[12px] leading-none whitespace-nowrap">
-                প্রথম
-              </span>
-              <span className="absolute left-[72.0%] top-[85.2%] -translate-x-1/2 -translate-y-1/2 rotate-[148deg] text-amber-300 font-extrabold text-[10.5px] sm:text-[12px] leading-none whitespace-nowrap">
-                পুরস্কার
-              </span>
-              <span aria-hidden="true" className="absolute left-[64.2%] top-[89.0%] -translate-x-1/2 -translate-y-1/2 rotate-[160deg] text-cyan-300 font-bold text-[11px] leading-none">
-                ·
-              </span>
-              <span className="absolute left-[56.5%] top-[91.0%] -translate-x-1/2 -translate-y-1/2 rotate-[171deg] text-cyan-200 font-extrabold text-[10.5px] sm:text-[12px] leading-none whitespace-nowrap">
-                দ্বিতীয়
-              </span>
-              <span className="absolute left-[43.5%] top-[91.0%] -translate-x-1/2 -translate-y-1/2 rotate-[189deg] text-sky-200 font-extrabold text-[10.5px] sm:text-[12px] leading-none whitespace-nowrap">
-                পুরস্কার
-              </span>
-              <span aria-hidden="true" className="absolute left-[35.1%] top-[88.7%] -translate-x-1/2 -translate-y-1/2 rotate-[201deg] text-purple-300 font-bold text-[11px] leading-none">
-                ·
-              </span>
-              <span className="absolute left-[28.0%] top-[85.2%] -translate-x-1/2 -translate-y-1/2 rotate-[212deg] text-purple-200 font-extrabold text-[10.5px] sm:text-[12px] leading-none whitespace-nowrap">
-                তৃতীয়
-              </span>
-              <span className="absolute left-[19.2%] top-[77.8%] -translate-x-1/2 -translate-y-1/2 rotate-[228deg] text-amber-200 font-extrabold text-[10.5px] sm:text-[12px] leading-none whitespace-nowrap">
-                পুরস্কার
-              </span>
-
-              {/* Left Marked Arc: English "NO ONE WILL GET IT" (native word spans avoid iOS SVG textPath clipping) */}
-              <span aria-hidden="true" className="kk-gpu-twinkle absolute left-[14.0%] top-[70.8%] -translate-x-1/2 -translate-y-1/2 rotate-[240deg] text-amber-300 text-[10px] leading-none">
-                ✦
-              </span>
-              <span className="kk-gpu-ring-pulse absolute left-[11.3%] top-[64.9%] -translate-x-1/2 -translate-y-1/2 rotate-[249deg] text-amber-200 font-black text-[10px] sm:text-[11.5px] leading-none tracking-wide whitespace-nowrap">
-                NO
-              </span>
-              <span className="kk-gpu-ring-pulse absolute left-[9.1%] top-[57.2%] -translate-x-1/2 -translate-y-1/2 rotate-[260deg] text-yellow-200 font-black text-[10px] sm:text-[11.5px] leading-none tracking-wide whitespace-nowrap">
-                ONE
-              </span>
-              <span className="kk-gpu-ring-pulse absolute left-[8.6%] top-[47.8%] -translate-x-1/2 -translate-y-1/2 rotate-[273deg] text-amber-300 font-black text-[10px] sm:text-[11.5px] leading-none tracking-wide whitespace-nowrap">
-                WILL
-              </span>
-              <span className="kk-gpu-ring-pulse absolute left-[9.9%] top-[39.3%] -translate-x-1/2 -translate-y-1/2 rotate-[285deg] text-yellow-200 font-black text-[10px] sm:text-[11.5px] leading-none tracking-wide whitespace-nowrap">
-                GET
-              </span>
-              <span className="kk-gpu-ring-pulse absolute left-[12.4%] top-[32.5%] -translate-x-1/2 -translate-y-1/2 rotate-[295deg] text-amber-200 font-black text-[10px] sm:text-[11.5px] leading-none tracking-wide whitespace-nowrap">
-                IT
-              </span>
-              <span aria-hidden="true" className="kk-gpu-twinkle-delay absolute left-[15.6%] top-[26.8%] -translate-x-1/2 -translate-y-1/2 rotate-[304deg] text-amber-300 text-[10px] leading-none">
-                ✦
-              </span>
-            </div>
-
-            {/* Inner counter-rotating cyan arcane ring inside text track */}
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 300 300"
-              className="kk-gpu-spin-ccw pointer-events-none absolute inset-0 w-full h-full opacity-55"
-            >
-              <circle
-                cx="150"
-                cy="150"
-                r="106"
-                fill="none"
-                stroke="#38BDF8"
-                strokeWidth="1.1"
-                strokeDasharray="20 18 4 14"
-              />
-            </svg>
-
-            {/* Levitating Big Kala Jadu Crest */}
-            <div className="kk-gpu-crest-float relative z-10 w-[204px] h-[204px] sm:w-[238px] sm:h-[238px] flex items-center justify-center">
-              <img
-                src={kalaJaduLogo}
-                alt="Kala Jadu Black Magic"
-                decoding="async"
-                className="w-full h-full object-contain drop-shadow-[0_0_12px_rgba(168,85,247,0.7)]"
-              />
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* SEPARATE OVER-LIMIT (limit output > 10, e.g. M15, M20=61070) SECTION — Shown ONLY in Limit >10 tab */}
       {sessionComputations && viewMode === 'limit' && (
