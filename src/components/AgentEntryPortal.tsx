@@ -71,6 +71,7 @@ interface AgentPortalBootCache {
   date: string;
   savedAt: number;
   hasUnsavedLocal?: boolean;
+  dirtySessions?: SessionId[];
 }
 
 function getAgentBootCacheKey(agencyId: string, agentId: string): string {
@@ -109,6 +110,9 @@ function readAgentBootCache(agencyId: string, agentId: string): AgentPortalBootC
       date: typeof parsed.date === 'string' ? parsed.date : parsed.agency?.date || '',
       savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
       hasUnsavedLocal: Boolean(parsed.hasUnsavedLocal),
+      dirtySessions: Array.isArray(parsed.dirtySessions)
+        ? parsed.dirtySessions.filter((s): s is SessionId => s === '1PM' || s === '6PM' || s === '8PM')
+        : undefined,
     };
   } catch {
     return null;
@@ -261,16 +265,52 @@ export function AgentEntryPortal({
       ? initialBootCache.savedAt || Date.now()
       : 0
   );
+  const lastLocalEditAtBySessionRef = useRef<Record<SessionId, number>>({
+    '1PM':
+      !adminPreviewMode &&
+      initialBootCache?.hasUnsavedLocal &&
+      (!initialBootCache.dirtySessions || initialBootCache.dirtySessions.includes('1PM'))
+        ? initialBootCache.savedAt || Date.now()
+        : 0,
+    '6PM':
+      !adminPreviewMode &&
+      initialBootCache?.hasUnsavedLocal &&
+      (!initialBootCache.dirtySessions || initialBootCache.dirtySessions.includes('6PM'))
+        ? initialBootCache.savedAt || Date.now()
+        : 0,
+    '8PM':
+      !adminPreviewMode &&
+      initialBootCache?.hasUnsavedLocal &&
+      (!initialBootCache.dirtySessions || initialBootCache.dirtySessions.includes('8PM'))
+        ? initialBootCache.savedAt || Date.now()
+        : 0,
+  });
   const lastSerializedRef = useRef('');
   const prevRemoteSigRef = useRef('');
   const prevRemoteDateRef = useRef('');
+  const lastRemoteSessionSigsRef = useRef<Record<SessionId, string>>({
+    '1PM': '',
+    '6PM': '',
+    '8PM': '',
+  });
+  const lastRemoteRowIdsBySessionRef = useRef<Record<SessionId, Set<string>>>({
+    '1PM': new Set(),
+    '6PM': new Set(),
+    '8PM': new Set(),
+  });
   const entriesDateRef = useRef<string>(
     initialBootCache?.date || initialBootCache?.agency?.date || ''
   );
   const pendingSaveTimerRef = useRef<number | null>(null);
   const autoRetryTimerRef = useRef<number | null>(null);
   const retryAttemptRef = useRef<number>(0);
-  const pendingDirtySessionsRef = useRef<Set<SessionId>>(new Set());
+  const pendingDirtySessionsRef = useRef<Set<SessionId>>(
+    new Set(
+      !adminPreviewMode && initialBootCache?.hasUnsavedLocal && initialBootCache.dirtySessions
+        ? initialBootCache.dirtySessions
+        : []
+    )
+  );
   const inFlightSaveRef = useRef<boolean>(false);
   const lastCloudSaveAtRef = useRef<number>(0);
   const queuedFlushAfterFlightRef = useRef<boolean>(false);
@@ -297,6 +337,7 @@ export function AgentEntryPortal({
       limitThreshold,
       date: entriesDateRef.current || agency?.date || '',
       hasUnsavedLocal: dirtyLocalRef.current,
+      dirtySessions: Array.from(pendingDirtySessionsRef.current),
     });
   }, [agencyId, agentId, agency, agent, entries, sellerNames, itemOptions, limitThreshold, syncState]);
 
@@ -334,6 +375,23 @@ export function AgentEntryPortal({
         const allowRecoverUnsaved = !adminPreviewMode && Boolean(cached.hasUnsavedLocal);
         dirtyLocalRef.current = allowRecoverUnsaved;
         lastLocalEditAtRef.current = allowRecoverUnsaved ? cached.savedAt || Date.now() : 0;
+        const recoveredDirty =
+          allowRecoverUnsaved && Array.isArray(cached.dirtySessions) ? cached.dirtySessions : [];
+        pendingDirtySessionsRef.current = new Set(recoveredDirty);
+        lastLocalEditAtBySessionRef.current = {
+          '1PM':
+            allowRecoverUnsaved && (recoveredDirty.length === 0 || recoveredDirty.includes('1PM'))
+              ? cached.savedAt || Date.now()
+              : 0,
+          '6PM':
+            allowRecoverUnsaved && (recoveredDirty.length === 0 || recoveredDirty.includes('6PM'))
+              ? cached.savedAt || Date.now()
+              : 0,
+          '8PM':
+            allowRecoverUnsaved && (recoveredDirty.length === 0 || recoveredDirty.includes('8PM'))
+              ? cached.savedAt || Date.now()
+              : 0,
+        };
         if (allowRecoverUnsaved) {
           setSyncState('error');
           setSyncErrorMsg('Pichhli entries phone me safe hain — cloud par bhejne ke liye Retry dabayein.');
@@ -351,6 +409,8 @@ export function AgentEntryPortal({
         setLoading(true);
         dirtyLocalRef.current = false;
         lastLocalEditAtRef.current = 0;
+        pendingDirtySessionsRef.current.clear();
+        lastLocalEditAtBySessionRef.current = { '1PM': 0, '6PM': 0, '8PM': 0 };
       }
       setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
       setSessionHistory({
@@ -361,7 +421,12 @@ export function AgentEntryPortal({
       lastSerializedRef.current = '';
       prevRemoteSigRef.current = '';
       prevRemoteDateRef.current = '';
-      pendingDirtySessionsRef.current.clear();
+      lastRemoteSessionSigsRef.current = { '1PM': '', '6PM': '', '8PM': '' };
+      lastRemoteRowIdsBySessionRef.current = {
+        '1PM': new Set(),
+        '6PM': new Set(),
+        '8PM': new Set(),
+      };
     }
 
     if (!uid) return;
@@ -392,6 +457,7 @@ export function AgentEntryPortal({
       pendingDirtySessionsRef.current.clear();
       dirtyLocalRef.current = false;
       lastLocalEditAtRef.current = 0;
+      lastLocalEditAtBySessionRef.current = { '1PM': 0, '6PM': 0, '8PM': 0 };
       queuedFlushAfterFlightRef.current = false;
       lastSerializedRef.current = nextSig;
       if (nextDate) {
@@ -422,6 +488,7 @@ export function AgentEntryPortal({
           limitThreshold: meta?.limitThreshold ?? limitThresholdRef.current,
           date: nextDate || agencyRef.current?.date || '',
           hasUnsavedLocal: false,
+          dirtySessions: [],
         });
       }
     };
@@ -517,11 +584,26 @@ export function AgentEntryPortal({
       const next1 = isStaleOlderSheetDoc ? createBlankRows(1) : normalizeAgentRows(sheetDoc.entries1PM || []);
       const next6 = isStaleOlderSheetDoc ? createBlankRows(1) : normalizeAgentRows(sheetDoc.entries6PM || []);
       const next8 = isStaleOlderSheetDoc ? createBlankRows(1) : normalizeAgentRows(sheetDoc.entries8PM || []);
-      const sig = serializeSheetEntries(
-        sanitizeSheetEntriesForCloud(next1, undefined, AGENT_SHEET_MAX_ROWS),
-        sanitizeSheetEntriesForCloud(next6, undefined, AGENT_SHEET_MAX_ROWS),
-        sanitizeSheetEntriesForCloud(next8, undefined, AGENT_SHEET_MAX_ROWS)
-      );
+      const cleanRemote1 = sanitizeSheetEntriesForCloud(next1, undefined, AGENT_SHEET_MAX_ROWS);
+      const cleanRemote6 = sanitizeSheetEntriesForCloud(next6, undefined, AGENT_SHEET_MAX_ROWS);
+      const cleanRemote8 = sanitizeSheetEntriesForCloud(next8, undefined, AGENT_SHEET_MAX_ROWS);
+      const sig = serializeSheetEntries(cleanRemote1, cleanRemote6, cleanRemote8);
+      const remoteSessionSigs: Record<SessionId, string> = {
+        '1PM': serializeSheetEntries(cleanRemote1, [], []),
+        '6PM': serializeSheetEntries([], cleanRemote6, []),
+        '8PM': serializeSheetEntries([], [], cleanRemote8),
+      };
+      const prevRemoteRowIdsBySession: Record<SessionId, Set<string>> = {
+        '1PM': new Set(lastRemoteRowIdsBySessionRef.current['1PM']),
+        '6PM': new Set(lastRemoteRowIdsBySessionRef.current['6PM']),
+        '8PM': new Set(lastRemoteRowIdsBySessionRef.current['8PM']),
+      };
+      lastRemoteSessionSigsRef.current = remoteSessionSigs;
+      lastRemoteRowIdsBySessionRef.current = {
+        '1PM': new Set(cleanRemote1.map((r) => r.id)),
+        '6PM': new Set(cleanRemote6.map((r) => r.id)),
+        '8PM': new Set(cleanRemote8.map((r) => r.id)),
+      };
       const emptySig = serializeSheetEntries([], [], []);
       const isRemoteEmpty = sig === emptySig;
       const prevRemoteSig = prevRemoteSigRef.current;
@@ -581,32 +663,107 @@ export function AgentEntryPortal({
         return;
       }
 
-      // If Main Admin edited or deleted rows on Share Admin's sheet after Share Admin's last local edit,
-      // accept Admin's authoritative rows immediately so Admin's delete/edit reflects live and isn't overwritten back!
-      const isAuthoritativeAdminEdit =
-        (sheetDoc.updatedByUid !== uid || adminPreviewMode) &&
-        sheetUpdatedMs > 0 &&
-        (!lastLocalEditAtRef.current || sheetUpdatedMs >= lastLocalEditAtRef.current);
+      const isFromMainAdmin = sheetDoc.updatedByUid !== uid || adminPreviewMode;
+      const remoteBySession: Record<SessionId, TicketEntryRow[]> = {
+        '1PM': next1,
+        '6PM': next6,
+        '8PM': next8,
+      };
+      const cleanRemoteBySession: Record<SessionId, TicketEntryRow[]> = {
+        '1PM': cleanRemote1,
+        '6PM': cleanRemote6,
+        '8PM': cleanRemote8,
+      };
 
-      if (dirtyLocalRef.current && isAuthoritativeAdminEdit) {
-        const effectiveDate = sheetDoc.date || activeAgencyDate;
-        resetLocalToCleanEntries(effectiveDate, next1, next6, next8, sig, {
-          sellerNames: Array.isArray(sheetDoc.sellerNames)
-            ? sheetDoc.sellerNames
-            : sellerNamesRef.current,
-          itemOptions:
-            Array.isArray(sheetDoc.itemOptions) && sheetDoc.itemOptions.length > 0
-              ? sheetDoc.itemOptions
-              : itemOptionsRef.current,
-          limitThreshold:
-            typeof sheetDoc.limitThreshold === 'number' && sheetDoc.limitThreshold >= 1
-              ? sheetDoc.limitThreshold
-              : limitThresholdRef.current,
-        });
+      // Per-session authoritative Main Admin sync:
+      // Even if Share Admin is actively typing in 6PM (dirtyLocalRef === true), Main Admin's
+      // clear/delete on 1PM MUST apply immediately to 1PM so deleted rows never survive or bounce back!
+      if (dirtyLocalRef.current && isFromMainAdmin) {
+        const currentLocal = latestEntriesRef.current;
+        const mergedEntries: Record<SessionId, TicketEntryRow[]> = {
+          '1PM': currentLocal['1PM'],
+          '6PM': currentLocal['6PM'],
+          '8PM': currentLocal['8PM'],
+        };
+        const remainingDirtySessions = new Set<SessionId>();
+
+        for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
+          const isSessionDirty = pendingDirtySessionsRef.current.has(sid);
+          const sessionEditAt = lastLocalEditAtBySessionRef.current[sid] || 0;
+          const isAdminNewerForSession =
+            !isSessionDirty ||
+            (sheetUpdatedMs > 0 && (!sessionEditAt || sheetUpdatedMs >= sessionEditAt - 2000));
+
+          if (isAdminNewerForSession) {
+            mergedEntries[sid] = remoteBySession[sid];
+            lastLocalEditAtBySessionRef.current[sid] = 0;
+          } else {
+            // Agent has newer unsaved local edits in this exact session:
+            // Honor every Admin deletion of previously-synced rows while keeping brand-new unsaved local rows!
+            const prevSyncedIds = prevRemoteRowIdsBySession[sid];
+            const remoteNowMap = new Map(cleanRemoteBySession[sid].map((r) => [r.id, r]));
+            const localKept = (currentLocal[sid] || []).filter((r) => {
+              if (isRowBlank(r)) return false;
+              if (prevSyncedIds.has(r.id) && !remoteNowMap.has(r.id)) {
+                return false;
+              }
+              return true;
+            });
+            const localKeptIds = new Set(localKept.map((r) => r.id));
+            const remoteAdditions = cleanRemoteBySession[sid].filter((r) => !localKeptIds.has(r.id));
+            mergedEntries[sid] = normalizeAgentRows([...remoteAdditions, ...localKept]);
+            remainingDirtySessions.add(sid);
+          }
+        }
+
+        if (remainingDirtySessions.size === 0) {
+          const effectiveDate = sheetDoc.date || activeAgencyDate;
+          resetLocalToCleanEntries(
+            effectiveDate,
+            mergedEntries['1PM'],
+            mergedEntries['6PM'],
+            mergedEntries['8PM'],
+            sig,
+            {
+              sellerNames: Array.isArray(sheetDoc.sellerNames)
+                ? sheetDoc.sellerNames
+                : sellerNamesRef.current,
+              itemOptions:
+                Array.isArray(sheetDoc.itemOptions) && sheetDoc.itemOptions.length > 0
+                  ? sheetDoc.itemOptions
+                  : itemOptionsRef.current,
+              limitThreshold:
+                typeof sheetDoc.limitThreshold === 'number' && sheetDoc.limitThreshold >= 1
+                  ? sheetDoc.limitThreshold
+                  : limitThresholdRef.current,
+            }
+          );
+          return;
+        }
+
+        pendingDirtySessionsRef.current = remainingDirtySessions;
+        latestEntriesRef.current = mergedEntries;
+        if (sheetDoc.date) {
+          entriesDateRef.current = sheetDoc.date;
+        }
+        setEntries(mergedEntries);
+        if (agentRef.current) {
+          writeAgentBootCache(agencyId, agentId, {
+            agency: agencyRef.current,
+            agent: agentRef.current,
+            entries: mergedEntries,
+            sellerNames: sellerNamesRef.current,
+            itemOptions: itemOptionsRef.current,
+            limitThreshold: limitThresholdRef.current,
+            date: sheetDoc.date || entriesDateRef.current || activeAgencyDate,
+            hasUnsavedLocal: true,
+            dirtySessions: Array.from(remainingDirtySessions),
+          });
+        }
         return;
       }
 
-      // Skip clobbering unsaved local edits typed strictly AFTER remote update while flush completes
+      // Skip clobbering unsaved local edits typed strictly AFTER our own echo snapshot
       if (dirtyLocalRef.current) return;
       if (sig === lastSerializedRef.current && sheetDoc.date === entriesDateRef.current && (!isRemoteEmpty || !hasAnyLocalFilled)) {
         return;
@@ -691,16 +848,30 @@ export function AgentEntryPortal({
         return;
       }
 
-      const dirtySessions: SessionId[] =
-        pendingDirtySessionsRef.current.size > 0
-          ? Array.from(pendingDirtySessionsRef.current)
-          : (['1PM', '6PM', '8PM'] as SessionId[]);
-
       const clean1 = sanitizeSheetEntriesForCloud(nextEntries['1PM'], undefined, AGENT_SHEET_MAX_ROWS);
       const clean6 = sanitizeSheetEntriesForCloud(nextEntries['6PM'], undefined, AGENT_SHEET_MAX_ROWS);
       const clean8 = sanitizeSheetEntriesForCloud(nextEntries['8PM'], undefined, AGENT_SHEET_MAX_ROWS);
       const sig = serializeSheetEntries(clean1, clean6, clean8);
-      if (sig === lastSerializedRef.current && pendingDirtySessionsRef.current.size === 0) {
+      const localSessionSigs: Record<SessionId, string> = {
+        '1PM': serializeSheetEntries(clean1, [], []),
+        '6PM': serializeSheetEntries([], clean6, []),
+        '8PM': serializeSheetEntries([], [], clean8),
+      };
+
+      // NEVER blindly overwrite clean sessions (e.g. 1PM cleared by Main Admin) when only another session (e.g. 6PM) is dirty!
+      const dirtySessions: SessionId[] =
+        pendingDirtySessionsRef.current.size > 0
+          ? Array.from(pendingDirtySessionsRef.current)
+          : (['1PM', '6PM', '8PM'] as SessionId[]).filter(
+              (sid) =>
+                !lastRemoteSessionSigsRef.current[sid] ||
+                localSessionSigs[sid] !== lastRemoteSessionSigsRef.current[sid]
+            );
+
+      if (
+        dirtySessions.length === 0 ||
+        (sig === lastSerializedRef.current && pendingDirtySessionsRef.current.size === 0)
+      ) {
         dirtyLocalRef.current = false;
         setSyncState('synced');
         return;
@@ -867,6 +1038,7 @@ export function AgentEntryPortal({
           limitThreshold: limitThresholdRef.current,
           date: entriesDateRef.current || agencyRef.current?.date || '',
           hasUnsavedLocal: dirtyLocalRef.current,
+          dirtySessions: Array.from(pendingDirtySessionsRef.current),
         });
       }
       if (!dirtyLocalRef.current || isFirestoreQuotaCooldownActive()) return;
@@ -939,7 +1111,10 @@ export function AgentEntryPortal({
       : latestEntriesRef.current;
     const next = { ...prev, [sessionId]: normalized };
     latestEntriesRef.current = next;
-    lastLocalEditAtRef.current = Date.now();
+    const nowEdit = Date.now();
+    lastLocalEditAtRef.current = nowEdit;
+    lastLocalEditAtBySessionRef.current[sessionId] = nowEdit;
+    pendingDirtySessionsRef.current.add(sessionId);
     if (agentRef.current) {
       writeAgentBootCache(agencyId, agentId, {
         agency: agencyRef.current,
@@ -950,6 +1125,7 @@ export function AgentEntryPortal({
         limitThreshold: limitThresholdRef.current,
         date: activeBillingDate,
         hasUnsavedLocal: true,
+        dirtySessions: Array.from(pendingDirtySessionsRef.current),
       });
     }
     scheduleCloudSave(next, sessionId, instantDiscrete);

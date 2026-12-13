@@ -950,8 +950,11 @@ export default function App() {
   const adminPendingRemoteMutationPartiesRef = useRef<Set<string>>(new Set());
   const lastCloudAgentSheetSigRef = useRef<Record<string, string>>({});
   const lastAdminAgentPushSigRef = useRef<Record<string, string>>({});
+  const inFlightAgentPushSigRef = useRef<Record<string, string>>({});
+  const agentPushRetryCountRef = useRef<Record<string, number>>({});
+  const flushAgentSheetSyncNowRef = useRef<(targetAgentId?: string) => void>(() => {});
   const agentSheetsHydratedOnceRef = useRef<boolean>(false);
-  const adminExplicitlyDeletedAgentRowsRef = useRef<Set<string>>(new Set());
+  const adminExplicitlyDeletedAgentRowsRef = useRef<Map<string, number>>(new Map());
   const adminEditedAgentRowsRef = useRef<Map<string, TicketEntryRow>>(new Map());
   const adminPendingRemoteMutationAgentsRef = useRef<Set<string>>(new Set());
   const agentPushTimersRef = useRef<Record<string, number>>({});
@@ -2441,6 +2444,20 @@ export default function App() {
 
     if (changedAgentSheets.length === 0) return;
 
+    const nowMergeMs = Date.now();
+    const isAgentRowDeletedTombstone = (agentId: string, sid: SessionId, rawId: string): boolean => {
+      const k = `${agentId}::${sid}::${rawId}`;
+      const ts = adminExplicitlyDeletedAgentRowsRef.current.get(k);
+      if (ts === undefined) return false;
+      if (adminPendingRemoteMutationAgentsRef.current.has(agentId) || nowMergeMs - ts < 120_000) {
+        return true;
+      }
+      adminExplicitlyDeletedAgentRowsRef.current.delete(k);
+      return false;
+    };
+
+    const bouncedDeletedAgentIds = new Set<string>();
+
     setState((prev) => {
       const nextEntries: Record<SessionId, TicketEntryRow[]> = {
         '1PM': [...prev.entries['1PM']],
@@ -2458,7 +2475,8 @@ export default function App() {
             undefined,
             AGENT_SHEET_MAX_ROWS
           ).filter((r) => {
-            if (adminExplicitlyDeletedAgentRowsRef.current.has(`${sheet.agentId}::${sid}::${r.id}`)) {
+            if (isAgentRowDeletedTombstone(sheet.agentId, sid, r.id)) {
+              bouncedDeletedAgentIds.add(sheet.agentId);
               return false;
             }
             const taggedId = r.id.startsWith(agentPrefix) ? r.id : `${agentPrefix}${r.id}`;
@@ -2497,6 +2515,12 @@ export default function App() {
         mergeAgentSession('1PM', sheet.entries1PM || []);
         mergeAgentSession('6PM', sheet.entries6PM || []);
         mergeAgentSession('8PM', sheet.entries8PM || []);
+      }
+
+      if (bouncedDeletedAgentIds.size > 0) {
+        for (const aid of bouncedDeletedAgentIds) {
+          adminPendingRemoteMutationAgentsRef.current.add(aid);
+        }
       }
 
       return {
@@ -4968,8 +4992,14 @@ export default function App() {
         const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], undefined, AGENT_SHEET_MAX_ROWS);
         const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], undefined, AGENT_SHEET_MAX_ROWS);
         const remoteSigNow = serializeFullSheetCanonical(rem1, rem6, rem8);
+        const isAuthoritativeAdminMutation = adminPendingRemoteMutationAgentsRef.current.has(
+          agent.agentId
+        );
+        // Only defer to an unmerged remote Agent snapshot when Admin has NOT explicitly deleted/edited rows.
+        // If Admin deleted/edited rows (e.g. cleared SUJOY's 1PM), Admin's deletion MUST always push!
         if (
           !isRemoteOlderDate &&
+          !isAuthoritativeAdminMutation &&
           remoteSheet.updatedByUid !== adminUid &&
           lastCloudAgentSheetSigRef.current[agent.agentId] !== remoteSigNow
         ) {
@@ -5002,9 +5032,14 @@ export default function App() {
           remoteSheet.limitThreshold !== liveState.config.limitThreshold;
         if (!metaChanged && changedSessions.length === 0) {
           lastCloudAgentSheetSigRef.current[agent.agentId] = outSig;
+          adminPendingRemoteMutationAgentsRef.current.delete(agent.agentId);
           delete agentLastQueuedSigRef.current[agent.agentId];
           return;
         }
+        if (inFlightAgentPushSigRef.current[agent.agentId] === outSig && !metaChanged) {
+          return;
+        }
+        inFlightAgentPushSigRef.current[agent.agentId] = outSig;
         lastCloudAgentSheetSigRef.current[agent.agentId] = outSig;
         lastAdminAgentPushSigRef.current[agent.agentId] = outSig;
         delete agentLastQueuedSigRef.current[agent.agentId];
@@ -5024,17 +5059,40 @@ export default function App() {
           changedSessions
         )
           .then(() => {
-            adminPendingRemoteMutationAgentsRef.current.delete(agent.agentId);
-            const pfx = `${agent.agentId}::`;
-            for (const k of Array.from(adminExplicitlyDeletedAgentRowsRef.current)) {
-              if (k.startsWith(pfx)) adminExplicitlyDeletedAgentRowsRef.current.delete(k);
+            if (inFlightAgentPushSigRef.current[agent.agentId] === outSig) {
+              delete inFlightAgentPushSigRef.current[agent.agentId];
             }
+            agentPushRetryCountRef.current[agent.agentId] = 0;
+            adminPendingRemoteMutationAgentsRef.current.delete(agent.agentId);
+            // Keep adminExplicitlyDeletedAgentRowsRef tombstones alive for 120s (TTL pruned in live merge)
+            // so a delayed/in-flight save from Share Admin's phone can NEVER resurrect Admin-cleared rows!
+            const pfx = `${agent.agentId}::`;
             for (const k of Array.from(adminEditedAgentRowsRef.current.keys())) {
               if (k.startsWith(pfx)) adminEditedAgentRowsRef.current.delete(k);
             }
           })
-          .catch(() => {});
+          .catch((err) => {
+            if (inFlightAgentPushSigRef.current[agent.agentId] === outSig) {
+              delete inFlightAgentPushSigRef.current[agent.agentId];
+            }
+            // Restore remote sig so the next sync / retry KNOWS the delete/edit did NOT land in Firestore!
+            if (lastCloudAgentSheetSigRef.current[agent.agentId] === outSig) {
+              lastCloudAgentSheetSigRef.current[agent.agentId] = remoteSigNow;
+            }
+            if (lastAdminAgentPushSigRef.current[agent.agentId] === outSig) {
+              delete lastAdminAgentPushSigRef.current[agent.agentId];
+            }
+            console.error('[KK Agency] Agent sheet sync push failed, scheduling retry:', agent.name, err);
+            const attempt = (agentPushRetryCountRef.current[agent.agentId] || 0) + 1;
+            agentPushRetryCountRef.current[agent.agentId] = attempt;
+            if (attempt <= 4 && !isFirestoreQuotaCooldownActive()) {
+              agentPushTimersRef.current[agent.agentId] = window.setTimeout(() => {
+                pushSingleAgentNow(agent.agentId);
+              }, Math.min(12000, attempt * 2500));
+            }
+          });
       } else {
+        inFlightAgentPushSigRef.current[agent.agentId] = sig;
         lastCloudAgentSheetSigRef.current[agent.agentId] = sig;
         lastAdminAgentPushSigRef.current[agent.agentId] = sig;
         delete agentLastQueuedSigRef.current[agent.agentId];
@@ -5051,7 +5109,41 @@ export default function App() {
           sliced['6PM'],
           sliced['8PM'],
           false
-        ).catch(() => {});
+        )
+          .then(() => {
+            if (inFlightAgentPushSigRef.current[agent.agentId] === sig) {
+              delete inFlightAgentPushSigRef.current[agent.agentId];
+            }
+            agentPushRetryCountRef.current[agent.agentId] = 0;
+            adminPendingRemoteMutationAgentsRef.current.delete(agent.agentId);
+          })
+          .catch((err) => {
+            if (inFlightAgentPushSigRef.current[agent.agentId] === sig) {
+              delete inFlightAgentPushSigRef.current[agent.agentId];
+            }
+            delete lastCloudAgentSheetSigRef.current[agent.agentId];
+            delete lastAdminAgentPushSigRef.current[agent.agentId];
+            console.error('[KK Agency] Agent sheet create push failed:', agent.name, err);
+          });
+      }
+    };
+
+    flushAgentSheetSyncNowRef.current = (targetAgentId?: string) => {
+      if (targetAgentId) {
+        if (
+          agentPushTimersRef.current[targetAgentId] !== undefined ||
+          adminPendingRemoteMutationAgentsRef.current.has(targetAgentId)
+        ) {
+          pushSingleAgentNow(targetAgentId);
+        }
+        return;
+      }
+      const ids = new Set<string>([
+        ...Object.keys(agentPushTimersRef.current),
+        ...Array.from(adminPendingRemoteMutationAgentsRef.current),
+      ]);
+      for (const aid of ids) {
+        pushSingleAgentNow(aid);
       }
     };
 
@@ -5066,6 +5158,7 @@ export default function App() {
         ? serializeFullSheetCanonical([], [], [])
         : serializeFullSheetCanonical(sliced['1PM'], sliced['6PM'], sliced['8PM']);
 
+      const hasAdminAgentMutation = adminPendingRemoteMutationAgentsRef.current.has(agent.agentId);
       let needsPush = false;
       if (remoteSheet) {
         const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], undefined, AGENT_SHEET_MAX_ROWS);
@@ -5083,13 +5176,14 @@ export default function App() {
         needsPush =
           isRemoteOlderDate ||
           metaChanged ||
-          (rowsChanged && sig !== lastCloudAgentSheetSigRef.current[agent.agentId]);
+          (rowsChanged &&
+            (hasAdminAgentMutation || sig !== lastCloudAgentSheetSigRef.current[agent.agentId]));
       } else {
         needsPush = true;
       }
 
       if (!needsPush) continue;
-      const queuedKey = `${currState.date}::${sellerNamesList.join(',')}::${limitVal}::${sig}`;
+      const queuedKey = `${currState.date}::${sellerNamesList.join(',')}::${limitVal}::${hasAdminAgentMutation ? 'M' : 'B'}::${sig}`;
       if (
         agentPushTimersRef.current[agent.agentId] !== undefined &&
         agentLastQueuedSigRef.current[agent.agentId] === queuedKey
@@ -5101,11 +5195,10 @@ export default function App() {
       }
       agentLastQueuedSigRef.current[agent.agentId] = queuedKey;
       const agentRowCount = sliced['1PM'].length + sliced['6PM'].length + sliced['8PM'].length;
-      const hasAdminAgentMutation = adminPendingRemoteMutationAgentsRef.current.has(agent.agentId);
       const agentDebounceMs = isRemoteOlderDate
         ? 250
         : hasAdminAgentMutation
-          ? 1500
+          ? 600
           : agentRowCount > 200
             ? 45000
             : agentRowCount > 60
@@ -8620,7 +8713,10 @@ export default function App() {
             const agentId = rest.slice(0, sepIdx);
             const rawId = rest.slice(sepIdx + 2);
             if (rawId) {
-              adminExplicitlyDeletedAgentRowsRef.current.add(`${agentId}::${sessionId}::${rawId}`);
+              adminExplicitlyDeletedAgentRowsRef.current.set(
+                `${agentId}::${sessionId}::${rawId}`,
+                Date.now()
+              );
               adminEditedAgentRowsRef.current.delete(`${agentId}::${sessionId}::${rawId}`);
               adminPendingRemoteMutationAgentsRef.current.add(agentId);
             }
@@ -9687,6 +9783,7 @@ export default function App() {
           onDeleteAgent={handleDeleteAgent}
           onPreviewAgent={(agent) => {
             setSellerIdsOpen(false);
+            flushAgentSheetSyncNowRef.current(agent.agentId);
             setAdminPreviewAgent({ agencyId: agent.agencyId, agentId: agent.agentId });
           }}
         />
