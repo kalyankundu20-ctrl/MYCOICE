@@ -40,6 +40,7 @@ import {
   getRangeEndInt,
   pad5,
   parsePastedTicketText,
+  round2,
 } from '../engine/calculations';
 import {
   ComputedTicketRow,
@@ -1521,6 +1522,32 @@ export const SessionSheetView = memo(function SessionSheetView({
   const trimmedSearch = deferredSearchQuery.trim();
   const isNumberSearch = /^\d{1,5}$/.test(trimmedSearch);
 
+  // Build known item code set (e.g. M5, M10, M15, M20, D5, E10) so searching an Item
+  // matches ONLY the Item column exactly — never M10 rows whose Limit Status says "M5=89052".
+  const knownItemSet = useMemo(() => {
+    const set = new Set<string>();
+    for (let i = 0; i < sessionItemOptions.length; i++) {
+      const code = sessionItemOptions[i].trim().toUpperCase();
+      if (code) set.add(code);
+    }
+    for (let i = 0; i < computation.rows.length; i++) {
+      const code = computation.rows[i].item.trim().toUpperCase();
+      if (code) set.add(code);
+    }
+    return set;
+  }, [sessionItemOptions, computation.rows]);
+
+  const isItemCodeToken = useCallback(
+    (token: string): boolean => {
+      const upper = token.trim().toUpperCase();
+      if (!upper || /^\d+$/.test(upper)) return false;
+      return /^[MDE]\d{1,3}$/.test(upper) || knownItemSet.has(upper);
+    },
+    [knownItemSet]
+  );
+
+  const isItemSearch = trimmedSearch !== '' && !isNumberSearch && isItemCodeToken(trimmedSearch);
+
   const rowMatchesNumberQuery = useCallback((r: ComputedTicketRow, q: string): boolean => {
     if (r.start.includes(q) || r.end.includes(q)) {
       return true;
@@ -1546,6 +1573,55 @@ export const SessionSheetView = memo(function SessionSheetView({
     }
     return false;
   }, []);
+
+  const rowMatchesTextOrItemQuery = useCallback(
+    (r: ComputedTicketRow, rawQuery: string): boolean => {
+      const upper = rawQuery.toUpperCase();
+      const lower = rawQuery.toLowerCase();
+      const rowItemUpper = r.item.trim().toUpperCase();
+
+      // Exact Item code search (e.g. M5, M10, M15, M20, D10, E5): match ONLY the Item column
+      if (isItemCodeToken(rawQuery)) {
+        return rowItemUpper === upper;
+      }
+
+      // Support multi-token combined search like "SUDEB M5" or "TAPAN M10"
+      const tokens = rawQuery.split(/\s+/).filter(Boolean);
+      if (tokens.length > 1) {
+        // First allow full-phrase name match (e.g. "MY CHOICE")
+        if (
+          r.resolvedName.toLowerCase().includes(lower) ||
+          r.name.toLowerCase().includes(lower)
+        ) {
+          return true;
+        }
+        return tokens.every((tok) => {
+          if (isItemCodeToken(tok)) {
+            return rowItemUpper === tok.toUpperCase();
+          }
+          if (/^\d{1,5}$/.test(tok)) {
+            return rowMatchesNumberQuery(r, tok);
+          }
+          const tl = tok.toLowerCase();
+          return (
+            r.resolvedName.toLowerCase().includes(tl) ||
+            r.name.toLowerCase().includes(tl) ||
+            r.limitStatus.toLowerCase().includes(tl)
+          );
+        });
+      }
+
+      return (
+        r.resolvedName.toLowerCase().includes(lower) ||
+        r.name.toLowerCase().includes(lower) ||
+        rowItemUpper.includes(upper) ||
+        r.start.toLowerCase().includes(lower) ||
+        r.end.toLowerCase().includes(lower) ||
+        r.limitStatus.toLowerCase().includes(lower)
+      );
+    },
+    [isItemCodeToken, rowMatchesNumberQuery]
+  );
 
   // Stable Search Lock: once a search query matches rows, lock those row IDs in their exact order
   // until the user clears or changes the search query. Editing a searched number NEVER makes the row
@@ -1587,12 +1663,7 @@ export const SessionSheetView = memo(function SessionSheetView({
       }
       const matches = isNumberSearch
         ? rowMatchesNumberQuery(r, q)
-        : r.resolvedName.toLowerCase().includes(q) ||
-          r.name.toLowerCase().includes(q) ||
-          r.item.toLowerCase().includes(q) ||
-          r.start.toLowerCase().includes(q) ||
-          r.end.toLowerCase().includes(q) ||
-          r.limitStatus.toLowerCase().includes(q);
+        : rowMatchesTextOrItemQuery(r, trimmedSearch);
       if (matches) {
         nextIds.push(r.id);
         seen.add(r.id);
@@ -1601,7 +1672,15 @@ export const SessionSheetView = memo(function SessionSheetView({
 
     pinnedSearchOrderRef.current = { key: pinKey, ids: nextIds };
     return nextIds;
-  }, [sessionId, statusFilter, trimmedSearch, isNumberSearch, computation.rows, rowMatchesNumberQuery]);
+  }, [
+    sessionId,
+    statusFilter,
+    trimmedSearch,
+    isNumberSearch,
+    computation.rows,
+    rowMatchesNumberQuery,
+    rowMatchesTextOrItemQuery,
+  ]);
 
   const stableMatchedIdSet = useMemo(() => new Set(stableMatchedRowIds), [stableMatchedRowIds]);
 
@@ -1622,18 +1701,16 @@ export const SessionSheetView = memo(function SessionSheetView({
         // On numeric search (e.g. 25127), keep all rows available so matches can be pinned
         // right at the top AND full upar/niche context remains one tap away.
         if (!trimmedSearch || isNumberSearch) return true;
-        const q = trimmedSearch.toLowerCase();
-        const textMatch =
-          r.resolvedName.toLowerCase().includes(q) ||
-          r.name.toLowerCase().includes(q) ||
-          r.item.toLowerCase().includes(q) ||
-          r.start.toLowerCase().includes(q) ||
-          r.end.toLowerCase().includes(q) ||
-          r.limitStatus.toLowerCase().includes(q);
-
-        return textMatch;
+        return rowMatchesTextOrItemQuery(r, trimmedSearch);
       }),
-    [computation.rows, statusFilter, trimmedSearch, isNumberSearch, stableMatchedIdSet]
+    [
+      computation.rows,
+      statusFilter,
+      trimmedSearch,
+      isNumberSearch,
+      stableMatchedIdSet,
+      rowMatchesTextOrItemQuery,
+    ]
   );
 
   const baseMatchedRowIndices = useMemo(() => {
@@ -1703,6 +1780,50 @@ export const SessionSheetView = memo(function SessionSheetView({
       ? 0
       : -1
     : activeMatchOriginalIdx;
+
+  const filteredTotalQty = useMemo(() => {
+    let sum = 0;
+    for (let i = 0; i < filteredRows.length; i++) {
+      sum += filteredRows[i].qty;
+    }
+    return round2(sum);
+  }, [filteredRows]);
+
+  const searchStats = useMemo(() => {
+    if (!trimmedSearch) return null;
+    if (isNumberSearch) {
+      let rowsQty = 0;
+      for (let i = 0; i < baseMatchedRowIndices.length; i++) {
+        const row = baseFilteredRows[baseMatchedRowIndices[i]];
+        if (row) rowsQty += row.qty;
+      }
+      let exactNumQty: number | null = null;
+      if (trimmedSearch.length === 5) {
+        const idx = parseInt(trimmedSearch, 10);
+        if (Number.isFinite(idx) && idx >= 0 && idx < computation.numberTotals.length) {
+          exactNumQty = round2(computation.numberTotals[idx]);
+        }
+      }
+      return {
+        rowCount: baseMatchedRowIndices.length,
+        totalQty: round2(rowsQty),
+        exactNumQty,
+      };
+    }
+    return {
+      rowCount: filteredRows.length,
+      totalQty: filteredTotalQty,
+      exactNumQty: null as number | null,
+    };
+  }, [
+    trimmedSearch,
+    isNumberSearch,
+    baseMatchedRowIndices,
+    baseFilteredRows,
+    filteredRows.length,
+    filteredTotalQty,
+    computation.numberTotals,
+  ]);
 
   useEffect(() => {
     setActiveMatchIdx(0);
@@ -3788,7 +3909,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                     searchInputRef.current?.blur();
                   }
                 }}
-                placeholder="Search..."
+                placeholder="Search Name, Item (M5), or Number..."
                 className="w-full h-8 pl-8 pr-7 text-base sm:text-xs font-medium text-slate-950 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-400 bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-700/80 rounded-xl focus:bg-white dark:focus:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-[var(--kk-brand)] dark:focus:ring-teal-400/70 [&::-webkit-search-cancel-button]:hidden"
               />
               {searchQuery && (
@@ -3877,6 +3998,17 @@ export const SessionSheetView = memo(function SessionSheetView({
                       </span>
                     )}
                   </button>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-600 dark:bg-emerald-500/40 text-white font-mono-tabular font-black text-[11px]">
+                    <Calculator className="w-3 h-3" />
+                    <span>
+                      Count:{' '}
+                      {formatINR(
+                        searchStats?.exactNumQty && searchStats.exactNumQty > 0
+                          ? searchStats.exactNumQty
+                          : searchStats?.totalQty ?? 0
+                      )}
+                    </span>
+                  </span>
                   <span className="text-[11px] font-semibold text-amber-900/85 dark:text-amber-200 truncate">
                     Row #{activeMatchOriginalIdx + 1} · ↑{aboveMatchCount} upar · ↓{belowMatchCount} niche
                   </span>
@@ -3941,6 +4073,40 @@ export const SessionSheetView = memo(function SessionSheetView({
             ) : (
               <span className="text-[11px] font-semibold">
                 <strong className="font-mono-tabular text-slate-900 dark:text-white">{trimmedSearch}</strong> — koi matching number nahi mila
+              </span>
+            )}
+          </div>
+        )}
+
+        {trimmedSearch && !isNumberSearch && searchStats && (
+          <div
+            className={`rounded-2xl px-3 py-1.5 flex items-center justify-between gap-2 text-xs font-bold border shadow-xs ${
+              searchStats.rowCount > 0
+                ? 'bg-emerald-50 dark:bg-emerald-500/18 border-emerald-300 dark:border-emerald-400/45 text-emerald-950 dark:text-emerald-100'
+                : 'bg-slate-50 dark:bg-slate-900/85 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {searchStats.rowCount > 0 ? (
+              <>
+                <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-[var(--kk-brand)] dark:bg-sky-500/40 text-white font-mono-tabular font-black text-[11px] uppercase">
+                    {isItemSearch ? `Item: ${trimmedSearch.toUpperCase()}` : trimmedSearch}
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-600 dark:bg-emerald-500/40 text-white font-mono-tabular font-black text-[11px]">
+                    <Calculator className="w-3 h-3" />
+                    <span>Count: {formatINR(searchStats.totalQty)}</span>
+                  </span>
+                </div>
+                <span className="font-mono-tabular text-[11px] font-extrabold text-emerald-900/85 dark:text-emerald-200 shrink-0">
+                  {formatINR(searchStats.rowCount)} {searchStats.rowCount === 1 ? 'row' : 'rows'}
+                </span>
+              </>
+            ) : (
+              <span className="text-[11px] font-semibold">
+                <strong className="font-mono-tabular text-slate-900 dark:text-white uppercase">
+                  {isItemSearch ? `Item ${trimmedSearch.toUpperCase()}` : trimmedSearch}
+                </strong>{' '}
+                — koi matching entry nahi mila
               </span>
             )}
           </div>
@@ -4104,6 +4270,8 @@ export const SessionSheetView = memo(function SessionSheetView({
               <span className="font-mono-tabular truncate">
                 Showing rows {virtualWindow.startIdx + 1}–{Math.min(filteredRows.length, virtualWindow.endIdx + 1)} of{' '}
                 <strong className="text-slate-950 dark:text-teal-200">{formatINR(filteredRows.length)}</strong>
+                {' · '}Count:{' '}
+                <strong className="text-emerald-700 dark:text-emerald-300">{formatINR(filteredTotalQty)}</strong>
               </span>
               <div className="flex items-center gap-1 shrink-0">
                 <button
