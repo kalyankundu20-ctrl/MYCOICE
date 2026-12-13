@@ -396,21 +396,34 @@ export const SellerBillView = memo(function SellerBillView({
             ₹{formatINR(totals.fresh)}
           </div>
         </div>
-        <div className="col-span-2 lg:col-span-1 justify-self-center w-[82%] max-w-[320px] lg:w-full lg:max-w-none kk-brand-gradient kk-kpi-net text-white rounded-2xl px-4 py-2.5 sm:px-5 sm:py-3.5 flex flex-col items-center justify-center text-center">
-          <div className="text-xs sm:text-[13.5px] lg:text-xs leading-tight font-bold tracking-wide text-white/90 whitespace-nowrap">
+        <div className="col-span-2 lg:col-span-1 kk-brand-gradient kk-kpi-net text-white rounded-xl sm:rounded-2xl px-3 py-2.5 sm:px-5 sm:py-3.5 flex flex-col items-center justify-center text-center">
+          <div className="text-[13px] sm:text-[14px] lg:text-xs leading-tight font-bold tracking-wide text-white/90 whitespace-nowrap">
             Net Payable Total
           </div>
-          <div
-            className={`mt-1 sm:mt-1.5 text-[30px] min-[390px]:text-[34px] sm:text-[38px] lg:text-[26px] xl:text-[30px] leading-none font-extrabold font-mono-tabular tracking-tight truncate max-w-full drop-shadow-[0_2px_10px_rgba(0,0,0,0.28)] ${
-              totals.total > 0
-                ? 'text-emerald-300 dark:text-[#34F5C5]'
-                : totals.total < 0
-                  ? 'text-rose-300'
-                  : 'text-white'
-            }`}
-          >
-            ₹{formatINR(totals.total)}
-          </div>
+          {(() => {
+            const netText = `₹${formatINR(totals.total)}`;
+            const mobileSizeClass =
+              netText.length <= 8
+                ? 'text-[48px] min-[390px]:text-[54px] sm:text-[58px]'
+                : netText.length <= 11
+                  ? 'text-[44px] min-[390px]:text-[50px] sm:text-[54px]'
+                  : netText.length <= 13
+                    ? 'text-[36px] min-[390px]:text-[42px] sm:text-[46px]'
+                    : 'text-[30px] min-[390px]:text-[34px] sm:text-[38px]';
+            return (
+              <div
+                className={`mt-1 sm:mt-1.5 ${mobileSizeClass} lg:text-[26px] xl:text-[30px] leading-none font-extrabold font-mono-tabular tracking-tight whitespace-nowrap max-w-full drop-shadow-[0_2px_10px_rgba(0,0,0,0.28)] ${
+                  totals.total > 0
+                    ? 'text-emerald-300 dark:text-[#34F5C5]'
+                    : totals.total < 0
+                      ? 'text-rose-300'
+                      : 'text-white'
+                }`}
+              >
+                {netText}
+              </div>
+            );
+          })()}
         </div>
       </section>
 
