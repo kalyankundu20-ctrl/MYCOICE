@@ -2487,7 +2487,7 @@ export async function loginSellerWithIdPassword(
 /**
  * Seller saves their own 1PM/6PM/8PM ticket sheet using ONLY Seller-allowed fields.
  * When sheetExists is true and changedSessions is provided, ONLY patches those specific
- * session fields so locked sessions (after 12:58 / 5:58 / 7:58 IST) are never touched.
+ * session fields so locked sessions (after 12:57 / 5:57 / 7:57 IST) are never touched.
  */
 export async function saveSellerOwnSheet(
   sellerUid: string,

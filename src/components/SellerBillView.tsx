@@ -289,7 +289,7 @@ export const SellerBillView = memo(function SellerBillView({
     };
   }, [sessionComputations, sentBillLimitBySession]);
 
-  // Follow exact Master IST cutoff times (1PM: 12:58 PM, 6PM: 5:58 PM, 8PM: 7:58 PM)
+  // Follow exact Master IST cutoff times (1PM: 12:57 PM, 6PM: 5:57 PM, 8PM: 7:57 PM)
   // so All Cols button shows the current active session's Limit >10 live count
   const activeCutoffLimitSession = useMemo(() => {
     const s1 = getSellerSessionLockStatus('1PM', date, istClockNow);

@@ -127,7 +127,7 @@ service cloud.firestore {
         get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.active == true;
     }
 
-    // Server-clock IST session cutoff check (1PM -> 12:58=778, 6PM -> 17:58=1078, 8PM -> 19:58=1198)
+    // Server-clock IST session cutoff check (1PM -> 12:57=777, 6PM -> 17:57=1077, 8PM -> 19:57=1197)
     // Applied strictly to Sellers & Masters; Admin is always exempt.
     // Matches client sessionLock.ts: future date is always open; otherwise follow exact IST cutoff times.
     function pad2(n) {
@@ -1096,9 +1096,9 @@ service cloud.firestore {
               incoming().ownerUid == get(/databases/$(database)/documents/agencies/$(agencyId)).data.ownerUid &&
               isPartyActive(agencyId, sheetId) &&
               get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(sheetId)).data.assignedUid == request.auth.uid &&
-              (incoming().entries1PM.size() == 0 || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 778)) &&
-              (incoming().entries6PM.size() == 0 || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1078)) &&
-              (incoming().entries8PM.size() == 0 || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1198))
+              (incoming().entries1PM.size() == 0 || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 777)) &&
+              (incoming().entries6PM.size() == 0 || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1077)) &&
+              (incoming().entries8PM.size() == 0 || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1197))
             ) ||
             (
               isActiveMasterMember(agencyId) &&
@@ -1110,9 +1110,9 @@ service cloud.firestore {
                 get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(sheetId)).data.parentMasterUid == request.auth.uid ||
                 get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(sheetId)).data.parentMasterId == getMemberDoc(agencyId).partyId
               ) &&
-              (incoming().entries1PM.size() == 0 || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 778)) &&
-              (incoming().entries6PM.size() == 0 || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1078)) &&
-              (incoming().entries8PM.size() == 0 || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1198))
+              (incoming().entries1PM.size() == 0 || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 777)) &&
+              (incoming().entries6PM.size() == 0 || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1077)) &&
+              (incoming().entries8PM.size() == 0 || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1197))
             )
           );
         allow update: if isSignedIn() && isValidId(agencyId) && isValidId(sheetId) &&
@@ -1134,7 +1134,7 @@ service cloud.firestore {
               ])
             ) ||
             (
-              // Action 2: Active Party editing their own entry sheet (enforces 12:58 / 5:58 / 7:58 IST cutoffs)
+              // Action 2: Active Party editing their own entry sheet (enforces 12:57 / 5:57 / 7:57 IST cutoffs)
               isActiveAgencyMember(agencyId) &&
               isPartyActive(agencyId, existing().partyId) &&
               get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(existing().partyId)).data.assignedUid == request.auth.uid &&
@@ -1142,12 +1142,12 @@ service cloud.firestore {
                 'assignedUid', 'date', 'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid', 'updatedAt'
               ]) &&
               (!incoming().diff(existing()).affectedKeys().hasAny(['assignedUid']) || incoming().assignedUid == request.auth.uid) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries1PM']) || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 778)) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries6PM']) || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1078)) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries8PM']) || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1198))
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries1PM']) || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 777)) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries6PM']) || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1077)) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries8PM']) || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1197))
             ) ||
             (
-              // Action 3: Master editing their sub-client's entry sheet (enforces 12:58 / 5:58 / 7:58 IST cutoffs)
+              // Action 3: Master editing their sub-client's entry sheet (enforces 12:57 / 5:57 / 7:57 IST cutoffs)
               isActiveMasterMember(agencyId) &&
               (
                 existing().parentMasterUid == request.auth.uid ||
@@ -1156,9 +1156,9 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'partyName', 'assignedUid', 'date', 'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid', 'updatedAt'
               ]) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries1PM']) || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 778)) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries6PM']) || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1078)) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries8PM']) || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1198))
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries1PM']) || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 777)) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries6PM']) || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1077)) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries8PM']) || isSessionOpenIST(get(/databases/$(database)/documents/agencies/$(agencyId)).data.date, 1197))
             ) ||
             (
               // Action 4: Atomic claim binding sheet assignedUid when pre-existing sheet is claimed
