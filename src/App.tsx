@@ -138,7 +138,11 @@ import {
   SheetTab,
   TicketEntryRow,
 } from './types/ledger';
-import { summarizeSentLimitForBill } from './utils/limitDispatchTracker';
+import {
+  computeSentLimitPrizes,
+  loadSentLimitRecord,
+  summarizeSentLimitForBill,
+} from './utils/limitDispatchTracker';
 import { AppSounds, initSoundEngine, setSoundEnabled, wakeSoundEngine } from './utils/sound';
 import {
   PERMANENT_SELLERS_KEY,
@@ -7774,17 +7778,37 @@ export default function App() {
       joma: curr.limitBill?.joma ?? 0,
       due: curr.limitBill?.due ?? 0,
     };
+    const closedSent1PM = loadSentLimitRecord('sheet', closedDate, '1PM');
+    const closedSent6PM = loadSentLimitRecord('sheet', closedDate, '6PM');
+    const closedSent8PM = loadSentLimitRecord('sheet', closedDate, '8PM');
     const closedLimitBillCount = round2(
-      summarizeSentLimitForBill(closedDate, '1PM', closedConfig.sheetPrefixMap['1PM'] || 'M')
+      summarizeSentLimitForBill(closedDate, '1PM', closedConfig.sheetPrefixMap['1PM'] || 'M', closedSent1PM)
         .billableCount +
-        summarizeSentLimitForBill(closedDate, '6PM', closedConfig.sheetPrefixMap['6PM'] || 'D')
+        summarizeSentLimitForBill(closedDate, '6PM', closedConfig.sheetPrefixMap['6PM'] || 'D', closedSent6PM)
           .billableCount +
-        summarizeSentLimitForBill(closedDate, '8PM', closedConfig.sheetPrefixMap['8PM'] || 'E')
+        summarizeSentLimitForBill(closedDate, '8PM', closedConfig.sheetPrefixMap['8PM'] || 'E', closedSent8PM)
           .billableCount
+    );
+    const closedSentLimitPrizeTotal = round2(
+      computeSentLimitPrizes(
+        closedSent1PM,
+        closedParsedWinning['1PM'] || [],
+        closedConfig.sheetPrefixMap['1PM'] || 'M'
+      ).total +
+        computeSentLimitPrizes(
+          closedSent6PM,
+          closedParsedWinning['6PM'] || [],
+          closedConfig.sheetPrefixMap['6PM'] || 'D'
+        ).total +
+        computeSentLimitPrizes(
+          closedSent8PM,
+          closedParsedWinning['8PM'] || [],
+          closedConfig.sheetPrefixMap['8PM'] || 'E'
+        ).total
     );
     const closedLimitBillNet = round2(
       round2(closedLimitBillCount * currLimitBill.rate) -
-        closedPrizeData.limitGrandTotal -
+        closedSentLimitPrizeTotal -
         currLimitBill.joma +
         currLimitBill.due
     );
@@ -9875,6 +9899,7 @@ export default function App() {
           limitThreshold={state.config.limitThreshold}
           limitGrandTotal={limitGrandTotal}
           limitPrizeGroups={limitPrizeGroups}
+          parsedWinning={parsedWinning}
           limitBill={state.limitBill || { rate: 10.3, joma: 0, due: 0 }}
           onUpdateLimitBill={handleUpdateLimitBill}
           onOpenSession={(sid) => {

@@ -1,5 +1,5 @@
-import { formatLimitGroup, round2 } from '../engine/calculations';
-import { OverLimitBreakdownGroup, SessionComputation, SessionId } from '../types/ledger';
+import { formatLimitGroup, getLimitPrizeRates, pad5, round2 } from '../engine/calculations';
+import { OverLimitBreakdownGroup, ParsedWinningNumber, SessionComputation, SessionId } from '../types/ledger';
 
 export type LimitDispatchScope = 'sheet' | 'bill_over20';
 
@@ -286,6 +286,116 @@ export function summarizeSentLimitForBill(
     over20QtyTotal: round2(over20QtyTotal),
     over20NumberCount,
     batches: sentRecord.batches || 0,
+  };
+}
+
+export interface SentLimitPrizeMatch {
+  number: string;
+  rank: string;
+  item: string;
+  countedQty: number;
+  prize: number;
+  vc: number;
+  total: number;
+}
+
+/**
+ * Computes Limit Prize STRICTLY from the already-SENT limit (`sentRecord.sentByNum`),
+ * capped at `maxPerNumber` (20) per number — NEVER includes unsent/new limit numbers
+ * and NEVER includes the >20 cut excess.
+ */
+export function computeSentLimitPrizes(
+  sentRecord: SentLimitRecord,
+  sessionWins: ParsedWinningNumber[],
+  prefix: string,
+  maxPerNumber = LIMIT_BILL_MAX_ITEM
+): { matches: SentLimitPrizeMatch[]; total: number } {
+  if (!sessionWins || sessionWins.length === 0) {
+    return { matches: [], total: 0 };
+  }
+  const sentByNum = sentRecord?.sentByNum || {};
+  const sentNums = Object.keys(sentByNum)
+    .map((k) => Number(k))
+    .filter((n) => Number.isInteger(n) && n >= 0 && n <= 99999 && (sentByNum[n] || 0) > 0)
+    .sort((a, b) => a - b);
+
+  if (sentNums.length === 0) {
+    return { matches: [], total: 0 };
+  }
+
+  const firstSecWins: ParsedWinningNumber[] = [];
+  const last4WinMap = new Map<number, ParsedWinningNumber[]>();
+  for (let w = 0; w < sessionWins.length; w++) {
+    const winObj = sessionWins[w];
+    if (winObj.isFirstOrSecond) {
+      firstSecWins.push(winObj);
+    } else {
+      let bucket = last4WinMap.get(winObj.win4DigitsInt);
+      if (!bucket) {
+        bucket = [];
+        last4WinMap.set(winObj.win4DigitsInt, bucket);
+      }
+      bucket.push(winObj);
+    }
+  }
+
+  const matches: SentLimitPrizeMatch[] = [];
+  let total = 0;
+
+  for (let i = 0; i < sentNums.length; i++) {
+    const numInt = sentNums[i];
+    const rawSentQty = round2(Number(sentByNum[numInt]) || 0);
+    if (rawSentQty <= 0) continue;
+    const countedQty = round2(Math.min(rawSentQty, maxPerNumber));
+    if (countedQty <= 0) continue;
+
+    const numStr = pad5(numInt);
+
+    for (let w = 0; w < firstSecWins.length; w++) {
+      const winObj = firstSecWins[w];
+      if (winObj.fullInt === numInt) {
+        const rates = getLimitPrizeRates(winObj.rank);
+        const prizeAmt = round2(rates.prize * countedQty);
+        const vcAmt = round2(rates.vc * countedQty);
+        const totalAmt = round2(prizeAmt + vcAmt);
+        total += totalAmt;
+        matches.push({
+          number: numStr,
+          rank: winObj.rank,
+          item: `${prefix}${countedQty}`,
+          countedQty,
+          prize: prizeAmt,
+          vc: vcAmt,
+          total: totalAmt,
+        });
+      }
+    }
+
+    const matchedLast4 = last4WinMap.get(numInt % 10000);
+    if (matchedLast4) {
+      for (let m = 0; m < matchedLast4.length; m++) {
+        const winObj = matchedLast4[m];
+        const rates = getLimitPrizeRates(winObj.rank);
+        const prizeAmt = round2(rates.prize * countedQty);
+        const vcAmt = round2(rates.vc * countedQty);
+        const totalAmt = round2(prizeAmt + vcAmt);
+        total += totalAmt;
+        matches.push({
+          number: numStr,
+          rank: winObj.rank,
+          item: `${prefix}${countedQty}`,
+          countedQty,
+          prize: prizeAmt,
+          vc: vcAmt,
+          total: totalAmt,
+        });
+      }
+    }
+  }
+
+  return {
+    matches,
+    total: round2(total),
   };
 }
 
