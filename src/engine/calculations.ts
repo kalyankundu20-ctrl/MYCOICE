@@ -559,7 +559,9 @@ export function processSessionRows(
   // Scan ONLY the touched [minTouchedNum..maxTouchedNum] window (0 iterations on empty sheets!)
   const overLimitNums: number[] = [];
   const over10Nums: number[] = [];
+  const over20Nums: number[] = [];
   const watch10Limit = 10 + 0.001;
+  const watch20Limit = 20 + 0.001;
   if (maxTouchedNum >= minTouchedNum) {
     const checkOver10 = !config.disableOver10Watch && config.limitThreshold > 10;
     for (let n = minTouchedNum; n <= maxTouchedNum; n++) {
@@ -570,6 +572,9 @@ export function processSessionRows(
       if (checkOver10 && val > watch10Limit) {
         over10Nums.push(n);
       }
+      if (val > watch20Limit) {
+        over20Nums.push(n);
+      }
     }
   }
 
@@ -579,6 +584,10 @@ export function processSessionRows(
     : config.limitThreshold <= 10
       ? overLimitGroups
       : buildBreakdownGroups(over10Nums, 10, 'over10');
+  const over20Groups =
+    Math.abs(config.limitThreshold - 20) < 0.001
+      ? overLimitGroups
+      : buildBreakdownGroups(over20Nums, 20, 'over20');
 
   // Pre-index breakdown groups by lastRowIndex in O(G) so attachment is O(1) per row even at 15,000+ rows
   const indexGroupsByLastRow = (groups: OverLimitBreakdownGroup[]) => {
@@ -629,9 +638,10 @@ export function processSessionRows(
   }
   const waMessage = waLines.join('\n');
   const limitWaPhone = normalizePhone(config.whatsappNumber) || DEFAULT_LIMIT_WHATSAPP;
+  const waBaseUrl = `https://wa.me/${limitWaPhone}`;
   const waUrl =
     overLimitTotal > 0
-      ? `https://wa.me/${limitWaPhone}?text=${encodeURIComponent(waMessage)}`
+      ? `${waBaseUrl}?text=${encodeURIComponent(waMessage)}`
       : '';
 
   return {
@@ -645,8 +655,10 @@ export function processSessionRows(
     overLimitLines,
     overLimitGroups,
     watchOver10Groups,
+    over20Groups,
     waMessage,
     waUrl,
+    waBaseUrl,
   };
 }
 

@@ -1,7 +1,7 @@
 import { formatLimitGroup, round2 } from '../engine/calculations';
-import { SessionComputation, SessionId } from '../types/ledger';
+import { OverLimitBreakdownGroup, SessionComputation, SessionId } from '../types/ledger';
 
-export type LimitDispatchScope = 'sheet' | 'bill_over10';
+export type LimitDispatchScope = 'sheet' | 'bill_over20';
 
 export interface SentLimitRecord {
   /** Maps 5-digit integer ticket number (0..99999) -> excess qty already dispatched */
@@ -243,26 +243,25 @@ export function computeIncrementalSessionLimit(
 }
 
 /**
- * Computes ONLY new / unsent excess entries for SellerBillView's `Limit > cutoff` tab.
+ * Computes ONLY new / unsent excess entries for SellerBillView's `Limit >20` (all sellers combined) tab.
  */
-export function computeIncrementalCutoffLimit(
-  computation: SessionComputation | undefined,
-  cutoff: number,
+export function computeIncrementalGroupLimit(
+  groups: OverLimitBreakdownGroup[],
+  waBaseUrl: string,
   prefix: string,
   sentRecord: SentLimitRecord
 ): IncrementalLimitDispatch {
   const sentByNum = sentRecord.sentByNum || {};
   const hasSentHistory = Object.keys(sentByNum).length > 0 || sentRecord.batches > 0;
-  const allGroups = computation?.overLimitGroups ?? [];
-  const eligibleGroups = allGroups.filter((g) => g.excessQtyPerNum > cutoff + 0.001);
 
   const nextSentByNum: Record<number, number> = { ...sentByNum };
   const numsByDelta = new Map<number, number[]>();
   let alreadySentTotal = 0;
   let newNumberCount = 0;
 
-  for (const grp of eligibleGroups) {
+  for (const grp of groups) {
     const currentExcess = round2(grp.excessQtyPerNum);
+    if (currentExcess <= 0.001) continue;
     for (let num = grp.startInt; num <= grp.endInt; num++) {
       const prevSent = sentByNum[num] || 0;
       const sentPortion = Math.min(prevSent, currentExcess);
@@ -302,10 +301,9 @@ export function computeIncrementalCutoffLimit(
     waLines.push(`Total ${newTotal}`);
   }
   const waMessage = waLines.join('\n');
-  const waBase = computation?.waUrl ? computation.waUrl.split('?')[0] : '';
   const waUrl =
-    newTotal > 0 && waBase
-      ? `${waBase}?text=${encodeURIComponent(waMessage)}`
+    newTotal > 0 && waBaseUrl
+      ? `${waBaseUrl}?text=${encodeURIComponent(waMessage)}`
       : '';
 
   return {

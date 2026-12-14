@@ -8,7 +8,7 @@ import { getSellerSessionLockStatus } from '../utils/sessionLock';
 import { AppSounds } from '../utils/sound';
 import {
   clearSentLimitRecord,
-  computeIncrementalCutoffLimit,
+  computeIncrementalGroupLimit,
   EMPTY_SENT_LIMIT_RECORD,
   loadSentLimitRecord,
   saveSentLimitRecord,
@@ -16,8 +16,8 @@ import {
 } from '../utils/limitDispatchTracker';
 import { ActiveFormulaSession, FormulaNumberInput, SheetFormulaBar } from './FormulaNumberInput';
 
-/** Bill tab only separates entries whose output limit ("jo limit nikla") is strictly > 10 (e.g. M15, M20=61070; NOT M5 or M10). */
-const BILL_EXCESS_LIMIT_CUTOFF = 10;
+/** Bill tab shows any single number whose combined total across all sellers exceeds 20 (> 20). */
+const BILL_COMBINED_LIMIT = 20;
 
 const SESSION_META: Record<SessionId, { label: string; badgeClass: string }> = {
   '1PM': { label: '1PM Morning', badgeClass: 'bg-indigo-950 text-amber-300' },
@@ -71,7 +71,6 @@ export const SellerBillView = memo(function SellerBillView({
   hideRollover = false,
   lockedSellerId,
   sessionComputations,
-  limitThreshold = 10,
   onOpenSession,
 }: SellerBillViewProps) {
   const [viewMode, setViewMode] = useState<'all' | 'limit'>('all');
@@ -79,7 +78,7 @@ export const SellerBillView = memo(function SellerBillView({
   const [istClockNow, setIstClockNow] = useState<Date>(() => new Date());
   const [copiedLimitKey, setCopiedLimitKey] = useState<string | null>(null);
 
-  // Refresh IST clock every 15s so the Limit >10 button automatically switches 1PM -> 6PM -> 8PM at exact Master cutoff times
+  // Refresh IST clock every 15s so the Limit >20 button automatically switches 1PM -> 6PM -> 8PM at exact Master cutoff times
   useEffect(() => {
     const timer = window.setInterval(() => {
       setIstClockNow(new Date());
@@ -167,27 +166,27 @@ export const SellerBillView = memo(function SellerBillView({
     [bills]
   );
 
-  // Per-session sent limit history for Bill tab `Limit >10` so new entries send separately
+  // Per-session sent limit history for Bill tab `Limit >20` so new entries send separately
   const [sentBillLimitBySession, setSentBillLimitBySession] = useState<
     Record<SessionId, SentLimitRecord>
   >(() => ({
-    '1PM': loadSentLimitRecord('bill_over10', date, '1PM'),
-    '6PM': loadSentLimitRecord('bill_over10', date, '6PM'),
-    '8PM': loadSentLimitRecord('bill_over10', date, '8PM'),
+    '1PM': loadSentLimitRecord('bill_over20', date, '1PM'),
+    '6PM': loadSentLimitRecord('bill_over20', date, '6PM'),
+    '8PM': loadSentLimitRecord('bill_over20', date, '8PM'),
   }));
 
   useEffect(() => {
     setSentBillLimitBySession({
-      '1PM': loadSentLimitRecord('bill_over10', date, '1PM'),
-      '6PM': loadSentLimitRecord('bill_over10', date, '6PM'),
-      '8PM': loadSentLimitRecord('bill_over10', date, '8PM'),
+      '1PM': loadSentLimitRecord('bill_over20', date, '1PM'),
+      '6PM': loadSentLimitRecord('bill_over20', date, '6PM'),
+      '8PM': loadSentLimitRecord('bill_over20', date, '8PM'),
     });
   }, [date]);
 
   const markBillSessionLimitSent = useCallback(
     (sid: SessionId, nextRec: SentLimitRecord) => {
       AppSounds.success();
-      saveSentLimitRecord('bill_over10', date, sid, nextRec);
+      saveSentLimitRecord('bill_over20', date, sid, nextRec);
       window.setTimeout(() => {
         setSentBillLimitBySession((prev) => ({ ...prev, [sid]: nextRec }));
       }, 150);
@@ -198,7 +197,7 @@ export const SellerBillView = memo(function SellerBillView({
   const resetBillSessionLimitSent = useCallback(
     (sid: SessionId) => {
       AppSounds.tap();
-      clearSentLimitRecord('bill_over10', date, sid);
+      clearSentLimitRecord('bill_over20', date, sid);
       setSentBillLimitBySession((prev) => ({ ...prev, [sid]: EMPTY_SENT_LIMIT_RECORD }));
     },
     [date]
@@ -209,14 +208,11 @@ export const SellerBillView = memo(function SellerBillView({
     const sessions = order.map((sid) => {
       const comp = sessionComputations?.[sid];
       const prefix = comp?.prefix ?? (sid === '1PM' ? 'M' : sid === '6PM' ? 'D' : 'E');
-      const allGroups = comp?.overLimitGroups ?? [];
-      // Only include entries where the calculated limit output itself is > 10 (e.g. M15, M20=61070 — NOT M5 or M10)
-      const groups = allGroups.filter(
-        (g) => g.excessQtyPerNum > BILL_EXCESS_LIMIT_CUTOFF + 0.001
-      );
+      // Include every single number whose combined total across all sellers is strictly > 20
+      const groups = (comp?.over20Groups ?? []).filter((g) => g.excessQtyPerNum > 0.001);
       const numberCount = groups.reduce((acc, g) => acc + g.count, 0);
 
-      // Build exact sheet-style limit lines and total ONLY from these >10 limit-output entries
+      // Build exact sheet-style limit lines and total for all numbers exceeding 20 combined
       const numsByExcess = new Map<number, number[]>();
       for (const grp of groups) {
         const key = round2(grp.excessQtyPerNum);
@@ -247,15 +243,16 @@ export const SellerBillView = memo(function SellerBillView({
         waLines.push(`Total ${filteredTotal}`);
       }
       const waMessage = waLines.join('\n');
-      const waBase = comp?.waUrl ? comp.waUrl.split('?')[0] : '';
+      const waBase =
+        comp?.waBaseUrl || (comp?.waUrl ? comp.waUrl.split('?')[0] : '');
       const waUrl =
         filteredTotal > 0 && waBase
           ? `${waBase}?text=${encodeURIComponent(waMessage)}`
           : '';
 
-      const incremental = computeIncrementalCutoffLimit(
-        comp,
-        BILL_EXCESS_LIMIT_CUTOFF,
+      const incremental = computeIncrementalGroupLimit(
+        groups,
+        waBase,
         prefix,
         sentBillLimitBySession[sid] || EMPTY_SENT_LIMIT_RECORD
       );
@@ -290,7 +287,7 @@ export const SellerBillView = memo(function SellerBillView({
   }, [sessionComputations, sentBillLimitBySession]);
 
   // Follow exact Master IST cutoff times (1PM: 12:57 PM, 6PM: 5:57 PM, 8PM: 7:57 PM)
-  // so All Cols button shows the current active session's Limit >10 live count
+  // so All Cols button shows the current active session's Limit >20 live count
   const activeCutoffLimitSession = useMemo(() => {
     const s1 = getSellerSessionLockStatus('1PM', date, istClockNow);
     const activeSid: SessionId = !s1.isLocked
@@ -482,7 +479,7 @@ export const SellerBillView = memo(function SellerBillView({
 
       {/* Toolbar */}
       <div className="shrink-0 kk-surface-card rounded-xl sm:rounded-2xl p-1 sm:px-3 sm:py-2.5 space-y-1 sm:space-y-0 sm:flex sm:items-center sm:justify-between sm:gap-2.5">
-        {/* Segmented View Switcher: All Cols | Limit >10 */}
+        {/* Segmented View Switcher: All Cols | Limit >20 */}
         <div
           className={`grid ${
             sessionComputations ? 'grid-cols-2' : 'grid-cols-1'
@@ -526,7 +523,7 @@ export const SellerBillView = memo(function SellerBillView({
                   <span className="px-1 py-0.5 rounded bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10px] leading-none font-extrabold font-mono-tabular">
                     {activeCutoffLimitSession.sessionId}
                   </span>
-                  <span>Limit &gt;{BILL_EXCESS_LIMIT_CUTOFF}</span>
+                  <span>Limit &gt;{BILL_COMBINED_LIMIT}</span>
                   <span
                     className={`px-1.5 py-0.5 rounded-md text-[10px] leading-none font-mono-tabular font-extrabold ${
                       activeCutoffLimitSession.overLimitTotal > 0
@@ -539,7 +536,7 @@ export const SellerBillView = memo(function SellerBillView({
                 </>
               ) : (
                 <>
-                  <span>Limit &gt;{BILL_EXCESS_LIMIT_CUTOFF}</span>
+                  <span>Limit &gt;{BILL_COMBINED_LIMIT}</span>
                   {overLimitSummary.grandTotal > 0 && (
                     <span className="px-1.5 py-0.5 rounded-md text-[10px] leading-none font-mono-tabular font-extrabold bg-white/20 text-white">
                       {formatINR(overLimitSummary.grandTotal)}
@@ -1112,10 +1109,10 @@ export const SellerBillView = memo(function SellerBillView({
         </div>
       ) : null}
 
-      {/* SEPARATE OVER-LIMIT (limit output > 10, e.g. M15, M20=61070) SECTION — Shown ONLY in Limit >10 tab */}
+      {/* SEPARATE OVER-LIMIT (combined across all sellers > 20 per number) SECTION — Shown ONLY in Limit >20 tab */}
       {sessionComputations && viewMode === 'limit' && (
         <section
-          aria-label={`Limit output above ${BILL_EXCESS_LIMIT_CUTOFF}`}
+          aria-label={`Combined limit above ${BILL_COMBINED_LIMIT}`}
           className="bg-white dark:bg-slate-900/92 border border-rose-200 dark:border-rose-500/35 rounded-2xl overflow-hidden shadow-xs"
         >
           <div className="bg-rose-700 text-white px-3.5 sm:px-4 py-3 flex flex-wrap items-center justify-between gap-2">
@@ -1126,7 +1123,7 @@ export const SellerBillView = memo(function SellerBillView({
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-sm font-extrabold tracking-tight">
-                    Limit &gt;{BILL_EXCESS_LIMIT_CUTOFF} (Above {BILL_EXCESS_LIMIT_CUTOFF} Limit)
+                    Limit &gt;{BILL_COMBINED_LIMIT} (All Sellers Combined)
                   </h2>
                   {overLimitSummary.grandTotal > 0 && (
                     <span className="px-2 py-0.5 rounded-lg bg-white text-rose-700 text-[11px] font-mono-tabular font-extrabold">
@@ -1136,8 +1133,8 @@ export const SellerBillView = memo(function SellerBillView({
                 </div>
                 <p className="text-[11px] text-rose-100 font-medium">
                   {overLimitSummary.grandTotal > 0
-                    ? `${overLimitSummary.totalNumbers} number${overLimitSummary.totalNumbers === 1 ? '' : 's'} with limit >${BILL_EXCESS_LIMIT_CUTOFF} (e.g. M15, M20+) across ${overLimitSummary.activeSessions.map((s) => s.sessionId).join(' · ')}`
-                    : `No numbers have limit output above ${BILL_EXCESS_LIMIT_CUTOFF} (M10 / D10 / E10 and below stay in sheet)`}
+                    ? `${overLimitSummary.totalNumbers} number${overLimitSummary.totalNumbers === 1 ? '' : 's'} crossed ${BILL_COMBINED_LIMIT} across all sellers · ${overLimitSummary.activeSessions.map((s) => s.sessionId).join(' · ')}`
+                    : `Sab seller milake kisi bhi number par ${BILL_COMBINED_LIMIT} ke upar qty nahi hai`}
                 </p>
               </div>
             </div>
@@ -1225,8 +1222,8 @@ export const SellerBillView = memo(function SellerBillView({
                       <Check className="w-4 h-4" />
                       <span>
                         {limitSessionFilter === 'ALL'
-                          ? `No limit above ${BILL_EXCESS_LIMIT_CUTOFF} right now`
-                          : `${limitSessionFilter} me ${BILL_EXCESS_LIMIT_CUTOFF} limit ke upar koi number nahi hai`}
+                          ? `Sab seller milake ${BILL_COMBINED_LIMIT} ke upar koi number nahi hai`
+                          : `${limitSessionFilter} me sab seller milake ${BILL_COMBINED_LIMIT} ke upar koi number nahi hai`}
                       </span>
                     </div>
                   </div>
@@ -1294,10 +1291,10 @@ export const SellerBillView = memo(function SellerBillView({
                               const isNewOnly =
                                 sess.incremental.hasSentHistory && sess.incremental.newTotal > 0;
                               onPreviewMessage(
-                                `${sess.sessionId} Limit >${BILL_EXCESS_LIMIT_CUTOFF}${isNewOnly ? ' (New Only)' : ''}`,
+                                `${sess.sessionId} Limit >${BILL_COMBINED_LIMIT}${isNewOnly ? ' (New Only)' : ''}`,
                                 isNewOnly
                                   ? `New ${formatINR(sess.incremental.newTotal)} (Sent ${formatINR(sess.incremental.alreadySentTotal)})`
-                                  : `Total ${formatINR(sess.overLimitTotal)} (above ${BILL_EXCESS_LIMIT_CUTOFF} limit output)`,
+                                  : `Total ${formatINR(sess.overLimitTotal)} (combined above ${BILL_COMBINED_LIMIT})`,
                                 isNewOnly ? sess.incremental.waMessage : sess.waMessage,
                                 isNewOnly ? sess.incremental.waUrl : sess.waUrl
                               );
@@ -1409,7 +1406,7 @@ export const SellerBillView = memo(function SellerBillView({
                                   <td className="px-2 py-2 text-center font-mono-tabular font-bold text-slate-900 border-r border-slate-100 whitespace-nowrap">
                                     {grp.totalQtyPerNum}
                                     <span className="text-[10px] font-semibold text-slate-400">
-                                      /{limitThreshold}
+                                      /{BILL_COMBINED_LIMIT}
                                     </span>
                                   </td>
                                   <td className="px-2 py-2 text-center font-mono-tabular font-extrabold text-rose-700 border-r border-slate-100 whitespace-nowrap">

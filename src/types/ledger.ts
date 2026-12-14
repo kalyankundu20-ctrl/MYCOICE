@@ -77,8 +77,10 @@ export interface SessionComputation {
   overLimitLines: string[];
   overLimitGroups?: OverLimitBreakdownGroup[];
   watchOver10Groups?: OverLimitBreakdownGroup[];
+  over20Groups?: OverLimitBreakdownGroup[];
   waMessage: string;
   waUrl: string;
+  waBaseUrl?: string;
 }
 
 export interface ParsedWinningNumber {
