@@ -204,6 +204,13 @@ export function AgentEntryPortal({
     if (tab !== 'Dashboard') {
       setActiveSession(tab);
     }
+    if (dirtyLocalRef.current && !isFirestoreQuotaCooldownActive()) {
+      if (pendingSaveTimerRef.current !== null) {
+        window.clearTimeout(pendingSaveTimerRef.current);
+        pendingSaveTimerRef.current = null;
+      }
+      void flushCloudSaveRef.current?.(latestEntriesRef.current);
+    }
   }, []);
   const [agency, setAgency] = useState<CloudAgencyDoc | null>(() => initialBootCache?.agency ?? null);
   const [agencyHydrated, setAgencyHydrated] = useState(false);
@@ -323,8 +330,14 @@ export function AgentEntryPortal({
     )
   );
   const inFlightSaveRef = useRef<boolean>(false);
+  const inFlightStartedAtRef = useRef<number>(0);
+  const saveTokenRef = useRef<number>(0);
+  const firstPendingEditAtRef = useRef<number>(0);
   const lastCloudSaveAtRef = useRef<number>(0);
   const queuedFlushAfterFlightRef = useRef<boolean>(false);
+  const flushCloudSaveRef = useRef<
+    ((nextEntries: Record<SessionId, TicketEntryRow[]>, targetSessionId?: SessionId) => Promise<void>) | null
+  >(null);
   const latestEntriesRef = useRef<Record<SessionId, TicketEntryRow[]>>(entries);
   latestEntriesRef.current = entries;
 
@@ -854,7 +867,12 @@ export function AgentEntryPortal({
     async (nextEntries: Record<SessionId, TicketEntryRow[]>, targetSessionId?: SessionId) => {
       const currentAgency = agencyRef.current;
       const currentAgent = agentRef.current;
-      if (!currentAgency || !currentAgent) return;
+      if (!currentAgency || !currentAgent) {
+        if (!dirtyLocalRef.current) {
+          setSyncState('synced');
+        }
+        return;
+      }
 
       // Hard date-rollover guard: NEVER upload yesterday's (or undated legacy cache) rows onto a newer Agency date!
       if (
@@ -863,6 +881,7 @@ export function AgentEntryPortal({
       ) {
         pendingDirtySessionsRef.current.clear();
         dirtyLocalRef.current = false;
+        firstPendingEditAtRef.current = 0;
         queuedFlushAfterFlightRef.current = false;
         entriesDateRef.current = currentAgency.date;
         const blank: Record<SessionId, TicketEntryRow[]> = {
@@ -881,8 +900,12 @@ export function AgentEntryPortal({
       }
 
       if (inFlightSaveRef.current) {
-        queuedFlushAfterFlightRef.current = true;
-        return;
+        // Recover automatically if a mobile network drop left an earlier Firestore write hanging > 13s
+        if (Date.now() - inFlightStartedAtRef.current < 13000) {
+          queuedFlushAfterFlightRef.current = true;
+          return;
+        }
+        inFlightSaveRef.current = false;
       }
 
       const clean1 = sanitizeSheetEntriesForCloud(nextEntries['1PM'], undefined, AGENT_SHEET_MAX_ROWS);
@@ -910,6 +933,7 @@ export function AgentEntryPortal({
         (sig === lastSerializedRef.current && pendingDirtySessionsRef.current.size === 0)
       ) {
         dirtyLocalRef.current = false;
+        firstPendingEditAtRef.current = 0;
         setSyncState('synced');
         return;
       }
@@ -920,25 +944,38 @@ export function AgentEntryPortal({
         return;
       }
 
+      const mySaveToken = ++saveTokenRef.current;
       inFlightSaveRef.current = true;
+      inFlightStartedAtRef.current = Date.now();
+      firstPendingEditAtRef.current = 0;
       setSyncState('saving');
       setSyncErrorMsg('');
 
+      let timeoutHandle: number | null = null;
       try {
-        await saveAgentOwnSheet(
-          uid,
-          agencyId,
-          currentAgent,
-          entriesDateRef.current || currentAgency.date,
-          sellerNamesRef.current,
-          itemOptionsRef.current,
-          limitThresholdRef.current,
-          clean1,
-          clean6,
-          clean8,
-          sheetExistsRef.current,
-          dirtySessions
-        );
+        await Promise.race([
+          saveAgentOwnSheet(
+            uid,
+            agencyId,
+            currentAgent,
+            entriesDateRef.current || currentAgency.date,
+            sellerNamesRef.current,
+            itemOptionsRef.current,
+            limitThresholdRef.current,
+            clean1,
+            clean6,
+            clean8,
+            sheetExistsRef.current,
+            dirtySessions
+          ),
+          new Promise<never>((_, reject) => {
+            timeoutHandle = window.setTimeout(() => {
+              reject(new Error('Save timed out'));
+            }, 12000);
+          }),
+        ]);
+
+        if (mySaveToken !== saveTokenRef.current) return;
 
         lastSerializedRef.current = sig;
         sheetExistsRef.current = true;
@@ -950,6 +987,10 @@ export function AgentEntryPortal({
         dirtyLocalRef.current = remainingDirty;
         retryAttemptRef.current = 0;
         lastCloudSaveAtRef.current = Date.now();
+
+        if (remainingDirty && pendingSaveTimerRef.current === null) {
+          queuedFlushAfterFlightRef.current = true;
+        }
 
         if (!remainingDirty && !queuedFlushAfterFlightRef.current) {
           setSyncState('synced');
@@ -977,6 +1018,7 @@ export function AgentEntryPortal({
           }
         }
       } catch (err) {
+        if (mySaveToken !== saveTokenRef.current) return;
         if (isFirestoreQuotaExceededError(err)) {
           markFirestoreQuotaExceeded();
         }
@@ -989,7 +1031,7 @@ export function AgentEntryPortal({
         );
         const attempt = Math.min(4, retryAttemptRef.current + 1);
         retryAttemptRef.current = attempt;
-        const delayMs = attempt * 2500;
+        const delayMs = attempt * 1500;
         if (autoRetryTimerRef.current !== null) {
           window.clearTimeout(autoRetryTimerRef.current);
         }
@@ -1000,15 +1042,22 @@ export function AgentEntryPortal({
           }
         }, delayMs);
       } finally {
-        inFlightSaveRef.current = false;
-        if (queuedFlushAfterFlightRef.current) {
-          queuedFlushAfterFlightRef.current = false;
-          void flushCloudSave(latestEntriesRef.current);
+        if (timeoutHandle !== null) {
+          window.clearTimeout(timeoutHandle);
+        }
+        if (mySaveToken === saveTokenRef.current) {
+          inFlightSaveRef.current = false;
+          inFlightStartedAtRef.current = 0;
+          if (queuedFlushAfterFlightRef.current) {
+            queuedFlushAfterFlightRef.current = false;
+            void flushCloudSave(latestEntriesRef.current);
+          }
         }
       }
     },
     [adminPreviewMode, agencyId, agentId, uid]
   );
+  flushCloudSaveRef.current = flushCloudSave;
 
   const scheduleCloudSave = useCallback(
     (nextEntries: Record<SessionId, TicketEntryRow[]>, changedSessionId: SessionId, instantDiscrete = false) => {
@@ -1039,30 +1088,25 @@ export function AgentEntryPortal({
       }
 
       setSyncState('saving');
-      const totalRows = clean1.length + clean6.length + clean8.length;
-      const debounceMs = adminPreviewMode
-        ? instantDiscrete
-          ? 350
-          : 1500
-        : instantDiscrete
-          ? totalRows > 250
-            ? 12000
-            : totalRows > 100
-              ? 8000
-              : 4000
-          : totalRows > 300
-            ? 45000
-            : totalRows > 150
-              ? 30000
-              : totalRows > 50
-                ? 18000
-                : 10000;
+      const nowMs = Date.now();
+      if (!firstPendingEditAtRef.current) {
+        firstPendingEditAtRef.current = nowMs;
+      }
+      // Instant sync to Main Admin:
+      // - Discrete loads (Paste / Quick Add / Delete / Clear / Undo): ~200ms
+      // - Typing edits: 1000ms debounce, capped at 2500ms max wait so Main Admin receives live data immediately!
+      const elapsedSinceFirstEdit = nowMs - firstPendingEditAtRef.current;
+      const debounceMs = instantDiscrete
+        ? 200
+        : elapsedSinceFirstEdit >= 2500
+          ? 150
+          : 1000;
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
         void flushCloudSave(latestEntriesRef.current, changedSessionId);
       }, debounceMs);
     },
-    [adminPreviewMode, flushCloudSave]
+    [flushCloudSave]
   );
 
   // Auto-flush recovered unsaved cache ONLY after live Firestore agency & sheet docs have hydrated
@@ -1074,13 +1118,13 @@ export function AgentEntryPortal({
       if (dirtyLocalRef.current && pendingSaveTimerRef.current === null && !isFirestoreQuotaCooldownActive()) {
         void flushCloudSave(latestEntriesRef.current);
       }
-    }, 350);
+    }, 250);
     return () => window.clearTimeout(timer);
   }, [agency, agencyHydrated, agent, sheetHydrated, flushCloudSave]);
 
-  // Flush pending edits when app is minimized/backgrounded or unmounted
+  // Flush pending edits immediately when app is backgrounded, restored, comes back online, or unmounts
   useEffect(() => {
-    const flushPendingBeforeLeave = (forceCloudFlush: boolean) => {
+    const flushPendingNow = () => {
       if (!adminPreviewMode && agentRef.current) {
         writeAgentBootCache(agencyId, agentId, {
           agency: agencyRef.current,
@@ -1100,8 +1144,6 @@ export function AgentEntryPortal({
         });
       }
       if (!dirtyLocalRef.current || isFirestoreQuotaCooldownActive()) return;
-      // Avoid burning extra writes every time Share Admin briefly switches to WhatsApp to copy tickets
-      if (!forceCloudFlush && Date.now() - lastCloudSaveAtRef.current < 40000) return;
       if (pendingSaveTimerRef.current !== null) {
         window.clearTimeout(pendingSaveTimerRef.current);
         pendingSaveTimerRef.current = null;
@@ -1110,16 +1152,27 @@ export function AgentEntryPortal({
     };
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'hidden') flushPendingBeforeLeave(false);
+      if (document.visibilityState === 'hidden') {
+        flushPendingNow();
+      } else if (document.visibilityState === 'visible' && dirtyLocalRef.current) {
+        flushPendingNow();
+      }
     };
-    const handleHardLeave = () => flushPendingBeforeLeave(true);
+    const handleHardLeave = () => flushPendingNow();
+    const handleOnline = () => {
+      if (dirtyLocalRef.current) {
+        flushPendingNow();
+      }
+    };
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('pagehide', handleHardLeave);
     window.addEventListener('beforeunload', handleHardLeave);
+    window.addEventListener('online', handleOnline);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('pagehide', handleHardLeave);
       window.removeEventListener('beforeunload', handleHardLeave);
+      window.removeEventListener('online', handleOnline);
       if (dirtyLocalRef.current && !isFirestoreQuotaCooldownActive()) {
         if (pendingSaveTimerRef.current !== null) {
           window.clearTimeout(pendingSaveTimerRef.current);
@@ -1134,6 +1187,10 @@ export function AgentEntryPortal({
     AppSounds.tap();
     clearFirestoreQuotaCooldown();
     retryAttemptRef.current = 0;
+    if (inFlightSaveRef.current && Date.now() - inFlightStartedAtRef.current >= 3000) {
+      inFlightSaveRef.current = false;
+      inFlightStartedAtRef.current = 0;
+    }
     if (autoRetryTimerRef.current !== null) {
       window.clearTimeout(autoRetryTimerRef.current);
       autoRetryTimerRef.current = null;
