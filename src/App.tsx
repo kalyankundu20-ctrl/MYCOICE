@@ -276,6 +276,80 @@ function writePartyLoginIdCache(agencyId: string, partyId: string, loginId: stri
   }
 }
 
+const PENDING_SELLER_SYNC_KEY = 'kk-pending-seller-sync:v1';
+
+function readPendingSellerSyncMap(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(PENDING_SELLER_SYNC_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (k && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        clean[k] = v;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function markPendingSellerSync(keys: string[], ts = Date.now()): void {
+  if (typeof window === 'undefined' || keys.length === 0) return;
+  try {
+    const map = readPendingSellerSyncMap();
+    let changed = false;
+    for (const rawKey of keys) {
+      const k = String(rawKey || '').trim().toUpperCase();
+      if (!k) continue;
+      if (!map[k] || ts >= map[k]) {
+        map[k] = ts;
+        changed = true;
+      }
+    }
+    if (changed) {
+      window.localStorage.setItem(PENDING_SELLER_SYNC_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearPendingSellerSync(keys: string[], syncedUpToTs: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const map = readPendingSellerSyncMap();
+    let changed = false;
+    for (const rawKey of keys) {
+      const k = String(rawKey || '').trim().toUpperCase();
+      if (k && map[k] !== undefined && map[k] <= syncedUpToTs) {
+        delete map[k];
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    if (Object.keys(map).length === 0) {
+      window.localStorage.removeItem(PENDING_SELLER_SYNC_KEY);
+    } else {
+      window.localStorage.setItem(PENDING_SELLER_SYNC_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearAllPendingSellerSync(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(PENDING_SELLER_SYNC_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function isRowBlank(r: TicketEntryRow): boolean {
   return (
     !r.name.trim() &&
@@ -932,7 +1006,10 @@ export default function App() {
   const adminArchiveSigsRef = useRef<Record<string, string>>({});
   const adminArchiveDocIdsRef = useRef<Set<string>>(new Set());
   const wasFreshLocalBootRef = useRef<boolean>(false);
-  const hasLocalSellerMutationRef = useRef<boolean>(false);
+  const hasLocalSellerMutationRef = useRef<boolean>(
+    Object.keys(readPendingSellerSyncMap()).length > 0
+  );
+  const flushSellerCloudSyncNowRef = useRef<() => void>(() => {});
   const adminVaultHydratedRef = useRef<boolean>(false);
   const lastCloudSheetSigRef = useRef<Record<string, string>>({});
   const lastAdminPushSigRef = useRef<Record<string, string>>({});
@@ -3556,9 +3633,11 @@ export default function App() {
         return;
       }
       setCloudError('');
+      const syncStartedAt = Date.now();
       try {
         const agencyDoc = cloudAgencyRef.current;
         const currState = latestStateRef.current;
+        const syncedSellersSnapshot = currState.sellers;
         const directParties = cloudPartiesRef.current.filter((p) => !p.parentMasterId);
         const directById = new Map<string, CloudPartyDoc>();
         const directByName = new Map<string, CloudPartyDoc>();
@@ -3870,6 +3949,33 @@ export default function App() {
           throw (quotaErr || rejectedResults[0]).reason;
         }
 
+        // Optimistically update cloudPartiesRef with the newly committed Due/Joma/Rate so
+        // any concurrent listener/hydration check immediately sees the latest synced balances.
+        const syncedByUpper = new Map<string, Seller>();
+        const syncedPendingKeys: string[] = [];
+        for (const s of syncedSellersSnapshot) {
+          const up = s.name.trim().toUpperCase();
+          if (up) {
+            syncedByUpper.set(up, s);
+            syncedPendingKeys.push(up);
+          }
+          if (s.id) syncedPendingKeys.push(s.id);
+        }
+        if (syncedByUpper.size > 0 && cloudPartiesRef.current.length > 0) {
+          cloudPartiesRef.current = cloudPartiesRef.current.map((p) => {
+            if (p.parentMasterId || p.role === 'admin') return p;
+            const matched = syncedByUpper.get(p.name.trim().toUpperCase());
+            if (!matched) return p;
+            return {
+              ...p,
+              rate: matched.rate,
+              due: matched.due,
+              joma: matched.joma,
+            };
+          });
+        }
+        clearPendingSellerSync(syncedPendingKeys, syncStartedAt);
+
         if (isManual) {
           // Refresh cached partyPrivate credentials once on manual Sync IDs (0 archive scans —
           // Close Day, Restore, and Archive tab's Sync IDs button handle partyArchives directly!).
@@ -3916,22 +4022,12 @@ export default function App() {
     const directParties = cloudParties.filter((p) => p.role !== 'admin' && !p.parentMasterId);
     if (directParties.length === 0) return;
 
-    let maxPartyUpdatedAtMs = 0;
-    for (const p of directParties) {
-      const ms = getFirestoreTimestampMs((p as CloudPartyDoc & { updatedAt?: unknown }).updatedAt);
-      if (ms > maxPartyUpdatedAtMs) maxPartyUpdatedAtMs = ms;
-    }
     const remoteAgency = cloudAgencyRef.current;
-    const remoteAgencyUpdatedAtMs = getFirestoreTimestampMs(
-      (remoteAgency as (CloudAgencyDoc & { updatedAt?: unknown }) | null)?.updatedAt
-    );
     const localSavedAt = lastSavedAtRef.current;
-    const canHydrateExistingFromCloud =
-      isFreshBoot ||
-      (!hasLocalSellerMutationRef.current &&
-        (remoteAgencyUpdatedAtMs > localSavedAt + 1500 ||
-          maxPartyUpdatedAtMs > localSavedAt + 1500 ||
-          Boolean(remoteAgency?.date && remoteAgency.date > latestStateRef.current.date)));
+    const remoteDateAdvanced = Boolean(
+      remoteAgency?.date && remoteAgency.date > latestStateRef.current.date
+    );
+    const pendingSyncMap = readPendingSellerSyncMap();
 
     setState((prev) => {
       const privByPartyId = new Map<string, CloudPartyPrivateDoc>();
@@ -3941,12 +4037,36 @@ export default function App() {
 
       let changed = false;
       const nextSellers: Seller[] = prev.sellers.map((s) => {
-        if (!canHydrateExistingFromCloud) return s;
         const up = s.name.trim().toUpperCase();
+        // NEVER overwrite a seller that has unsynced local Joma/Due/Rate edits waiting to push to cloud
+        const hasPendingLocalEdit = Boolean(
+          (s.id && pendingSyncMap[s.id.trim().toUpperCase()]) || (up && pendingSyncMap[up])
+        );
+        if (hasPendingLocalEdit) return s;
+
         const match =
           directParties.find((p) => p.partyId === s.id) ||
           directParties.find((p) => p.name.trim().toUpperCase() === up);
         if (!match) return s;
+
+        // Ignore party.updatedAt bumps caused purely by a seller opening their app (recordPartyAppOpen
+        // sets lastOpenedAt == updatedAt == request.time). Never use agency.updatedAt (which changes
+        // on winning numbers/limits/theme) to overwrite local seller Joma/Due balances!
+        const partyUpdatedAtMs = getFirestoreTimestampMs(
+          (match as CloudPartyDoc & { updatedAt?: unknown }).updatedAt
+        );
+        const partyLastOpenedAtMs = getFirestoreTimestampMs(match.lastOpenedAt);
+        const wasPresenceOnlyUpdate =
+          partyLastOpenedAtMs > 0 && Math.abs(partyUpdatedAtMs - partyLastOpenedAtMs) < 3000;
+        const partyHasNewerBalanceEdit =
+          !wasPresenceOnlyUpdate && partyUpdatedAtMs > localSavedAt + 3000;
+
+        const canHydrateThisSeller =
+          isFreshBoot ||
+          remoteDateAdvanced ||
+          (!hasLocalSellerMutationRef.current && partyHasNewerBalanceEdit);
+        if (!canHydrateThisSeller) return s;
+
         const priv = privByPartyId.get(match.partyId);
         const nextRate = Number.isFinite(match.rate) ? match.rate : s.rate;
         const nextDue = Number.isFinite(match.due) ? match.due : s.due;
@@ -4180,6 +4300,7 @@ export default function App() {
       isAdminRestoredView ||
       dayCloseSyncingRef.current
     ) {
+      flushSellerCloudSyncNowRef.current = () => {};
       return;
     }
     // Never let an unedited second-device PWA boot overwrite newer Firestore cloudParties balances
@@ -4192,16 +4313,51 @@ export default function App() {
         !knownIds.has(makePartyIdFromSeller(s)) &&
         !knownNames.has(s.name.trim().toUpperCase())
     );
-    if (!hasLocalSellerMutationRef.current && !hasUnsyncedNewSeller) {
-      return;
+    const hasPersistedPendingEdits = Object.keys(readPendingSellerSyncMap()).length > 0;
+    if (hasPersistedPendingEdits) {
+      hasLocalSellerMutationRef.current = true;
     }
-    const timer = window.setTimeout(() => {
+
+    const flushNow = () => {
       if (isAdminRestoredViewRef.current || !adminVaultHydratedRef.current || dayCloseSyncingRef.current) {
         return;
       }
+      if (Object.keys(readPendingSellerSyncMap()).length === 0 && !hasLocalSellerMutationRef.current) {
+        return;
+      }
       void syncAllSellersToCloud(false);
-    }, 750);
-    return () => window.clearTimeout(timer);
+    };
+    flushSellerCloudSyncNowRef.current = flushNow;
+
+    const retryIfPending = () => {
+      if (Object.keys(readPendingSellerSyncMap()).length > 0) {
+        flushNow();
+      }
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        retryIfPending();
+      }
+    };
+    window.addEventListener('online', retryIfPending);
+    document.addEventListener('visibilitychange', onVis);
+
+    let timer: number | null = null;
+    if (hasLocalSellerMutationRef.current || hasPersistedPendingEdits || hasUnsyncedNewSeller) {
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (isAdminRestoredViewRef.current || !adminVaultHydratedRef.current || dayCloseSyncingRef.current) {
+          return;
+        }
+        void syncAllSellersToCloud(false);
+      }, 400);
+    }
+
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener('online', retryIfPending);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [
     cloudSession,
     authUser,
@@ -5498,6 +5654,7 @@ export default function App() {
       setAdminVaultHydrated(false);
       wasFreshLocalBootRef.current = false;
       hasLocalSellerMutationRef.current = false;
+      clearAllPendingSellerSync();
       adminChunkSigsRef.current = {};
       adminChunkIdsRef.current = new Set();
       adminArchiveSigsRef.current = {};
@@ -6060,6 +6217,9 @@ export default function App() {
       flushPersistNow();
       if (latestStateRef.current.sellers.length > 0 && !isAdminRestoredViewRef.current) {
         writePermanentSellers(latestStateRef.current.sellers, ts);
+      }
+      if (Object.keys(readPendingSellerSyncMap()).length > 0) {
+        flushSellerCloudSyncNowRef.current();
       }
     };
 
@@ -7189,6 +7349,9 @@ export default function App() {
       preservedCurrentSellers
     );
     hasLocalSellerMutationRef.current = true;
+    markPendingSellerSync(
+      mergedLiveSellers.flatMap((s) => [s.id, s.name.trim().toUpperCase()])
+    );
     applyImmediateState(
       {
         ...prevCur,
@@ -7395,6 +7558,9 @@ export default function App() {
       };
     });
     hasLocalSellerMutationRef.current = true;
+    markPendingSellerSync(
+      nextSellers.flatMap((s) => [s.id, s.name.trim().toUpperCase()])
+    );
     const nextAgencyState: AppState = {
       ...curr,
       date: nextDate,
@@ -8612,10 +8778,17 @@ export default function App() {
   // Seller CRUD Handlers
   const handleUpdateSeller = (sellerId: string, patch: Partial<Seller>) => {
     hasLocalSellerMutationRef.current = true;
-    setState((prev) => ({
-      ...prev,
-      sellers: prev.sellers.map((s) => (s.id === sellerId ? { ...s, ...patch } : s)),
-    }));
+    const prev = latestStateRef.current;
+    const target = prev.sellers.find((s) => s.id === sellerId);
+    const nextName = (patch.name ?? target?.name ?? '').trim().toUpperCase();
+    markPendingSellerSync([sellerId, target?.name?.trim().toUpperCase() || '', nextName]);
+    applyImmediateState(
+      {
+        ...prev,
+        sellers: prev.sellers.map((s) => (s.id === sellerId ? { ...s, ...patch } : s)),
+      },
+      true
+    );
   };
 
   const handleAddSeller = (seller: Omit<Seller, 'id'>) => {
@@ -8634,10 +8807,15 @@ export default function App() {
     }
     hasLocalSellerMutationRef.current = true;
     const id = `seller-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setState((prev) => ({
-      ...prev,
-      sellers: [...prev.sellers, { ...seller, name: trimmedName, id }],
-    }));
+    markPendingSellerSync([id, trimmedName]);
+    const prev = latestStateRef.current;
+    applyImmediateState(
+      {
+        ...prev,
+        sellers: [...prev.sellers, { ...seller, name: trimmedName, id }],
+      },
+      true
+    );
   };
 
   const handleDeleteSeller = (sellerId: string) => {

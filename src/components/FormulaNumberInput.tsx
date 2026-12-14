@@ -256,6 +256,24 @@ export function FormulaNumberInput({
     onActiveChangeRef.current?.(null, id);
   };
 
+  // Ensure an in-progress Joma/Due formula commits immediately if user locks/switches app on mobile
+  useEffect(() => {
+    if (!isFocused) return;
+    const flushActiveDraft = () => {
+      const committed = commitDraft(draftRef.current, false);
+      draftRef.current = committed;
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') flushActiveDraft();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', flushActiveDraft);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', flushActiveDraft);
+    };
+  }, [isFocused, commitDraft]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
       e.preventDefault();
