@@ -1,4 +1,4 @@
-import { formatLimitGroup, getLimitPrizeRates, pad5, round2 } from '../engine/calculations';
+import { formatLimitGroup, getLimitPrizeRates, getRangeEndInt, pad5, round2 } from '../engine/calculations';
 import { OverLimitBreakdownGroup, ParsedWinningNumber, SessionComputation, SessionId } from '../types/ledger';
 
 export type LimitDispatchScope = 'sheet' | 'bill_over20';
@@ -595,3 +595,370 @@ export function computeIncrementalGroupLimit(
     },
   };
 }
+
+// =============================================================================
+// MANUAL LIMIT ENTRIES (Exact Count — NEVER cut at 10 or 20!)
+// =============================================================================
+
+export interface ManualLimitEntry {
+  id: string;
+  sessionId: SessionId;
+  /** Exact prefix character used (M / D / E) */
+  prefix: string;
+  /** Exact item multiplier per number — NEVER cut (e.g. E10 -> 10, E20 -> 20, E35 -> 35) */
+  qtyPerNum: number;
+  startInt: number;
+  endInt: number;
+  /** Number of ticket numbers in [startInt..endInt] */
+  numberCount: number;
+  /** Exact total tickets = round2(qtyPerNum * numberCount) */
+  totalQty: number;
+  /** Display label such as E20=78496 or E5=91396-98=15 */
+  label: string;
+  addedAt: number;
+}
+
+const MANUAL_STORAGE_PREFIX = 'kk_manual_limit_v1::';
+
+function makeManualStorageKey(date: string, sessionId: SessionId): string {
+  const safeDate = (date || 'live').trim() || 'live';
+  return `${MANUAL_STORAGE_PREFIX}${safeDate}::${sessionId}`;
+}
+
+export function sessionPrefixForId(sessionId: SessionId): string {
+  return sessionId === '1PM' ? 'M' : sessionId === '6PM' ? 'D' : 'E';
+}
+
+export function loadManualLimitEntries(date: string, sessionId: SessionId): ManualLimitEntry[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(makeManualStorageKey(date, sessionId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: ManualLimitEntry[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const qtyPerNum = round2(Number(item.qtyPerNum));
+      const startInt = Number(item.startInt);
+      const endInt = Number(item.endInt);
+      if (
+        !Number.isFinite(qtyPerNum) ||
+        qtyPerNum <= 0 ||
+        !Number.isInteger(startInt) ||
+        startInt < 0 ||
+        startInt > 99999 ||
+        !Number.isInteger(endInt) ||
+        endInt < startInt ||
+        endInt > 99999
+      ) {
+        continue;
+      }
+      const numberCount = endInt - startInt + 1;
+      const totalQty = round2(qtyPerNum * numberCount);
+      const prefix =
+        typeof item.prefix === 'string' && item.prefix.trim()
+          ? item.prefix.trim().toUpperCase().slice(0, 1)
+          : sessionPrefixForId(sessionId);
+      const sStr = pad5(startInt);
+      const eStr = pad5(endInt);
+      const label =
+        typeof item.label === 'string' && item.label.trim()
+          ? item.label.trim()
+          : startInt === endInt
+            ? `${prefix}${qtyPerNum}=${sStr}`
+            : `${prefix}${qtyPerNum}=${sStr}-${sStr.slice(0, 3) === eStr.slice(0, 3) ? eStr.slice(-2) : eStr}=${totalQty}`;
+      out.push({
+        id: typeof item.id === 'string' && item.id ? item.id : `man-${startInt}-${endInt}-${out.length}`,
+        sessionId,
+        prefix,
+        qtyPerNum,
+        startInt,
+        endInt,
+        numberCount,
+        totalQty,
+        label,
+        addedAt: typeof item.addedAt === 'number' ? item.addedAt : 0,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function saveManualLimitEntries(
+  date: string,
+  sessionId: SessionId,
+  entries: ManualLimitEntry[]
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const key = makeManualStorageKey(date, sessionId);
+    if (entries.length === 0) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, JSON.stringify(entries));
+    }
+    notifySentLimitUpdated('sheet', date, sessionId);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function addManualLimitEntries(
+  date: string,
+  newEntries: ManualLimitEntry[]
+): Record<SessionId, ManualLimitEntry[]> {
+  const bySession: Record<SessionId, ManualLimitEntry[]> = {
+    '1PM': loadManualLimitEntries(date, '1PM'),
+    '6PM': loadManualLimitEntries(date, '6PM'),
+    '8PM': loadManualLimitEntries(date, '8PM'),
+  };
+  const touched = new Set<SessionId>();
+  for (const entry of newEntries) {
+    bySession[entry.sessionId] = [...bySession[entry.sessionId], entry];
+    touched.add(entry.sessionId);
+  }
+  for (const sid of touched) {
+    saveManualLimitEntries(date, sid, bySession[sid]);
+  }
+  return bySession;
+}
+
+export function removeManualLimitEntry(
+  date: string,
+  sessionId: SessionId,
+  entryId: string
+): ManualLimitEntry[] {
+  const next = loadManualLimitEntries(date, sessionId).filter((e) => e.id !== entryId);
+  saveManualLimitEntries(date, sessionId, next);
+  return next;
+}
+
+export function clearManualLimitEntries(date: string, sessionId: SessionId): void {
+  saveManualLimitEntries(date, sessionId, []);
+}
+
+/**
+ * Parses pasted manual limit lines into exact ManualLimitEntry records (NO cutting!).
+ * Supports Excel/Sheet tab-separated (`E20\t78496`), space-separated (`E5 91396`),
+ * WhatsApp format (`E5=91396-98=15`, `M10=54321`), range end column (`E10\t78496\t78498`),
+ * and comma-separated pairs.
+ *
+ * When `targetSession === 'AUTO'`, prefix M -> 1PM, D -> 6PM, E -> 8PM (fallback `fallbackSession`).
+ */
+export function parseManualLimitText(
+  rawText: string,
+  targetSession: 'AUTO' | SessionId,
+  fallbackSession: SessionId = '8PM'
+): { entries: ManualLimitEntry[]; skippedLines: string[] } {
+  const entries: ManualLimitEntry[] = [];
+  const skippedLines: string[] = [];
+  if (!rawText || !rawText.trim()) return { entries, skippedLines };
+
+  // Split by newlines or commas (when multiple pairs are comma-separated on one line)
+  const rawSegments = rawText
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split(/[\n,]+/);
+
+  const now = Date.now();
+  let seq = 0;
+
+  for (const rawSeg of rawSegments) {
+    const trimmed = rawSeg.trim();
+    if (!trimmed) continue;
+    // Skip summary/header lines like "Total 150"
+    if (/^total\b/i.test(trimmed)) continue;
+
+    // Normalize `=` and whitespace/tabs into clean tokens
+    // Pattern 1: Prefix+Item = Start[-End][=Sum]  e.g. E20=78496, M5=65874-76=15
+    // Pattern 2: Prefix+Item <tab/space> Start [<tab/space> End] e.g. E20\t78496 or E10\t78496\t78498
+    // Pattern 3: PlainQty <tab/space> Start[-End] e.g. 10\t78496
+    const parts = trimmed
+      .split(/[\t=\s]+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    if (parts.length < 2) {
+      skippedLines.push(trimmed);
+      continue;
+    }
+
+    const itemToken = parts[0].toUpperCase();
+    const itemMatch = itemToken.match(/^([MDE])?(\d+(?:\.\d+)?)$/);
+    if (!itemMatch) {
+      skippedLines.push(trimmed);
+      continue;
+    }
+
+    const explicitPrefix = itemMatch[1] || '';
+    const qtyPerNum = round2(parseFloat(itemMatch[2]));
+    if (!Number.isFinite(qtyPerNum) || qtyPerNum <= 0) {
+      skippedLines.push(trimmed);
+      continue;
+    }
+
+    let resolvedSession: SessionId;
+    if (targetSession !== 'AUTO') {
+      resolvedSession = targetSession;
+    } else if (explicitPrefix === 'M') {
+      resolvedSession = '1PM';
+    } else if (explicitPrefix === 'D') {
+      resolvedSession = '6PM';
+    } else if (explicitPrefix === 'E') {
+      resolvedSession = '8PM';
+    } else {
+      resolvedSession = fallbackSession;
+    }
+    const prefix = explicitPrefix || sessionPrefixForId(resolvedSession);
+
+    const numToken = parts[1];
+    let startStr = '';
+    let endStr = '';
+
+    if (numToken.includes('-')) {
+      const rangeParts = numToken.split('-').map((s) => s.trim());
+      startStr = rangeParts[0] || '';
+      endStr = rangeParts[1] || '';
+    } else {
+      startStr = numToken;
+      // Optional 3rd column is End number ONLY if original segment didn't use `=` total syntax
+      const isEqualsSummary = trimmed.includes('=') && parts.length >= 3;
+      if (!isEqualsSummary && parts[2] && /^\d{1,5}$/.test(parts[2])) {
+        endStr = parts[2];
+      }
+    }
+
+    const startDigits = startStr.replace(/\D/g, '');
+    if (!startDigits || startDigits.length > 5) {
+      skippedLines.push(trimmed);
+      continue;
+    }
+    const startInt = parseInt(startDigits, 10);
+    if (!Number.isInteger(startInt) || startInt < 0 || startInt > 99999) {
+      skippedLines.push(trimmed);
+      continue;
+    }
+
+    const endDigits = endStr.replace(/\D/g, '');
+    const endInt = endDigits ? getRangeEndInt(startInt, endDigits, 0) : startInt;
+    if (endInt < startInt || endInt > 99999 || endInt - startInt > 10000) {
+      skippedLines.push(trimmed);
+      continue;
+    }
+
+    const numberCount = endInt - startInt + 1;
+    const totalQty = round2(qtyPerNum * numberCount);
+    const sStr = pad5(startInt);
+    const eStr = pad5(endInt);
+    const label =
+      startInt === endInt
+        ? `${prefix}${qtyPerNum}=${sStr}`
+        : `${prefix}${qtyPerNum}=${sStr}-${sStr.slice(0, 3) === eStr.slice(0, 3) ? eStr.slice(-2) : eStr}=${totalQty}`;
+
+    seq += 1;
+    entries.push({
+      id: `man-${now}-${seq}-${Math.random().toString(36).slice(2, 6)}`,
+      sessionId: resolvedSession,
+      prefix,
+      qtyPerNum,
+      startInt,
+      endInt,
+      numberCount,
+      totalQty,
+      label,
+      addedAt: now,
+    });
+  }
+
+  return { entries, skippedLines };
+}
+
+/**
+ * Computes Limit Prize for Manual Limit entries using EXACT entered qty (NO 10/20 cut!).
+ */
+export function computeManualLimitPrizes(
+  manualEntries: ManualLimitEntry[],
+  sessionWins: ParsedWinningNumber[]
+): { matches: SentLimitPrizeMatch[]; total: number } {
+  if (!manualEntries || manualEntries.length === 0 || !sessionWins || sessionWins.length === 0) {
+    return { matches: [], total: 0 };
+  }
+
+  const firstSecWins: ParsedWinningNumber[] = [];
+  const last4WinMap = new Map<number, ParsedWinningNumber[]>();
+  for (let w = 0; w < sessionWins.length; w++) {
+    const winObj = sessionWins[w];
+    if (winObj.isFirstOrSecond) {
+      firstSecWins.push(winObj);
+    } else {
+      let bucket = last4WinMap.get(winObj.win4DigitsInt);
+      if (!bucket) {
+        bucket = [];
+        last4WinMap.set(winObj.win4DigitsInt, bucket);
+      }
+      bucket.push(winObj);
+    }
+  }
+
+  const matches: SentLimitPrizeMatch[] = [];
+  let total = 0;
+
+  for (const entry of manualEntries) {
+    const qty = round2(entry.qtyPerNum);
+    if (qty <= 0) continue;
+
+    for (let numInt = entry.startInt; numInt <= entry.endInt; numInt++) {
+      const numStr = pad5(numInt);
+
+      for (let w = 0; w < firstSecWins.length; w++) {
+        const winObj = firstSecWins[w];
+        if (winObj.fullInt === numInt) {
+          const rates = getLimitPrizeRates(winObj.rank);
+          const prizeAmt = round2(rates.prize * qty);
+          const vcAmt = round2(rates.vc * qty);
+          const totalAmt = round2(prizeAmt + vcAmt);
+          total += totalAmt;
+          matches.push({
+            number: numStr,
+            rank: winObj.rank,
+            item: `${entry.prefix}${qty}`,
+            countedQty: qty,
+            prize: prizeAmt,
+            vc: vcAmt,
+            total: totalAmt,
+          });
+        }
+      }
+
+      const matchedLast4 = last4WinMap.get(numInt % 10000);
+      if (matchedLast4) {
+        for (let m = 0; m < matchedLast4.length; m++) {
+          const winObj = matchedLast4[m];
+          const rates = getLimitPrizeRates(winObj.rank);
+          const prizeAmt = round2(rates.prize * qty);
+          const vcAmt = round2(rates.vc * qty);
+          const totalAmt = round2(prizeAmt + vcAmt);
+          total += totalAmt;
+          matches.push({
+            number: numStr,
+            rank: winObj.rank,
+            item: `${entry.prefix}${qty}`,
+            countedQty: qty,
+            prize: prizeAmt,
+            vc: vcAmt,
+            total: totalAmt,
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    matches,
+    total: round2(total),
+  };
+}
+

@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowUpRight, Check, Copy, ExternalLink, Eye, EyeOff, FileText, Loader2, Plus, RotateCcw, Send, ShieldAlert, Table2, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Check, Copy, ExternalLink, Eye, EyeOff, FileText, Loader2, Plus, RotateCcw, Send, ShieldAlert, Table2, Trash2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { DEFAULT_LIMIT_WHATSAPP, formatDateDDMMYYYY, formatINR, formatLimitGroup, isMyChoiceName, round2 } from '../engine/calculations';
@@ -16,12 +16,19 @@ import { BillReceiptPayload, sendBillCardDirectToWhatsApp } from '../utils/billI
 import { getSellerSessionLockStatus } from '../utils/sessionLock';
 import { AppSounds } from '../utils/sound';
 import {
+  addManualLimitEntries,
+  clearManualLimitEntries,
   clearSentLimitRecord,
   computeIncrementalGroupLimit,
+  computeManualLimitPrizes,
   computeSentLimitPrizes,
   EMPTY_SENT_LIMIT_RECORD,
   LIMIT_BILL_MAX_ITEM,
+  loadManualLimitEntries,
   loadSentLimitRecord,
+  ManualLimitEntry,
+  parseManualLimitText,
+  removeManualLimitEntry,
   saveSentLimitRecord,
   SENT_LIMIT_UPDATED_EVENT,
   SentLimitRecord,
@@ -205,6 +212,18 @@ export const SellerBillView = memo(function SellerBillView({
     '8PM': loadSentLimitRecord('sheet', date, '8PM'),
   }));
 
+  // Per-session manual limit entries (exact count — never cut at 10 or 20)
+  const [manualLimitBySession, setManualLimitBySession] = useState<
+    Record<SessionId, ManualLimitEntry[]>
+  >(() => ({
+    '1PM': loadManualLimitEntries(date, '1PM'),
+    '6PM': loadManualLimitEntries(date, '6PM'),
+    '8PM': loadManualLimitEntries(date, '8PM'),
+  }));
+  const [showManualLimitBox, setShowManualLimitBox] = useState(false);
+  const [manualTargetSession, setManualTargetSession] = useState<'AUTO' | SessionId>('AUTO');
+  const [manualLimitText, setManualLimitText] = useState('');
+
   useEffect(() => {
     const reloadSentRecords = () => {
       setSentBillLimitBySession({
@@ -217,6 +236,11 @@ export const SellerBillView = memo(function SellerBillView({
         '6PM': loadSentLimitRecord('sheet', date, '6PM'),
         '8PM': loadSentLimitRecord('sheet', date, '8PM'),
       });
+      setManualLimitBySession({
+        '1PM': loadManualLimitEntries(date, '1PM'),
+        '6PM': loadManualLimitEntries(date, '6PM'),
+        '8PM': loadManualLimitEntries(date, '8PM'),
+      });
     };
     reloadSentRecords();
     const handleUpdated = () => reloadSentRecords();
@@ -227,6 +251,42 @@ export const SellerBillView = memo(function SellerBillView({
       window.removeEventListener('storage', handleUpdated);
     };
   }, [date]);
+
+  const manualParsePreview = useMemo(
+    () => parseManualLimitText(manualLimitText, manualTargetSession, '8PM'),
+    [manualLimitText, manualTargetSession]
+  );
+
+  const handleAddManualLimitSubmit = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault();
+      const parsed = parseManualLimitText(manualLimitText, manualTargetSession, '8PM');
+      if (parsed.entries.length === 0) return;
+      const next = addManualLimitEntries(date, parsed.entries);
+      setManualLimitBySession(next);
+      setManualLimitText('');
+      AppSounds.success();
+    },
+    [date, manualLimitText, manualTargetSession]
+  );
+
+  const handleRemoveManualEntry = useCallback(
+    (sid: SessionId, entryId: string) => {
+      AppSounds.tap();
+      const next = removeManualLimitEntry(date, sid, entryId);
+      setManualLimitBySession((prev) => ({ ...prev, [sid]: next }));
+    },
+    [date]
+  );
+
+  const handleClearSessionManual = useCallback(
+    (sid: SessionId) => {
+      AppSounds.tap();
+      clearManualLimitEntries(date, sid);
+      setManualLimitBySession((prev) => ({ ...prev, [sid]: [] }));
+    },
+    [date]
+  );
 
   const limitBillCalc = useMemo(() => {
     const order: SessionId[] = ['1PM', '6PM', '8PM'];
@@ -240,25 +300,37 @@ export const SellerBillView = memo(function SellerBillView({
       const comp = sessionComputations?.[sid];
       const prefix = comp?.prefix ?? (sid === '1PM' ? 'M' : sid === '6PM' ? 'D' : 'E');
       const sentRec = sentSheetLimitBySession[sid] || EMPTY_SENT_LIMIT_RECORD;
+      const manualEntries = manualLimitBySession[sid] || [];
       // STRICT: ONLY already-sent limit numbers, capped at 20 per number (never unsent/new limits)
       const summary = summarizeSentLimitForBill(date, sid, prefix, sentRec);
-      // STRICT: Prize matched ONLY inside the already-sent limit (capped at 20 per number)
+      // MANUAL: Exact entered qty (NEVER cut at 10 or 20!)
+      const manualCount = round2(manualEntries.reduce((acc, e) => acc + e.totalQty, 0));
+      const totalSessionCount = round2(summary.billableCount + manualCount);
+      // STRICT: Prize matched from Sent limit (capped at 20/no.) + Manual limit (exact qty, no cut!)
       const sentPrizeData = computeSentLimitPrizes(sentRec, parsedWinning?.[sid] || [], prefix);
-      const sessionBill = round2(summary.billableCount * rate);
-      const sessionPrize = sentPrizeData.total;
+      const manualPrizeData = computeManualLimitPrizes(manualEntries, parsedWinning?.[sid] || []);
+      const combinedPrizeMatches = [...sentPrizeData.matches, ...manualPrizeData.matches];
+      const sessionBill = round2(totalSessionCount * rate);
+      const sessionPrize = round2(sentPrizeData.total + manualPrizeData.total);
       const sessionFresh = round2(sessionBill - sessionPrize);
 
       const sWaLines: string[] = [
         `*KK AGENCY — ${sid} LIMIT BILL*`,
         `Date: ${dateFormatted}`,
         `━━━━━━━━━━━━━━`,
-        `${sid} Count : ${formatINR(summary.billableCount)}`,
+        `${sid} Count : ${formatINR(totalSessionCount)}${
+          manualCount > 0 && summary.billableCount > 0
+            ? ` (Sent ${formatINR(summary.billableCount)} + Manual ${formatINR(manualCount)})`
+            : manualCount > 0
+              ? ' (Manual)'
+              : ''
+        }`,
         `Rate : ${rate.toFixed(2)}`,
         `*Bill : ${formatINR(sessionBill)}*`,
         `Prize Limit (-) : ${formatINR(sessionPrize)}`,
       ];
-      if (sentPrizeData.matches.length > 0) {
-        for (const m of sentPrizeData.matches) {
+      if (combinedPrizeMatches.length > 0) {
+        for (const m of combinedPrizeMatches) {
           sWaLines.push(`• ${m.number} ${m.rank} ${m.item} = ${formatINR(m.total)}`);
         }
       }
@@ -278,9 +350,13 @@ export const SellerBillView = memo(function SellerBillView({
 
       return {
         ...summary,
+        sentCount: summary.billableCount,
+        manualEntries,
+        manualCount,
+        billableCount: totalSessionCount,
         sessionBill,
         sessionPrize,
-        sessionPrizeMatches: sentPrizeData.matches,
+        sessionPrizeMatches: combinedPrizeMatches,
         sessionFresh,
         sessionWaMessage,
         sessionWaUrl,
@@ -380,6 +456,7 @@ export const SellerBillView = memo(function SellerBillView({
     date,
     sessionComputations,
     sentSheetLimitBySession,
+    manualLimitBySession,
     parsedWinning,
     limitBill,
   ]);
@@ -1323,10 +1400,25 @@ export const SellerBillView = memo(function SellerBillView({
                 LIMIT BILL
               </span>
               <span className="text-[11px] sm:text-xs font-semibold text-slate-200/90 truncate">
-                Sent Only · Max 20/No.
+                Sent + Manual
               </span>
             </div>
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  AppSounds.tap();
+                  setShowManualLimitBox((prev) => !prev);
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
+                  showManualLimitBox
+                    ? 'bg-sky-500 text-white border-sky-300'
+                    : 'bg-white/10 hover:bg-white/20 text-sky-100 border-white/20'
+                }`}
+              >
+                <Plus className="w-3 h-3 shrink-0" />
+                <span>Manual</span>
+              </button>
               <label className="inline-flex items-center gap-1 bg-white/10 border border-white/15 rounded-lg px-2 py-0.5 text-[11px] font-bold text-sky-100">
                 <span className="text-[10px] uppercase tracking-wide text-slate-300">Rate</span>
                 <FormulaNumberInput
@@ -1353,7 +1445,89 @@ export const SellerBillView = memo(function SellerBillView({
           </div>
 
           <div className="p-2.5 sm:p-3.5 space-y-2.5 sm:space-y-3">
-            {/* Row 1: Separate 1PM, 6PM, 8PM Sent Limit Bills with Individual WhatsApp Send Buttons */}
+            {/* Expandable Manual Limit Paste Box (Exact count — NO 10/20 cut) */}
+            {showManualLimitBox && (
+              <form
+                onSubmit={handleAddManualLimitSubmit}
+                className="rounded-xl border border-sky-300/80 dark:border-cyan-400/40 bg-sky-50/80 dark:bg-slate-900/90 p-2.5 sm:p-3 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[11px] sm:text-xs font-extrabold text-slate-900 dark:text-cyan-200">
+                      Add Manual Limit
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9.5px] font-bold">
+                      Exact count (No cut)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {(['AUTO', '1PM', '6PM', '8PM'] as const).map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => {
+                          AppSounds.tap();
+                          setManualTargetSession(opt);
+                        }}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold cursor-pointer transition-colors ${
+                          manualTargetSession === opt
+                            ? 'bg-indigo-600 dark:bg-cyan-500 text-white dark:text-slate-950'
+                            : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {opt === 'AUTO' ? 'Auto' : opt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <textarea
+                  rows={4}
+                  value={manualLimitText}
+                  onChange={(e) => setManualLimitText(e.target.value)}
+                  placeholder={'Paste karein (Example):\nE20\t78496\nE5\t91396\nE10\t43443'}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950/90 px-2.5 py-2 text-xs font-mono-tabular font-semibold text-slate-950 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:focus:ring-cyan-400"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[10.5px] sm:text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    {manualParsePreview.entries.length > 0 ? (
+                      <span className="text-emerald-700 dark:text-emerald-300 font-mono-tabular">
+                        {manualParsePreview.entries.length} line{manualParsePreview.entries.length === 1 ? '' : 's'} ·{' '}
+                        {formatINR(
+                          round2(manualParsePreview.entries.reduce((a, e) => a + e.totalQty, 0))
+                        )}{' '}
+                        count ready
+                      </span>
+                    ) : (
+                      <span>M = 1PM · D = 6PM · E = 8PM (E10 = 10 count, bina cut ke)</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setManualLimitText('');
+                        setShowManualLimitBox(false);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-200/90 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold cursor-pointer"
+                    >
+                      Close
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={manualParsePreview.entries.length === 0}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 dark:bg-cyan-500 dark:hover:bg-cyan-400 text-white dark:text-slate-950 text-[11px] font-extrabold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Manual</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+
+            {/* Row 1: Separate 1PM, 6PM, 8PM Sent + Manual Limit Bills with Individual WhatsApp Send Buttons */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-2.5">
               {limitBillCalc.sessions.map((sess) => {
                 const hasSent = sess.billableCount > 0 || sess.sessionPrize > 0;
@@ -1362,8 +1536,8 @@ export const SellerBillView = memo(function SellerBillView({
                     key={sess.sessionId}
                     className="rounded-xl border border-slate-200/90 dark:border-slate-700/75 bg-slate-50/90 dark:bg-slate-900/75 p-2.5 flex flex-col gap-2"
                   >
-                    {/* Top row: Session Badge + Count + Individual Send WA Button */}
-                    <div className="flex items-center justify-between gap-2">
+                    {/* Top row: Session Badge + Count + Quick Manual + Individual Send WA Button */}
+                    <div className="flex items-center justify-between gap-1.5">
                       <button
                         type="button"
                         onClick={() => onOpenSession?.(sess.sessionId)}
@@ -1377,33 +1551,53 @@ export const SellerBillView = memo(function SellerBillView({
                           <div className="text-[17px] sm:text-lg font-extrabold font-mono-tabular text-slate-950 dark:text-white leading-none">
                             {formatINR(sess.billableCount)}
                           </div>
-                          <div className="mt-0.5 text-[9.5px] font-semibold text-slate-500 dark:text-slate-400 leading-none">
-                            {sess.batches > 0 ? `Sent (${sess.batches})` : 'Not Sent'}
+                          <div className="mt-0.5 text-[9.5px] font-semibold text-slate-500 dark:text-slate-400 leading-none truncate">
+                            {sess.manualCount > 0 && sess.sentCount > 0
+                              ? `Sent ${formatINR(sess.sentCount)} + Man ${formatINR(sess.manualCount)}`
+                              : sess.manualCount > 0
+                                ? `Manual (${sess.manualEntries.length})`
+                                : sess.batches > 0
+                                  ? `Sent (${sess.batches})`
+                                  : 'Not Sent'}
                           </div>
                         </div>
                       </button>
 
-                      {hasSent ? (
-                        <a
-                          href={sess.sessionWaUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => AppSounds.success()}
-                          title={`Send ${sess.sessionId} Limit Bill on WhatsApp (+918918692554)`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold shadow-xs transition-colors whitespace-nowrap shrink-0"
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            AppSounds.tap();
+                            setManualTargetSession(sess.sessionId);
+                            setShowManualLimitBox(true);
+                          }}
+                          title={`Add Manual Limit to ${sess.sessionId}`}
+                          className="p-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 dark:bg-cyan-400/15 dark:hover:bg-cyan-400/25 border border-sky-300/60 dark:border-cyan-400/35 text-sky-800 dark:text-cyan-200 cursor-pointer transition-colors"
                         >
-                          <Send className="w-3 h-3 shrink-0" />
-                          <span>{sess.sessionId} WA</span>
-                        </a>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-200/80 dark:bg-slate-800/80 text-slate-400 dark:text-slate-500 text-[10.5px] font-bold whitespace-nowrap shrink-0">
-                          <Send className="w-3 h-3 shrink-0" />
-                          <span>{sess.sessionId} WA</span>
-                        </span>
-                      )}
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                        {hasSent ? (
+                          <a
+                            href={sess.sessionWaUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => AppSounds.success()}
+                            title={`Send ${sess.sessionId} Limit Bill on WhatsApp (+918918692554)`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold shadow-xs transition-colors whitespace-nowrap"
+                          >
+                            <Send className="w-3 h-3 shrink-0" />
+                            <span>{sess.sessionId} WA</span>
+                          </a>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-200/80 dark:bg-slate-800/80 text-slate-400 dark:text-slate-500 text-[10.5px] font-bold whitespace-nowrap">
+                            <Send className="w-3 h-3 shrink-0" />
+                            <span>{sess.sessionId} WA</span>
+                          </span>
+                        )}
+                      </div>
                     </div>
 
-                    {/* Per-Session Bill / Sent Prize (-) / Fresh */}
+                    {/* Per-Session Bill / Sent+Manual Prize (-) / Net */}
                     <div className="grid grid-cols-3 gap-1.5 text-center">
                       <div className="rounded-lg bg-white dark:bg-slate-950/75 border border-slate-200/80 dark:border-slate-800 px-1.5 py-1">
                         <div className="text-[9px] font-bold uppercase text-slate-500 dark:text-slate-400">
@@ -1438,6 +1632,42 @@ export const SellerBillView = memo(function SellerBillView({
                         </div>
                       </div>
                     </div>
+
+                    {/* Per-Session Manual Limit Entries (Exact Count — Removable) */}
+                    {sess.manualEntries.length > 0 && (
+                      <div className="rounded-lg border border-sky-300/75 dark:border-cyan-400/35 bg-sky-50/70 dark:bg-cyan-950/25 px-2 py-1.5">
+                        <div className="flex items-center justify-between gap-1 mb-1">
+                          <span className="text-[9.5px] font-extrabold text-sky-900 dark:text-cyan-200">
+                            Manual ({sess.manualEntries.length} · {formatINR(sess.manualCount)})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleClearSessionManual(sess.sessionId)}
+                            className="text-[9.5px] font-bold text-rose-600 dark:text-rose-300 hover:underline cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                          {sess.manualEntries.map((entry) => (
+                            <span
+                              key={entry.id}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white dark:bg-slate-950/90 border border-sky-300/75 dark:border-cyan-400/35 text-sky-950 dark:text-cyan-100 text-[10px] font-mono-tabular font-bold"
+                            >
+                              <span>{entry.label}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveManualEntry(sess.sessionId, entry.id)}
+                                title={`Remove ${entry.label}`}
+                                className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                              >
+                                <X className="w-2.5 h-2.5" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Per-Session >20 Cut Numbers (20 Counted, Extra Above 20 Cut) */}
                     {sess.over20Entries.length > 0 && (

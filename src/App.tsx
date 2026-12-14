@@ -139,7 +139,9 @@ import {
   TicketEntryRow,
 } from './types/ledger';
 import {
+  computeManualLimitPrizes,
   computeSentLimitPrizes,
+  loadManualLimitEntries,
   loadSentLimitRecord,
   summarizeSentLimitForBill,
 } from './utils/limitDispatchTracker';
@@ -7781,13 +7783,22 @@ export default function App() {
     const closedSent1PM = loadSentLimitRecord('sheet', closedDate, '1PM');
     const closedSent6PM = loadSentLimitRecord('sheet', closedDate, '6PM');
     const closedSent8PM = loadSentLimitRecord('sheet', closedDate, '8PM');
+    const closedManual1PM = loadManualLimitEntries(closedDate, '1PM');
+    const closedManual6PM = loadManualLimitEntries(closedDate, '6PM');
+    const closedManual8PM = loadManualLimitEntries(closedDate, '8PM');
+    const closedManualCount = round2(
+      closedManual1PM.reduce((a, e) => a + e.totalQty, 0) +
+        closedManual6PM.reduce((a, e) => a + e.totalQty, 0) +
+        closedManual8PM.reduce((a, e) => a + e.totalQty, 0)
+    );
     const closedLimitBillCount = round2(
       summarizeSentLimitForBill(closedDate, '1PM', closedConfig.sheetPrefixMap['1PM'] || 'M', closedSent1PM)
         .billableCount +
         summarizeSentLimitForBill(closedDate, '6PM', closedConfig.sheetPrefixMap['6PM'] || 'D', closedSent6PM)
           .billableCount +
         summarizeSentLimitForBill(closedDate, '8PM', closedConfig.sheetPrefixMap['8PM'] || 'E', closedSent8PM)
-          .billableCount
+          .billableCount +
+        closedManualCount
     );
     const closedSentLimitPrizeTotal = round2(
       computeSentLimitPrizes(
@@ -7804,7 +7815,10 @@ export default function App() {
           closedSent8PM,
           closedParsedWinning['8PM'] || [],
           closedConfig.sheetPrefixMap['8PM'] || 'E'
-        ).total
+        ).total +
+        computeManualLimitPrizes(closedManual1PM, closedParsedWinning['1PM'] || []).total +
+        computeManualLimitPrizes(closedManual6PM, closedParsedWinning['6PM'] || []).total +
+        computeManualLimitPrizes(closedManual8PM, closedParsedWinning['8PM'] || []).total
     );
     const closedLimitBillNet = round2(
       round2(closedLimitBillCount * currLimitBill.rate) -
