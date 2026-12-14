@@ -3420,6 +3420,7 @@ export function SellerPortalApp({
                 )}
                 <SessionSheetView
                   sessionId={activeTab}
+                  date={effectiveBillingDate}
                   computation={sessionComputations[activeTab]}
                   rawRows={effectiveEntries[activeTab]}
                   availableNames={[effectiveParty.name]}

@@ -9455,6 +9455,7 @@ export default function App() {
           )}
           <SessionSheetView
             sessionId={activeTab}
+            date={state.date}
             computation={sessionComputations[activeTab]}
             rawRows={state.entries[activeTab]}
             availableNames={availableNames}

@@ -1923,6 +1923,7 @@ export function AgentEntryPortal({
 
               <SessionSheetView
                 sessionId={activeSession}
+                date={agency?.date || entriesDateRef.current || ''}
                 computation={activeComputation}
                 rawRows={entries[activeSession]}
                 availableNames={sellerNames}

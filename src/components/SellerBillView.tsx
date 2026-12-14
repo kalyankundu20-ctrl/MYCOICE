@@ -6,6 +6,14 @@ import { OverLimitBreakdownGroup, Seller, SellerBillRow, SessionComputation, Ses
 import { BillReceiptPayload, sendBillCardDirectToWhatsApp } from '../utils/billImageGenerator';
 import { getSellerSessionLockStatus } from '../utils/sessionLock';
 import { AppSounds } from '../utils/sound';
+import {
+  clearSentLimitRecord,
+  computeIncrementalCutoffLimit,
+  EMPTY_SENT_LIMIT_RECORD,
+  loadSentLimitRecord,
+  saveSentLimitRecord,
+  SentLimitRecord,
+} from '../utils/limitDispatchTracker';
 import { ActiveFormulaSession, FormulaNumberInput, SheetFormulaBar } from './FormulaNumberInput';
 
 /** Bill tab only separates entries whose output limit ("jo limit nikla") is strictly > 10 (e.g. M15, M20=61070; NOT M5 or M10). */
@@ -159,6 +167,43 @@ export const SellerBillView = memo(function SellerBillView({
     [bills]
   );
 
+  // Per-session sent limit history for Bill tab `Limit >10` so new entries send separately
+  const [sentBillLimitBySession, setSentBillLimitBySession] = useState<
+    Record<SessionId, SentLimitRecord>
+  >(() => ({
+    '1PM': loadSentLimitRecord('bill_over10', date, '1PM'),
+    '6PM': loadSentLimitRecord('bill_over10', date, '6PM'),
+    '8PM': loadSentLimitRecord('bill_over10', date, '8PM'),
+  }));
+
+  useEffect(() => {
+    setSentBillLimitBySession({
+      '1PM': loadSentLimitRecord('bill_over10', date, '1PM'),
+      '6PM': loadSentLimitRecord('bill_over10', date, '6PM'),
+      '8PM': loadSentLimitRecord('bill_over10', date, '8PM'),
+    });
+  }, [date]);
+
+  const markBillSessionLimitSent = useCallback(
+    (sid: SessionId, nextRec: SentLimitRecord) => {
+      AppSounds.success();
+      saveSentLimitRecord('bill_over10', date, sid, nextRec);
+      window.setTimeout(() => {
+        setSentBillLimitBySession((prev) => ({ ...prev, [sid]: nextRec }));
+      }, 150);
+    },
+    [date]
+  );
+
+  const resetBillSessionLimitSent = useCallback(
+    (sid: SessionId) => {
+      AppSounds.tap();
+      clearSentLimitRecord('bill_over10', date, sid);
+      setSentBillLimitBySession((prev) => ({ ...prev, [sid]: EMPTY_SENT_LIMIT_RECORD }));
+    },
+    [date]
+  );
+
   const overLimitSummary = useMemo(() => {
     const order: SessionId[] = ['1PM', '6PM', '8PM'];
     const sessions = order.map((sid) => {
@@ -208,6 +253,13 @@ export const SellerBillView = memo(function SellerBillView({
           ? `${waBase}?text=${encodeURIComponent(waMessage)}`
           : '';
 
+      const incremental = computeIncrementalCutoffLimit(
+        comp,
+        BILL_EXCESS_LIMIT_CUTOFF,
+        prefix,
+        sentBillLimitBySession[sid] || EMPTY_SENT_LIMIT_RECORD
+      );
+
       return {
         sessionId: sid,
         prefix,
@@ -216,6 +268,7 @@ export const SellerBillView = memo(function SellerBillView({
         numberCount,
         waMessage,
         waUrl,
+        incremental,
       };
     });
     const activeSessions = sessions.filter((s) => s.overLimitTotal > 0);
@@ -234,7 +287,7 @@ export const SellerBillView = memo(function SellerBillView({
       totalNumbers,
       combinedCopyText,
     };
-  }, [sessionComputations]);
+  }, [sessionComputations, sentBillLimitBySession]);
 
   // Follow exact Master IST cutoff times (1PM: 12:58 PM, 6PM: 5:58 PM, 8PM: 7:58 PM)
   // so All Cols button shows the current active session's Limit >10 live count
@@ -1207,7 +1260,14 @@ export const SellerBillView = memo(function SellerBillView({
                         <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => handleCopyLimitText(copyKey, sess.waMessage)}
+                            onClick={() =>
+                              handleCopyLimitText(
+                                copyKey,
+                                sess.incremental.hasSentHistory && sess.incremental.newTotal > 0
+                                  ? sess.incremental.waMessage
+                                  : sess.waMessage
+                              )
+                            }
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer transition-colors"
                           >
                             {copiedLimitKey === copyKey ? (
@@ -1218,7 +1278,11 @@ export const SellerBillView = memo(function SellerBillView({
                             ) : (
                               <>
                                 <Copy className="w-3 h-3" />
-                                <span>Copy</span>
+                                <span>
+                                  {sess.incremental.hasSentHistory && sess.incremental.newTotal > 0
+                                    ? `Copy New (${formatINR(sess.incremental.newTotal)})`
+                                    : 'Copy'}
+                                </span>
                               </>
                             )}
                           </button>
@@ -1227,11 +1291,15 @@ export const SellerBillView = memo(function SellerBillView({
                             type="button"
                             onClick={() => {
                               AppSounds.tap();
+                              const isNewOnly =
+                                sess.incremental.hasSentHistory && sess.incremental.newTotal > 0;
                               onPreviewMessage(
-                                `${sess.sessionId} Limit >${BILL_EXCESS_LIMIT_CUTOFF}`,
-                                `Total ${formatINR(sess.overLimitTotal)} (above ${BILL_EXCESS_LIMIT_CUTOFF} limit output)`,
-                                sess.waMessage,
-                                sess.waUrl
+                                `${sess.sessionId} Limit >${BILL_EXCESS_LIMIT_CUTOFF}${isNewOnly ? ' (New Only)' : ''}`,
+                                isNewOnly
+                                  ? `New ${formatINR(sess.incremental.newTotal)} (Sent ${formatINR(sess.incremental.alreadySentTotal)})`
+                                  : `Total ${formatINR(sess.overLimitTotal)} (above ${BILL_EXCESS_LIMIT_CUTOFF} limit output)`,
+                                isNewOnly ? sess.incremental.waMessage : sess.waMessage,
+                                isNewOnly ? sess.incremental.waUrl : sess.waUrl
                               );
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer transition-colors"
@@ -1240,17 +1308,40 @@ export const SellerBillView = memo(function SellerBillView({
                             <span>Preview</span>
                           </button>
 
-                          {sess.waUrl && (
+                          {sess.incremental.newTotal > 0 && sess.incremental.waUrl ? (
                             <a
-                              href={sess.waUrl}
+                              href={sess.incremental.waUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              onClick={() => AppSounds.success()}
+                              onClick={() =>
+                                markBillSessionLimitSent(sess.sessionId, sess.incremental.nextRecord)
+                              }
                               className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
                             >
                               <Send className="w-3 h-3" />
-                              <span>Send limit</span>
+                              <span>
+                                {sess.incremental.hasSentHistory
+                                  ? `Send new (${formatINR(sess.incremental.newTotal)})`
+                                  : 'Send limit'}
+                              </span>
                             </a>
+                          ) : sess.incremental.hasSentHistory ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg">
+                              <Check className="w-3 h-3" />
+                              <span>Sent ({formatINR(sess.incremental.alreadySentTotal)})</span>
+                            </span>
+                          ) : null}
+
+                          {sess.incremental.hasSentHistory && (
+                            <button
+                              type="button"
+                              onClick={() => resetBillSessionLimitSent(sess.sessionId)}
+                              title="Reset sent history to resend full limit"
+                              className="inline-flex items-center gap-0.5 px-2 py-1 text-[10.5px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg cursor-pointer transition-colors"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Reset</span>
+                            </button>
                           )}
 
                           {onOpenSession && (
@@ -1352,18 +1443,44 @@ export const SellerBillView = memo(function SellerBillView({
                                 Total {formatINR(sess.overLimitTotal)}
                               </td>
                               <td className="px-2.5 py-2 text-center whitespace-nowrap">
-                                {sess.waUrl && (
-                                  <a
-                                    href={sess.waUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    onClick={() => AppSounds.success()}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
-                                  >
-                                    <Send className="w-3 h-3" />
-                                    <span>Send limit</span>
-                                  </a>
-                                )}
+                                <div className="inline-flex items-center gap-1.5">
+                                  {sess.incremental.newTotal > 0 && sess.incremental.waUrl ? (
+                                    <a
+                                      href={sess.incremental.waUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={() =>
+                                        markBillSessionLimitSent(
+                                          sess.sessionId,
+                                          sess.incremental.nextRecord
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
+                                    >
+                                      <Send className="w-3 h-3" />
+                                      <span>
+                                        {sess.incremental.hasSentHistory
+                                          ? `Send new (${formatINR(sess.incremental.newTotal)})`
+                                          : 'Send limit'}
+                                      </span>
+                                    </a>
+                                  ) : sess.incremental.hasSentHistory ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg">
+                                      <Check className="w-3 h-3" />
+                                      <span>Sent ({formatINR(sess.incremental.alreadySentTotal)})</span>
+                                    </span>
+                                  ) : null}
+                                  {sess.incremental.hasSentHistory && (
+                                    <button
+                                      type="button"
+                                      onClick={() => resetBillSessionLimitSent(sess.sessionId)}
+                                      title="Reset sent history"
+                                      className="px-1.5 py-1 text-[10.5px] font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                                    >
+                                      Reset
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           </tfoot>

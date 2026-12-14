@@ -49,6 +49,14 @@ import {
   TicketEntryRow,
 } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
+import {
+  clearSentLimitRecord,
+  computeIncrementalSessionLimit,
+  EMPTY_SENT_LIMIT_RECORD,
+  loadSentLimitRecord,
+  saveSentLimitRecord,
+  SentLimitRecord,
+} from '../utils/limitDispatchTracker';
 
 type EditableColKey = 'name' | 'item' | 'start' | 'end' | 'qtyOverride';
 const EDITABLE_COLS: EditableColKey[] = [
@@ -694,6 +702,7 @@ export interface TeamPreviewEntryLike {
 
 interface SessionSheetViewProps {
   sessionId: SessionId;
+  date?: string;
   computation: SessionComputation;
   rawRows: TicketEntryRow[];
   availableNames: string[];
@@ -746,6 +755,7 @@ const SESSION_ACCENT: Record<
 
 export const SessionSheetView = memo(function SessionSheetView({
   sessionId,
+  date = 'live',
   computation,
   availableNames,
   itemOptions,
@@ -3362,6 +3372,52 @@ export const SessionSheetView = memo(function SessionSheetView({
     return { overLimitRowCount: overLimit, filledRowCount: filled };
   }, [computation.rows]);
 
+  // Track already-sent limit excess per (date, sessionId) so new entries send separately without mixing previous sends
+  const [sentLimitRecord, setSentLimitRecord] = useState<SentLimitRecord>(() =>
+    loadSentLimitRecord('sheet', date, sessionId)
+  );
+
+  useEffect(() => {
+    setSentLimitRecord(loadSentLimitRecord('sheet', date, sessionId));
+  }, [date, sessionId]);
+
+  useEffect(() => {
+    if (filledRowCount === 0 && (sentLimitRecord.batches > 0 || Object.keys(sentLimitRecord.sentByNum).length > 0)) {
+      clearSentLimitRecord('sheet', date, sessionId);
+      setSentLimitRecord(EMPTY_SENT_LIMIT_RECORD);
+    }
+  }, [filledRowCount, date, sessionId, sentLimitRecord]);
+
+  const incrementalLimit = useMemo(
+    () => computeIncrementalSessionLimit(computation, limitThreshold, sentLimitRecord),
+    [computation, limitThreshold, sentLimitRecord]
+  );
+
+  const handleDispatchLimitClick = useCallback(() => {
+    AppSounds.success();
+    if (incrementalLimit.newTotal <= 0) return;
+    const nextRec = incrementalLimit.nextRecord;
+    const sentQty = incrementalLimit.newTotal;
+    const wasIncremental = incrementalLimit.hasSentHistory;
+    // Persist synchronously before WhatsApp opens so iOS backgrounding never drops the record
+    saveSentLimitRecord('sheet', date, sessionId, nextRec);
+    window.setTimeout(() => {
+      setSentLimitRecord(nextRec);
+      showPasteNotice(
+        wasIncremental
+          ? `New limit sent (${formatINR(sentQty)}) — purana limit mix nahi hua`
+          : `Limit sent (${formatINR(sentQty)}) — aage ki nayi entry alag se send hogi`
+      );
+    }, 150);
+  }, [incrementalLimit, date, sessionId, showPasteNotice]);
+
+  const handleResetSentLimit = useCallback(() => {
+    AppSounds.tap();
+    clearSentLimitRecord('sheet', date, sessionId);
+    setSentLimitRecord(EMPTY_SENT_LIMIT_RECORD);
+    showPasteNotice('Sent limit history reset — ab full limit send hoga');
+  }, [date, sessionId, showPasteNotice]);
+
   return (
     <div
       className="space-y-3 outline-none"
@@ -4447,9 +4503,24 @@ export const SessionSheetView = memo(function SessionSheetView({
                   </td>
                   <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2 text-center font-extrabold whitespace-nowrap">
                     {computation.overLimitTotal > 0 ? (
-                      <span className="text-slate-950 dark:text-rose-200">
-                        Total {computation.overLimitTotal}
-                      </span>
+                      <div className="flex flex-col items-center leading-tight gap-0.5">
+                        <span className="text-slate-950 dark:text-rose-200">
+                          Total {computation.overLimitTotal}
+                        </span>
+                        {incrementalLimit.hasSentHistory && incrementalLimit.alreadySentTotal > 0 && (
+                          <span className="text-[9.5px] font-bold font-mono-tabular">
+                            {incrementalLimit.newTotal > 0 ? (
+                              <span className="text-emerald-700 dark:text-emerald-300">
+                                New {incrementalLimit.newTotal} · Sent {incrementalLimit.alreadySentTotal}
+                              </span>
+                            ) : (
+                              <span className="text-emerald-700 dark:text-emerald-300">
+                                ✓ All Sent
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </div>
                     ) : (
                       <span className="text-emerald-700 dark:text-emerald-300">
                         {filledRowCount} {filledRowCount === 1 ? 'row' : 'rows'}
@@ -4467,18 +4538,38 @@ export const SessionSheetView = memo(function SessionSheetView({
                     <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5" />
                     <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5" />
                     <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5 text-center font-semibold text-slate-400 dark:text-slate-500">
-                      0
+                      {incrementalLimit.newTotal > 0 ? incrementalLimit.newTotal : 0}
                     </td>
-                    <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5 text-center whitespace-nowrap">
-                      <a
-                        href={computation.waUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => AppSounds.success()}
-                        className="font-bold text-blue-600 dark:text-teal-300 underline hover:text-blue-800 dark:hover:text-teal-200 cursor-pointer"
-                      >
-                        Send limit
-                      </a>
+                    <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5 px-1 text-center whitespace-nowrap">
+                      <div className="inline-flex items-center justify-center gap-1.5">
+                        {incrementalLimit.newTotal > 0 && incrementalLimit.waUrl ? (
+                          <a
+                            href={incrementalLimit.waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={handleDispatchLimitClick}
+                            className="font-bold text-blue-600 dark:text-teal-300 underline hover:text-blue-800 dark:hover:text-teal-200 cursor-pointer"
+                          >
+                            {incrementalLimit.hasSentHistory
+                              ? `Send new (${incrementalLimit.newTotal})`
+                              : 'Send limit'}
+                          </a>
+                        ) : (
+                          <span className="font-extrabold text-emerald-700 dark:text-emerald-300">
+                            ✓ Sent ({incrementalLimit.alreadySentTotal})
+                          </span>
+                        )}
+                        {incrementalLimit.hasSentHistory && (
+                          <button
+                            type="button"
+                            onClick={handleResetSentLimit}
+                            title="Reset sent history to send full limit again"
+                            className="px-1.5 py-0.5 text-[9.5px] font-bold rounded-md bg-slate-200/90 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
                     </td>
                     <td className="py-1.5" />
                   </tr>
