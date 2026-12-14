@@ -72,6 +72,7 @@ interface AgentPortalBootCache {
   savedAt: number;
   hasUnsavedLocal?: boolean;
   dirtySessions?: SessionId[];
+  syncedRowIds?: Record<SessionId, string[]>;
 }
 
 function getAgentBootCacheKey(agencyId: string, agentId: string): string {
@@ -113,6 +114,14 @@ function readAgentBootCache(agencyId: string, agentId: string): AgentPortalBootC
       dirtySessions: Array.isArray(parsed.dirtySessions)
         ? parsed.dirtySessions.filter((s): s is SessionId => s === '1PM' || s === '6PM' || s === '8PM')
         : undefined,
+      syncedRowIds:
+        parsed.syncedRowIds && typeof parsed.syncedRowIds === 'object'
+          ? {
+              '1PM': Array.isArray(parsed.syncedRowIds['1PM']) ? parsed.syncedRowIds['1PM'] : [],
+              '6PM': Array.isArray(parsed.syncedRowIds['6PM']) ? parsed.syncedRowIds['6PM'] : [],
+              '8PM': Array.isArray(parsed.syncedRowIds['8PM']) ? parsed.syncedRowIds['8PM'] : [],
+            }
+          : undefined,
     };
   } catch {
     return null;
@@ -184,8 +193,8 @@ export function AgentEntryPortal({
   announcement = null,
 }: AgentEntryPortalProps) {
   const initialBootCache = useMemo(
-    () => readAgentBootCache(agencyId, agentId),
-    [agencyId, agentId]
+    () => (adminPreviewMode ? null : readAgentBootCache(agencyId, agentId)),
+    [agencyId, agentId, adminPreviewMode]
   );
 
   const [activeTab, setActiveTab] = useState<AgentPortalTab>('Dashboard');
@@ -197,6 +206,7 @@ export function AgentEntryPortal({
     }
   }, []);
   const [agency, setAgency] = useState<CloudAgencyDoc | null>(() => initialBootCache?.agency ?? null);
+  const [agencyHydrated, setAgencyHydrated] = useState(false);
   const [agent, setAgent] = useState<CloudAgentDoc | null>(() => initialBootCache?.agent ?? null);
   const [sheetExists, setSheetExists] = useState(false);
   const [sheetHydrated, setSheetHydrated] = useState(false);
@@ -294,10 +304,11 @@ export function AgentEntryPortal({
     '8PM': '',
   });
   const lastRemoteRowIdsBySessionRef = useRef<Record<SessionId, Set<string>>>({
-    '1PM': new Set(),
-    '6PM': new Set(),
-    '8PM': new Set(),
+    '1PM': new Set(initialBootCache?.syncedRowIds?.['1PM'] || []),
+    '6PM': new Set(initialBootCache?.syncedRowIds?.['6PM'] || []),
+    '8PM': new Set(initialBootCache?.syncedRowIds?.['8PM'] || []),
   });
+  const lastSheetDateRef = useRef<string>('');
   const entriesDateRef = useRef<string>(
     initialBootCache?.date || initialBootCache?.agency?.date || ''
   );
@@ -325,9 +336,9 @@ export function AgentEntryPortal({
     applyDocumentTheme(agency?.theme);
   }, [agency?.theme]);
 
-  // Persist boot cache locally for zero-flash reloads
+  // Persist boot cache locally for zero-flash reloads (never pollute localStorage during Admin Preview)
   useEffect(() => {
-    if (!agent) return;
+    if (adminPreviewMode || !agent) return;
     writeAgentBootCache(agencyId, agentId, {
       agency,
       agent,
@@ -338,8 +349,13 @@ export function AgentEntryPortal({
       date: entriesDateRef.current || agency?.date || '',
       hasUnsavedLocal: dirtyLocalRef.current,
       dirtySessions: Array.from(pendingDirtySessionsRef.current),
+      syncedRowIds: {
+        '1PM': Array.from(lastRemoteRowIdsBySessionRef.current['1PM']),
+        '6PM': Array.from(lastRemoteRowIdsBySessionRef.current['6PM']),
+        '8PM': Array.from(lastRemoteRowIdsBySessionRef.current['8PM']),
+      },
     });
-  }, [agencyId, agentId, agency, agent, entries, sellerNames, itemOptions, limitThreshold, syncState]);
+  }, [adminPreviewMode, agencyId, agentId, agency, agent, entries, sellerNames, itemOptions, limitThreshold, syncState]);
 
   // Record live app open once per portal session
   useEffect(() => {
@@ -357,8 +373,9 @@ export function AgentEntryPortal({
     const isAgentSwitch = lastLoadedAgentKeyRef.current !== agentKey;
     if (isAgentSwitch) {
       lastLoadedAgentKeyRef.current = agentKey;
-      const cached = readAgentBootCache(agencyId, agentId);
+      const cached = adminPreviewMode ? null : readAgentBootCache(agencyId, agentId);
       setRevokedReason('');
+      setAgencyHydrated(false);
       setSheetExists(false);
       setSheetHydrated(false);
       setActiveSession('1PM');
@@ -421,11 +438,12 @@ export function AgentEntryPortal({
       lastSerializedRef.current = '';
       prevRemoteSigRef.current = '';
       prevRemoteDateRef.current = '';
+      lastSheetDateRef.current = '';
       lastRemoteSessionSigsRef.current = { '1PM': '', '6PM': '', '8PM': '' };
       lastRemoteRowIdsBySessionRef.current = {
-        '1PM': new Set(),
-        '6PM': new Set(),
-        '8PM': new Set(),
+        '1PM': new Set(cached?.syncedRowIds?.['1PM'] || []),
+        '6PM': new Set(cached?.syncedRowIds?.['6PM'] || []),
+        '8PM': new Set(cached?.syncedRowIds?.['8PM'] || []),
       };
     }
 
@@ -478,7 +496,7 @@ export function AgentEntryPortal({
       });
       setSyncState('synced');
       setSyncErrorMsg('');
-      if (agentRef.current) {
+      if (!adminPreviewMode && agentRef.current) {
         writeAgentBootCache(agencyId, agentId, {
           agency: agencyRef.current,
           agent: agentRef.current,
@@ -489,11 +507,17 @@ export function AgentEntryPortal({
           date: nextDate || agencyRef.current?.date || '',
           hasUnsavedLocal: false,
           dirtySessions: [],
+          syncedRowIds: {
+            '1PM': Array.from(lastRemoteRowIdsBySessionRef.current['1PM']),
+            '6PM': Array.from(lastRemoteRowIdsBySessionRef.current['6PM']),
+            '8PM': Array.from(lastRemoteRowIdsBySessionRef.current['8PM']),
+          },
         });
       }
     };
 
     const handleAgencyDoc = (docData: CloudAgencyDoc | null) => {
+      setAgencyHydrated(true);
       if (!docData) {
         setAgency(null);
         return;
@@ -508,8 +532,10 @@ export function AgentEntryPortal({
       }
       // If Main Admin rolled the Agency date forward (Close Day), immediately wipe
       // yesterday's local rows & cancel any pending/retry upload so old rows can NEVER
-      // overwrite the new date's cleared sheet! Also guard legacy boot caches missing `date`.
+      // overwrite the new date's cleared sheet! Also guard legacy boot caches missing `date`
+      // or an earlier `onSheet` arriving before live `onAgency`.
       const localDate = entriesDateRef.current;
+      const sheetDate = lastSheetDateRef.current;
       const metaUpdate = {
         itemOptions:
           Array.isArray(docData.itemOptions) && docData.itemOptions.length > 0
@@ -520,7 +546,10 @@ export function AgentEntryPortal({
             ? docData.limitThreshold
             : limitThresholdRef.current,
       };
-      if (docData.date && localDate && docData.date > localDate) {
+      if (
+        docData.date &&
+        ((localDate && docData.date > localDate) || (sheetDate && docData.date > sheetDate))
+      ) {
         const emptySig = serializeSheetEntries([], [], []);
         resetLocalToCleanEntries(
           docData.date,
@@ -574,6 +603,9 @@ export function AgentEntryPortal({
         setLimitThreshold(sheetDoc.limitThreshold);
       }
 
+      if (sheetDoc.date) {
+        lastSheetDateRef.current = sheetDoc.date;
+      }
       const activeAgencyDate = agencyRef.current?.date || '';
       // If Firestore still has a stale yesterday sheet while Agency already moved to a newer date,
       // treat it as empty for the new date so yesterday's rows never load onto today!
@@ -747,7 +779,7 @@ export function AgentEntryPortal({
           entriesDateRef.current = sheetDoc.date;
         }
         setEntries(mergedEntries);
-        if (agentRef.current) {
+        if (!adminPreviewMode && agentRef.current) {
           writeAgentBootCache(agencyId, agentId, {
             agency: agencyRef.current,
             agent: agentRef.current,
@@ -758,6 +790,11 @@ export function AgentEntryPortal({
             date: sheetDoc.date || entriesDateRef.current || activeAgencyDate,
             hasUnsavedLocal: true,
             dirtySessions: Array.from(remainingDirtySessions),
+            syncedRowIds: {
+              '1PM': Array.from(lastRemoteRowIdsBySessionRef.current['1PM']),
+              '6PM': Array.from(lastRemoteRowIdsBySessionRef.current['6PM']),
+              '8PM': Array.from(lastRemoteRowIdsBySessionRef.current['8PM']),
+            },
           });
         }
         return;
@@ -811,7 +848,7 @@ export function AgentEntryPortal({
       window.clearTimeout(fallbackTimer);
       unsub();
     };
-  }, [agencyId, agentId, uid, portalRetryNonce]);
+  }, [adminPreviewMode, agencyId, agentId, uid, portalRetryNonce]);
 
   const flushCloudSave = useCallback(
     async (nextEntries: Record<SessionId, TicketEntryRow[]>, targetSessionId?: SessionId) => {
@@ -916,16 +953,28 @@ export function AgentEntryPortal({
 
         if (!remainingDirty && !queuedFlushAfterFlightRef.current) {
           setSyncState('synced');
-          writeAgentBootCache(agencyId, agentId, {
-            agency: agencyRef.current,
-            agent: agentRef.current,
-            entries: latestEntriesRef.current,
-            sellerNames: sellerNamesRef.current,
-            itemOptions: itemOptionsRef.current,
-            limitThreshold: limitThresholdRef.current,
-            date: entriesDateRef.current || currentAgency.date,
-            hasUnsavedLocal: false,
-          });
+          lastRemoteRowIdsBySessionRef.current = {
+            '1PM': new Set(clean1.map((r) => r.id)),
+            '6PM': new Set(clean6.map((r) => r.id)),
+            '8PM': new Set(clean8.map((r) => r.id)),
+          };
+          if (!adminPreviewMode && agentRef.current) {
+            writeAgentBootCache(agencyId, agentId, {
+              agency: agencyRef.current,
+              agent: agentRef.current,
+              entries: latestEntriesRef.current,
+              sellerNames: sellerNamesRef.current,
+              itemOptions: itemOptionsRef.current,
+              limitThreshold: limitThresholdRef.current,
+              date: entriesDateRef.current || currentAgency.date,
+              hasUnsavedLocal: false,
+              syncedRowIds: {
+                '1PM': clean1.map((r) => r.id),
+                '6PM': clean6.map((r) => r.id),
+                '8PM': clean8.map((r) => r.id),
+              },
+            });
+          }
         }
       } catch (err) {
         if (isFirestoreQuotaExceededError(err)) {
@@ -958,7 +1007,7 @@ export function AgentEntryPortal({
         }
       }
     },
-    [agencyId, agentId, uid]
+    [adminPreviewMode, agencyId, agentId, uid]
   );
 
   const scheduleCloudSave = useCallback(
@@ -991,30 +1040,34 @@ export function AgentEntryPortal({
 
       setSyncState('saving');
       const totalRows = clean1.length + clean6.length + clean8.length;
-      const debounceMs = instantDiscrete
-        ? totalRows > 250
-          ? 12000
-          : totalRows > 100
-            ? 8000
-            : 4000
-        : totalRows > 300
-          ? 45000
-          : totalRows > 150
-            ? 30000
-            : totalRows > 50
-              ? 18000
-              : 10000;
+      const debounceMs = adminPreviewMode
+        ? instantDiscrete
+          ? 350
+          : 1500
+        : instantDiscrete
+          ? totalRows > 250
+            ? 12000
+            : totalRows > 100
+              ? 8000
+              : 4000
+          : totalRows > 300
+            ? 45000
+            : totalRows > 150
+              ? 30000
+              : totalRows > 50
+                ? 18000
+                : 10000;
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
         void flushCloudSave(latestEntriesRef.current, changedSessionId);
       }, debounceMs);
     },
-    [flushCloudSave]
+    [adminPreviewMode, flushCloudSave]
   );
 
-  // Auto-flush recovered unsaved cache after hydration
+  // Auto-flush recovered unsaved cache ONLY after live Firestore agency & sheet docs have hydrated
   useEffect(() => {
-    if (!agency || !agent || !sheetHydrated || !dirtyLocalRef.current) return;
+    if (!agency || !agencyHydrated || !agent || !sheetHydrated || !dirtyLocalRef.current) return;
     if (pendingSaveTimerRef.current !== null) return;
     if (isFirestoreQuotaCooldownActive()) return;
     const timer = window.setTimeout(() => {
@@ -1023,12 +1076,12 @@ export function AgentEntryPortal({
       }
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [agency, agent, sheetHydrated, flushCloudSave]);
+  }, [agency, agencyHydrated, agent, sheetHydrated, flushCloudSave]);
 
-  // Flush pending edits when app is minimized/backgrounded
+  // Flush pending edits when app is minimized/backgrounded or unmounted
   useEffect(() => {
     const flushPendingBeforeLeave = (forceCloudFlush: boolean) => {
-      if (agentRef.current) {
+      if (!adminPreviewMode && agentRef.current) {
         writeAgentBootCache(agencyId, agentId, {
           agency: agencyRef.current,
           agent: agentRef.current,
@@ -1039,6 +1092,11 @@ export function AgentEntryPortal({
           date: entriesDateRef.current || agencyRef.current?.date || '',
           hasUnsavedLocal: dirtyLocalRef.current,
           dirtySessions: Array.from(pendingDirtySessionsRef.current),
+          syncedRowIds: {
+            '1PM': Array.from(lastRemoteRowIdsBySessionRef.current['1PM']),
+            '6PM': Array.from(lastRemoteRowIdsBySessionRef.current['6PM']),
+            '8PM': Array.from(lastRemoteRowIdsBySessionRef.current['8PM']),
+          },
         });
       }
       if (!dirtyLocalRef.current || isFirestoreQuotaCooldownActive()) return;
@@ -1062,8 +1120,15 @@ export function AgentEntryPortal({
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('pagehide', handleHardLeave);
       window.removeEventListener('beforeunload', handleHardLeave);
+      if (dirtyLocalRef.current && !isFirestoreQuotaCooldownActive()) {
+        if (pendingSaveTimerRef.current !== null) {
+          window.clearTimeout(pendingSaveTimerRef.current);
+          pendingSaveTimerRef.current = null;
+        }
+        void flushCloudSave(latestEntriesRef.current);
+      }
     };
-  }, [agencyId, agentId, flushCloudSave]);
+  }, [adminPreviewMode, agencyId, agentId, flushCloudSave]);
 
   const handleManualRetrySync = useCallback(() => {
     AppSounds.tap();
@@ -1115,7 +1180,7 @@ export function AgentEntryPortal({
     lastLocalEditAtRef.current = nowEdit;
     lastLocalEditAtBySessionRef.current[sessionId] = nowEdit;
     pendingDirtySessionsRef.current.add(sessionId);
-    if (agentRef.current) {
+    if (!adminPreviewMode && agentRef.current) {
       writeAgentBootCache(agencyId, agentId, {
         agency: agencyRef.current,
         agent: agentRef.current,
@@ -1126,6 +1191,11 @@ export function AgentEntryPortal({
         date: activeBillingDate,
         hasUnsavedLocal: true,
         dirtySessions: Array.from(pendingDirtySessionsRef.current),
+        syncedRowIds: {
+          '1PM': Array.from(lastRemoteRowIdsBySessionRef.current['1PM']),
+          '6PM': Array.from(lastRemoteRowIdsBySessionRef.current['6PM']),
+          '8PM': Array.from(lastRemoteRowIdsBySessionRef.current['8PM']),
+        },
       });
     }
     scheduleCloudSave(next, sessionId, instantDiscrete);

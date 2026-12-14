@@ -1121,27 +1121,36 @@ export default function App() {
   const [closeDayDoneTick, setCloseDayDoneTick] = useState<number>(0);
 
   const collectPriorArchivedAgentRowIds = useCallback(
-    (historyList: DaySnapshot[], liveDate: string): Set<string> => {
+    (
+      historyList: DaySnapshot[],
+      liveDate: string,
+      recycleBinList?: DaySnapshot[]
+    ): Set<string> => {
       const ids = new Set<string>();
-      if (!liveDate || !Array.isArray(historyList) || historyList.length === 0) {
+      if (!liveDate) {
         return ids;
       }
-      let checked = 0;
-      for (const snap of historyList) {
-        if (!snap?.date || snap.date >= liveDate) continue;
-        const snapEntries = snap.entries;
-        if (!snapEntries) continue;
-        for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
-          const rows = snapEntries[sid] || [];
-          for (const r of rows) {
-            if (r?.id && r.id.startsWith('agent::')) {
-              ids.add(r.id);
+      const scanList = (list: DaySnapshot[] | undefined, limit: number) => {
+        if (!Array.isArray(list) || list.length === 0) return;
+        let checked = 0;
+        for (const snap of list) {
+          if (!snap?.date || snap.date >= liveDate) continue;
+          const snapEntries = snap.entries;
+          if (!snapEntries) continue;
+          for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
+            const rows = snapEntries[sid] || [];
+            for (const r of rows) {
+              if (r?.id && r.id.startsWith('agent::')) {
+                ids.add(r.id);
+              }
             }
           }
+          checked += 1;
+          if (checked >= limit) break;
         }
-        checked += 1;
-        if (checked >= 21) break;
-      }
+      };
+      scanList(historyList, 30);
+      scanList(recycleBinList, 15);
       return ids;
     },
     []
@@ -2388,20 +2397,26 @@ export default function App() {
     const liveDate = latestStateRef.current.date;
     const priorArchivedAgentIds = collectPriorArchivedAgentRowIds(
       latestStateRef.current.history || [],
-      liveDate
+      liveDate,
+      latestStateRef.current.recycleBin || []
     );
     const filterUnarchivedAgentRows = (
       agentId: string,
       rows: TicketEntryRow[] | undefined
-    ): TicketEntryRow[] => {
+    ): { raw: TicketEntryRow[]; filtered: TicketEntryRow[] } => {
       const cleaned = sanitizeSheetEntriesForCloud(rows || [], undefined, AGENT_SHEET_MAX_ROWS);
-      if (priorArchivedAgentIds.size === 0) return cleaned;
+      if (priorArchivedAgentIds.size === 0) {
+        return { raw: cleaned, filtered: cleaned };
+      }
       const agentPrefix = `agent::${agentId}::`;
-      return cleaned.filter((r) => {
+      const filtered = cleaned.filter((r) => {
         const taggedId = r.id.startsWith(agentPrefix) ? r.id : `${agentPrefix}${r.id}`;
         return !priorArchivedAgentIds.has(taggedId);
       });
+      return { raw: cleaned, filtered };
     };
+
+    const agentsNeedingArchivePurge = new Set<string>();
 
     for (const sheet of cloudAgentSheets) {
       // STRICT DATE GUARD: Yesterday's Share Admin sheet MUST NEVER merge onto today's new billing date!
@@ -2411,9 +2426,27 @@ export default function App() {
         continue;
       }
 
-      const filtered1 = filterUnarchivedAgentRows(sheet.agentId, sheet.entries1PM);
-      const filtered6 = filterUnarchivedAgentRows(sheet.agentId, sheet.entries6PM);
-      const filtered8 = filterUnarchivedAgentRows(sheet.agentId, sheet.entries8PM);
+      const res1 = filterUnarchivedAgentRows(sheet.agentId, sheet.entries1PM);
+      const res6 = filterUnarchivedAgentRows(sheet.agentId, sheet.entries6PM);
+      const res8 = filterUnarchivedAgentRows(sheet.agentId, sheet.entries8PM);
+      const filtered1 = res1.filtered;
+      const filtered6 = res6.filtered;
+      const filtered8 = res8.filtered;
+      if (
+        filtered1.length !== res1.raw.length ||
+        filtered6.length !== res6.raw.length ||
+        filtered8.length !== res8.raw.length
+      ) {
+        agentsNeedingArchivePurge.add(sheet.agentId);
+        adminPendingRemoteMutationAgentsRef.current.add(sheet.agentId);
+        try {
+          window.localStorage.removeItem(
+            `kk-agent-portal-boot-v1:${cloudSession.agencyId}:${sheet.agentId}`
+          );
+        } catch {
+          // ignore storage errors
+        }
+      }
       const sig = serializeFullSheetCanonical(filtered1, filtered6, filtered8);
 
       // Skip stale pre-Close-Day snapshots while Firestore onSnapshot catches up with cleared agent sheets.
@@ -2517,6 +2550,15 @@ export default function App() {
           });
         }
       }
+    }
+
+    if (agentsNeedingArchivePurge.size > 0) {
+      const purgeIds = Array.from(agentsNeedingArchivePurge);
+      window.setTimeout(() => {
+        for (const aid of purgeIds) {
+          flushAgentSheetSyncNowRef.current?.(aid);
+        }
+      }, 60);
     }
 
     if (changedAgentSheets.length === 0) return;
@@ -2628,15 +2670,20 @@ export default function App() {
 
   // Self-heal guard: if any closed-day Share Admin (`agent::`) rows leaked onto a newer live date
   // while already safely preserved inside a prior Archive snapshot (`h.date < state.date`),
-  // scrub ONLY those already-archived ghost rows from live entries — Archive & new-day entries stay 100% intact!
+  // scrub ONLY those already-archived ghost rows from live entries AND purge them from Firestore agentSheets!
   useEffect(() => {
     if (!localIdbReady || isAdminRestoredView || dayCloseSyncingRef.current) return;
     const live = latestStateRef.current;
-    if (!live.date || !Array.isArray(live.history) || live.history.length === 0) return;
-    const priorArchivedAgentIds = collectPriorArchivedAgentRowIds(live.history, live.date);
+    if (!live.date) return;
+    const priorArchivedAgentIds = collectPriorArchivedAgentRowIds(
+      live.history || [],
+      live.date,
+      live.recycleBin || []
+    );
     if (priorArchivedAgentIds.size === 0) return;
 
     let removedCount = 0;
+    const scrubbedAgentIds = new Set<string>();
     const cleanedEntries: Record<SessionId, TicketEntryRow[]> = {
       '1PM': live.entries['1PM'],
       '6PM': live.entries['6PM'],
@@ -2654,6 +2701,11 @@ export default function App() {
         if (isRowBlank(r)) continue;
         if (r.id.startsWith('agent::') && priorArchivedAgentIds.has(r.id)) {
           removedCount += 1;
+          const rest = r.id.slice('agent::'.length);
+          const sepIdx = rest.indexOf('::');
+          if (sepIdx > 0) {
+            scrubbedAgentIds.add(rest.slice(0, sepIdx));
+          }
           continue;
         }
         kept.push(r.name.trim() ? r : { ...r, name: resolved[i] });
@@ -2662,6 +2714,16 @@ export default function App() {
     }
 
     if (removedCount === 0) return;
+    for (const aid of scrubbedAgentIds) {
+      adminPendingRemoteMutationAgentsRef.current.add(aid);
+      if (cloudSession.kind === 'admin') {
+        try {
+          window.localStorage.removeItem(`kk-agent-portal-boot-v1:${cloudSession.agencyId}:${aid}`);
+        } catch {
+          // ignore storage errors
+        }
+      }
+    }
     applyImmediateState(
       {
         ...live,
@@ -2669,12 +2731,22 @@ export default function App() {
       },
       true
     );
+    if (scrubbedAgentIds.size > 0) {
+      const idsToFlush = Array.from(scrubbedAgentIds);
+      window.setTimeout(() => {
+        for (const aid of idsToFlush) {
+          flushAgentSheetSyncNowRef.current?.(aid);
+        }
+      }, 80);
+    }
   }, [
     localIdbReady,
     isAdminRestoredView,
+    cloudSession,
     state.date,
     state.entries,
     state.history,
+    state.recycleBin,
     collectPriorArchivedAgentRowIds,
     applyImmediateState,
   ]);
@@ -2989,10 +3061,12 @@ export default function App() {
             '6PM': agency?.winning6PM ?? liveLocal.winningRaw['6PM'],
             '8PM': agency?.winning8PM ?? liveLocal.winningRaw['8PM'],
           };
+          const stripAgentRowsFromVault = (rows: TicketEntryRow[] | undefined) =>
+            (rows || []).filter((r) => r && !isRowBlank(r) && !r.id.startsWith('agent::'));
           const restoredEntries: Record<SessionId, TicketEntryRow[]> = {
-            '1PM': normalizeRowsKeepOneTrailing(vault.entries['1PM']),
-            '6PM': normalizeRowsKeepOneTrailing(vault.entries['6PM']),
-            '8PM': normalizeRowsKeepOneTrailing(vault.entries['8PM']),
+            '1PM': normalizeRowsKeepOneTrailing(stripAgentRowsFromVault(vault.entries['1PM'])),
+            '6PM': normalizeRowsKeepOneTrailing(stripAgentRowsFromVault(vault.entries['6PM'])),
+            '8PM': normalizeRowsKeepOneTrailing(stripAgentRowsFromVault(vault.entries['8PM'])),
           };
           const restoredConfig: AgencyConfig = {
             ...liveLocal.config,
@@ -3077,9 +3151,16 @@ export default function App() {
             '8PM': agency?.winning8PM ?? liveLocal.winningRaw['8PM'],
           };
           const mergeCloudWithLocalProtected = (sid: SessionId): TicketEntryRow[] => {
-            const cloudRows = (vault.entries[sid] || []).filter((r) => r && !isRowBlank(r));
+            const cloudRows = (vault.entries[sid] || []).filter(
+              (r) => r && !isRowBlank(r) && !r.id.startsWith('agent::')
+            );
+            // If another Admin device already closed yesterday and rolled agency.date forward,
+            // NEVER carry yesterday's local rows (including old agent::/seller:: rows) onto mergedDate!
+            if (agencyDateAdvanced) {
+              return normalizeRowsKeepOneTrailing(cloudRows);
+            }
             const seenIds = new Set(cloudRows.map((r) => r.id));
-            // NEVER lose local Seller, Sub-Seller, or unsaved Admin rows during cloud sync
+            // Same date: NEVER lose local Seller, Sub-Seller, or unsaved Admin rows during cloud sync
             const localProtected = (liveLocal.entries[sid] || []).filter(
               (r) => r && !isRowBlank(r) && !seenIds.has(r.id)
             );
@@ -5095,12 +5176,24 @@ export default function App() {
       sheetByAgentId.set(s.agentId, s);
     }
 
-    const extractAgentSlice = (agentId: string, entriesObj: Record<SessionId, TicketEntryRow[]>) => {
+    const currPriorArchivedAgentIds = collectPriorArchivedAgentRowIds(
+      currState.history || [],
+      currState.date,
+      currState.recycleBin || []
+    );
+
+    const extractAgentSlice = (
+      agentId: string,
+      entriesObj: Record<SessionId, TicketEntryRow[]>,
+      archivedIdSet: Set<string>
+    ) => {
       const prefix = `agent::${agentId}::`;
       const pick = (sid: SessionId): TicketEntryRow[] =>
         sanitizeSheetEntriesForCloud(
           (entriesObj[sid] || [])
-            .filter((r) => !isRowBlank(r) && r.id.startsWith(prefix))
+            .filter(
+              (r) => !isRowBlank(r) && r.id.startsWith(prefix) && !archivedIdSet.has(r.id)
+            )
             .map((r) => ({ ...r, id: r.id.slice(prefix.length) || r.id })),
           undefined,
           AGENT_SHEET_MAX_ROWS
@@ -5110,6 +5203,22 @@ export default function App() {
         '6PM': pick('6PM'),
         '8PM': pick('8PM'),
       };
+    };
+
+    const filterRemoteAgentRowsByArchive = (
+      agentId: string,
+      rows: TicketEntryRow[],
+      archivedIdSet: Set<string>
+    ): { filtered: TicketEntryRow[]; hadArchived: boolean } => {
+      if (archivedIdSet.size === 0 || rows.length === 0) {
+        return { filtered: rows, hadArchived: false };
+      }
+      const prefix = `agent::${agentId}::`;
+      const filtered = rows.filter((r) => {
+        const tagged = r.id.startsWith(prefix) ? r.id : `${prefix}${r.id}`;
+        return !archivedIdSet.has(tagged);
+      });
+      return { filtered, hadArchived: filtered.length !== rows.length };
     };
 
     const pushSingleAgentNow = (targetAgentId: string) => {
@@ -5129,6 +5238,11 @@ export default function App() {
       if (!agent) return;
       const remoteSheet = cloudAgentSheetsRef.current.find((s) => s.agentId === agent.agentId);
       const liveState = latestStateRef.current;
+      const liveArchivedIds = collectPriorArchivedAgentRowIds(
+        liveState.history || [],
+        liveState.date,
+        liveState.recycleBin || []
+      );
       const liveSellers = Array.from(
         new Set(
           [...liveState.sellers.map((s) => s.name), ...liveState.extraNames]
@@ -5136,7 +5250,7 @@ export default function App() {
             .filter(Boolean)
         )
       ).slice(0, 200);
-      const sliced = extractAgentSlice(agent.agentId, liveState.entries);
+      const sliced = extractAgentSlice(agent.agentId, liveState.entries, liveArchivedIds);
       const sig = serializeFullSheetCanonical(sliced['1PM'], sliced['6PM'], sliced['8PM']);
 
       if (remoteSheet) {
@@ -5147,14 +5261,19 @@ export default function App() {
         const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], undefined, AGENT_SHEET_MAX_ROWS);
         const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], undefined, AGENT_SHEET_MAX_ROWS);
         const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], undefined, AGENT_SHEET_MAX_ROWS);
-        const remoteSigNow = serializeFullSheetCanonical(rem1, rem6, rem8);
+        const f1 = filterRemoteAgentRowsByArchive(agent.agentId, rem1, liveArchivedIds);
+        const f6 = filterRemoteAgentRowsByArchive(agent.agentId, rem6, liveArchivedIds);
+        const f8 = filterRemoteAgentRowsByArchive(agent.agentId, rem8, liveArchivedIds);
+        const hasPriorArchivedRemoteRows = f1.hadArchived || f6.hadArchived || f8.hadArchived;
+        const remoteSigNow = serializeFullSheetCanonical(f1.filtered, f6.filtered, f8.filtered);
         const isAuthoritativeAdminMutation = adminPendingRemoteMutationAgentsRef.current.has(
           agent.agentId
         );
-        // Only defer to an unmerged remote Agent snapshot when Admin has NOT explicitly deleted/edited rows.
-        // If Admin deleted/edited rows (e.g. cleared SUJOY's 1PM), Admin's deletion MUST always push!
+        // Only defer to an unmerged remote Agent snapshot when Admin has NOT explicitly deleted/edited rows
+        // and Firestore does NOT contain prior-archived ghost rows that need immediate purging.
         if (
           !isRemoteOlderDate &&
+          !hasPriorArchivedRemoteRows &&
           !isAuthoritativeAdminMutation &&
           remoteSheet.updatedByUid !== adminUid &&
           lastCloudAgentSheetSigRef.current[agent.agentId] !== remoteSigNow
@@ -5192,7 +5311,7 @@ export default function App() {
           delete agentLastQueuedSigRef.current[agent.agentId];
           return;
         }
-        if (inFlightAgentPushSigRef.current[agent.agentId] === outSig && !metaChanged) {
+        if (inFlightAgentPushSigRef.current[agent.agentId] === outSig && !metaChanged && !hasPriorArchivedRemoteRows) {
           return;
         }
         inFlightAgentPushSigRef.current[agent.agentId] = outSig;
@@ -5308,18 +5427,32 @@ export default function App() {
       const isRemoteOlderDate = Boolean(
         remoteSheet?.date && currState.date && remoteSheet.date < currState.date
       );
-      if (!agent.active && !isRemoteOlderDate) continue;
-      const sliced = extractAgentSlice(agent.agentId, currState.entries);
+      const rem1 = remoteSheet
+        ? sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], undefined, AGENT_SHEET_MAX_ROWS)
+        : [];
+      const rem6 = remoteSheet
+        ? sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], undefined, AGENT_SHEET_MAX_ROWS)
+        : [];
+      const rem8 = remoteSheet
+        ? sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], undefined, AGENT_SHEET_MAX_ROWS)
+        : [];
+      const hasPriorArchivedRemoteRows = Boolean(
+        remoteSheet &&
+          (filterRemoteAgentRowsByArchive(agent.agentId, rem1, currPriorArchivedAgentIds).hadArchived ||
+            filterRemoteAgentRowsByArchive(agent.agentId, rem6, currPriorArchivedAgentIds).hadArchived ||
+            filterRemoteAgentRowsByArchive(agent.agentId, rem8, currPriorArchivedAgentIds).hadArchived)
+      );
+      if (!agent.active && !isRemoteOlderDate && !hasPriorArchivedRemoteRows) continue;
+      const sliced = extractAgentSlice(agent.agentId, currState.entries, currPriorArchivedAgentIds);
       const sig = isRemoteOlderDate
         ? serializeFullSheetCanonical([], [], [])
         : serializeFullSheetCanonical(sliced['1PM'], sliced['6PM'], sliced['8PM']);
 
-      const hasAdminAgentMutation = adminPendingRemoteMutationAgentsRef.current.has(agent.agentId);
+      const hasAdminAgentMutation =
+        adminPendingRemoteMutationAgentsRef.current.has(agent.agentId) ||
+        hasPriorArchivedRemoteRows;
       let needsPush = false;
       if (remoteSheet) {
-        const rem1 = sanitizeSheetEntriesForCloud(remoteSheet.entries1PM || [], undefined, AGENT_SHEET_MAX_ROWS);
-        const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], undefined, AGENT_SHEET_MAX_ROWS);
-        const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], undefined, AGENT_SHEET_MAX_ROWS);
         const rowsChanged =
           serializeSheetEntriesCanonical(sliced['1PM']) !== serializeSheetEntriesCanonical(rem1) ||
           serializeSheetEntriesCanonical(sliced['6PM']) !== serializeSheetEntriesCanonical(rem6) ||
@@ -5331,6 +5464,7 @@ export default function App() {
           remoteSheet.limitThreshold !== limitVal;
         needsPush =
           isRemoteOlderDate ||
+          hasPriorArchivedRemoteRows ||
           metaChanged ||
           (rowsChanged &&
             (hasAdminAgentMutation || sig !== lastCloudAgentSheetSigRef.current[agent.agentId]));
@@ -5339,7 +5473,7 @@ export default function App() {
       }
 
       if (!needsPush) continue;
-      const queuedKey = `${currState.date}::${sellerNamesList.join(',')}::${limitVal}::${hasAdminAgentMutation ? 'M' : 'B'}::${sig}`;
+      const queuedKey = `${currState.date}::${sellerNamesList.join(',')}::${limitVal}::${hasPriorArchivedRemoteRows ? 'P' : hasAdminAgentMutation ? 'M' : 'B'}::${sig}`;
       if (
         agentPushTimersRef.current[agent.agentId] !== undefined &&
         agentLastQueuedSigRef.current[agent.agentId] === queuedKey
@@ -5351,15 +5485,16 @@ export default function App() {
       }
       agentLastQueuedSigRef.current[agent.agentId] = queuedKey;
       const agentRowCount = sliced['1PM'].length + sliced['6PM'].length + sliced['8PM'].length;
-      const agentDebounceMs = isRemoteOlderDate
-        ? 250
-        : hasAdminAgentMutation
-          ? 600
-          : agentRowCount > 200
-            ? 45000
-            : agentRowCount > 60
-              ? 28000
-              : 15000;
+      const agentDebounceMs =
+        isRemoteOlderDate || hasPriorArchivedRemoteRows
+          ? 250
+          : hasAdminAgentMutation
+            ? 600
+            : agentRowCount > 200
+              ? 45000
+              : agentRowCount > 60
+                ? 28000
+                : 15000;
       agentPushTimersRef.current[agent.agentId] = window.setTimeout(() => {
         pushSingleAgentNow(agent.agentId);
       }, agentDebounceMs);
@@ -5407,6 +5542,9 @@ export default function App() {
     state.extraNames,
     state.config.itemOptions,
     state.config.limitThreshold,
+    state.history,
+    state.recycleBin,
+    collectPriorArchivedAgentRowIds,
   ]);
 
   // Admin -> agentSync/preview (ONLY runs when >= 1 active Entry Agent exists — 0 reads/writes otherwise!)
@@ -7653,6 +7791,9 @@ export default function App() {
         lastCloudAgentSheetSigRef.current[ag.agentId] = emptySig;
         lastAdminAgentPushSigRef.current[ag.agentId] = emptySig;
       }
+      adminExplicitlyDeletedAgentRowsRef.current.clear();
+      adminEditedAgentRowsRef.current.clear();
+      adminPendingRemoteMutationAgentsRef.current.clear();
       const activeInitialAgents = initialAgents.filter((a) => a.active);
       const closePreviewExcl = activeInitialAgents.length === 1 ? activeInitialAgents[0].agentId : '*';
       const emptyPreviewSig = `${nextDate}::${closePreviewExcl}::[]::[]::[]`;
