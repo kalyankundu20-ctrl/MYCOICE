@@ -1,7 +1,7 @@
 import { AlertTriangle, ArrowUpRight, Check, Copy, ExternalLink, Eye, EyeOff, FileText, Loader2, Plus, RotateCcw, Send, ShieldAlert, Table2, Trash2 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { formatDateDDMMYYYY, formatINR, formatLimitGroup, isMyChoiceName, round2 } from '../engine/calculations';
+import { DEFAULT_LIMIT_WHATSAPP, formatDateDDMMYYYY, formatINR, formatLimitGroup, isMyChoiceName, round2 } from '../engine/calculations';
 import {
   LimitBillState,
   LimitPrizeSessionGroup,
@@ -265,11 +265,64 @@ export const SellerBillView = memo(function SellerBillView({
         : 0;
     const netTotal = round2(fresh - joma + due);
 
-    const over20Sessions = sessions.filter((s) => s.over20Lines.length > 0);
+    const over20Sessions = sessions.filter((s) => s.over20Entries.length > 0);
     const totalOver20Numbers = over20Sessions.reduce((acc, s) => acc + s.over20NumberCount, 0);
+    const totalOver20Cut = round2(
+      over20Sessions.reduce((acc, s) => acc + s.over20CutTotal, 0)
+    );
     const over20CopyText = over20Sessions
-      .map((s) => `${s.sessionId} (>20)\n${s.over20Lines.join('\n')}`)
+      .map(
+        (s) =>
+          `${s.sessionId} (>20 Cut: ${formatINR(s.over20CutTotal)})\n${s.over20Entries
+            .map((e) => `${e.code} (20 ok, ${formatINR(e.cutQty)} cut -> ${e.cutCode})`)
+            .join('\n')}`
+      )
       .join('\n\n');
+
+    const dateFormatted = formatDateDDMMYYYY(date);
+    const prizeBreakdownParts = sessions
+      .filter((s) => s.sessionPrize > 0)
+      .map((s) => `${s.sessionId}: ${formatINR(s.sessionPrize)}`);
+
+    const waLines: string[] = [
+      `*KK AGENCY — LIMIT BILL*`,
+      `Date: ${dateFormatted}`,
+      `━━━━━━━━━━━━━━`,
+      `1PM : ${formatINR(sessions[0].billableCount)}`,
+      `6PM : ${formatINR(sessions[1].billableCount)}`,
+      `8PM : ${formatINR(sessions[2].billableCount)}`,
+      `*Total Count : ${formatINR(totalCount)}*`,
+      `Rate : ${rate.toFixed(2)}`,
+      `*Bill : ${formatINR(grossBill)}*`,
+      `Prize Limit (-) : ${formatINR(prizeLimit)}`,
+    ];
+    if (prizeBreakdownParts.length > 0) {
+      waLines.push(`(${prizeBreakdownParts.join(' | ')})`);
+    }
+    waLines.push(`*Fresh : ${formatINR(fresh)}*`);
+    if (joma !== 0) {
+      waLines.push(`Joma (-) : ${formatINR(joma)}`);
+    }
+    if (due !== 0) {
+      waLines.push(`Due (+) : ${formatINR(due)}`);
+    }
+    waLines.push(`━━━━━━━━━━━━━━`);
+    waLines.push(`*LIMIT TOTAL : ${formatINR(netTotal)}*`);
+
+    if (over20Sessions.length > 0) {
+      waLines.push('');
+      waLines.push(`*Item >${LIMIT_BILL_MAX_ITEM} (20 Counted, Extra Cut):*`);
+      for (const s of over20Sessions) {
+        waLines.push(
+          `${s.sessionId}: ${s.over20Entries
+            .map((e) => `${e.code} (-${formatINR(e.cutQty)})`)
+            .join(', ')}`
+        );
+      }
+    }
+
+    const waMessage = waLines.join('\n');
+    const waUrl = `https://wa.me/${DEFAULT_LIMIT_WHATSAPP}?text=${encodeURIComponent(waMessage)}`;
 
     return {
       sessions,
@@ -283,7 +336,10 @@ export const SellerBillView = memo(function SellerBillView({
       netTotal,
       over20Sessions,
       totalOver20Numbers,
+      totalOver20Cut,
       over20CopyText,
+      waMessage,
+      waUrl,
     };
   }, [
     date,
@@ -1234,10 +1290,10 @@ export const SellerBillView = memo(function SellerBillView({
                 LIMIT BILL
               </span>
               <span className="text-[11px] sm:text-xs font-semibold text-slate-200/90 truncate">
-                1PM + 6PM + 8PM Sent Limit
+                1PM · 6PM · 8PM (Max 20/No.)
               </span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <label className="inline-flex items-center gap-1 bg-white/10 border border-white/15 rounded-lg px-2 py-0.5 text-[11px] font-bold text-sky-100">
                 <span className="text-[10px] uppercase tracking-wide text-slate-300">Rate</span>
                 <FormulaNumberInput
@@ -1249,17 +1305,17 @@ export const SellerBillView = memo(function SellerBillView({
                   className="w-12 bg-transparent text-center font-mono-tabular font-extrabold text-amber-200 text-xs focus:outline-none"
                 />
               </label>
-              <span
-                className={`px-2 py-0.5 rounded-lg text-[11px] sm:text-xs font-mono-tabular font-extrabold border ${
-                  limitBillCalc.netTotal > 0
-                    ? 'bg-emerald-500/20 border-emerald-300/40 text-emerald-200'
-                    : limitBillCalc.netTotal < 0
-                      ? 'bg-rose-500/20 border-rose-300/40 text-rose-200'
-                      : 'bg-white/10 border-white/20 text-white'
-                }`}
+              <a
+                href={limitBillCalc.waUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => AppSounds.success()}
+                title="Send Limit Bill on WhatsApp (+918918692554)"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] sm:text-xs font-extrabold shadow-xs transition-colors whitespace-nowrap"
               >
-                Net {formatINR(limitBillCalc.netTotal)}
-              </span>
+                <Send className="w-3 h-3 shrink-0" />
+                <span>WhatsApp</span>
+              </a>
             </div>
           </div>
 
@@ -1291,7 +1347,11 @@ export const SellerBillView = memo(function SellerBillView({
                     {formatINR(sess.billableCount)}
                   </div>
                   <div className="mt-0.5 text-[9.5px] sm:text-[10px] font-semibold text-slate-400 dark:text-slate-400 leading-tight truncate">
-                    {sess.batches > 0 ? `Sent (${sess.batches})` : 'Not Sent'}
+                    {sess.over20CutTotal > 0
+                      ? `Cut -${formatINR(sess.over20CutTotal)}`
+                      : sess.batches > 0
+                        ? `Sent (${sess.batches})`
+                        : 'Not Sent'}
                   </div>
                 </button>
               ))}
@@ -1310,7 +1370,7 @@ export const SellerBillView = memo(function SellerBillView({
               </div>
             </div>
 
-            {/* Row 2: Separate Item >20 Limit Numbers (NEVER added to count) */}
+            {/* Row 2: Separate 1PM / 6PM / 8PM Boxes for Item >20 (20 Counted, Extra Above 20 Cut) */}
             <div
               className={`rounded-xl border px-2.5 py-2 sm:px-3 sm:py-2.5 ${
                 limitBillCalc.totalOver20Numbers > 0
@@ -1319,7 +1379,7 @@ export const SellerBillView = memo(function SellerBillView({
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1.5 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                   <AlertTriangle
                     className={`w-3.5 h-3.5 shrink-0 ${
                       limitBillCalc.totalOver20Numbers > 0
@@ -1328,11 +1388,13 @@ export const SellerBillView = memo(function SellerBillView({
                     }`}
                   />
                   <span className="text-[10.5px] sm:text-xs font-extrabold text-slate-800 dark:text-amber-100">
-                    Item &gt;{LIMIT_BILL_MAX_ITEM} Limit Numbers
+                    Item &gt;{LIMIT_BILL_MAX_ITEM} (20 Count, Upar Cut)
                   </span>
-                  <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 dark:bg-rose-500/25 text-rose-700 dark:text-rose-200 text-[9.5px] sm:text-[10px] font-bold">
-                    Count me add nahi
-                  </span>
+                  {limitBillCalc.totalOver20Cut > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 dark:bg-rose-500/25 text-rose-700 dark:text-rose-200 text-[9.5px] sm:text-[10px] font-mono-tabular font-extrabold">
+                      Cut: -{formatINR(limitBillCalc.totalOver20Cut)}
+                    </span>
+                  )}
                 </div>
                 {limitBillCalc.totalOver20Numbers > 0 && (
                   <button
@@ -1355,29 +1417,53 @@ export const SellerBillView = memo(function SellerBillView({
                 )}
               </div>
 
-              {limitBillCalc.totalOver20Numbers > 0 ? (
-                <div className="mt-2 space-y-1.5">
-                  {limitBillCalc.over20Sessions.map((sess) => (
-                    <div key={sess.sessionId} className="flex flex-wrap items-center gap-1.5">
-                      <span className="px-1.5 py-0.5 rounded-md bg-slate-900 dark:bg-slate-800 text-amber-300 text-[10px] font-extrabold font-mono-tabular shrink-0">
+              <div className="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:gap-2">
+                {limitBillCalc.sessions.map((sess) => (
+                  <div
+                    key={sess.sessionId}
+                    className={`rounded-lg border px-2 py-1.5 ${
+                      sess.over20Entries.length > 0
+                        ? 'border-amber-300/80 dark:border-amber-400/35 bg-white/85 dark:bg-slate-950/65'
+                        : 'border-slate-200/70 dark:border-slate-800/80 bg-white/45 dark:bg-slate-950/35'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-900 dark:bg-slate-800 text-amber-300 text-[10px] font-extrabold font-mono-tabular">
                         {sess.sessionId}
                       </span>
-                      {sess.over20Lines.map((line, idx) => (
-                        <span
-                          key={`${sess.sessionId}-${idx}`}
-                          className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-950/85 border border-amber-300/80 dark:border-amber-400/40 text-amber-950 dark:text-amber-200 text-[11px] sm:text-xs font-mono-tabular font-bold"
-                        >
-                          {line}
-                        </span>
-                      ))}
+                      <span className="text-[10px] font-mono-tabular font-bold text-slate-500 dark:text-slate-400">
+                        {sess.over20CutTotal > 0 ? (
+                          <span className="text-rose-600 dark:text-rose-300">
+                            Cut -{formatINR(sess.over20CutTotal)}
+                          </span>
+                        ) : (
+                          'No >20'
+                        )}
+                      </span>
                     </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="mt-1 text-[10.5px] sm:text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                  Abhi item {LIMIT_BILL_MAX_ITEM} ke upar koi limit number send nahi hua hai
-                </p>
-              )}
+                    {sess.over20Entries.length > 0 ? (
+                      <div className="flex flex-wrap gap-1">
+                        {sess.over20Entries.map((entry, idx) => (
+                          <span
+                            key={`${sess.sessionId}-${idx}`}
+                            title={`${entry.code}: 20 counted, ${entry.cutQty} cut (${entry.cutCode})`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-50 dark:bg-slate-900 border border-amber-300/80 dark:border-amber-400/40 text-amber-950 dark:text-amber-200 text-[10.5px] sm:text-[11px] font-mono-tabular font-bold"
+                          >
+                            <span>{entry.code}</span>
+                            <span className="px-1 rounded bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[9.5px] font-extrabold">
+                              -{formatINR(entry.cutQty)}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-[10px] text-slate-400 dark:text-slate-500 font-medium">
+                        —
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
 
             {/* Row 3: Limit Bill (Count × 10.30) - Prize Limit = Fresh */}

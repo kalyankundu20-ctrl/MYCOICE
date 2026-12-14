@@ -35,16 +35,35 @@ const STORAGE_PREFIX = 'kk_sent_limit_v1::';
 export const SENT_LIMIT_UPDATED_EVENT = 'kk-sent-limit-updated';
 export const LIMIT_BILL_MAX_ITEM = 20;
 
+export interface SentLimitOver20Entry {
+  /** Full sent code, e.g. M35=48543 or M25=61919-20=50 */
+  code: string;
+  /** Cut excess code above 20, e.g. M15=48543 or M5=61919-20=10 */
+  cutCode: string;
+  /** Per-number sent item qty (e.g. 35) */
+  sentQtyPerNum: number;
+  /** Total counted qty included in billableCount (20 * count) */
+  countedQty: number;
+  /** Total excluded qty above 20 ((sentQtyPerNum - 20) * count), NEVER added to billableCount */
+  cutQty: number;
+  /** Number of ticket numbers in this range */
+  numberCount: number;
+}
+
 export interface SentLimitBillSessionSummary {
   sessionId: SessionId;
   prefix: string;
-  /** Sent limit count from items <= 20 ONLY (included in 1PM/6PM/8PM billable total) */
+  /** Sent limit count capped at 20 per number (e.g. M35 counts 20, skips 15) */
   billableCount: number;
-  /** Unique ticket numbers with sent limit item <= 20 */
+  /** Unique ticket numbers with sent limit > 0 */
   billableNumberCount: number;
-  /** Formatted limit lines for numbers whose sent limit item > 20 (excluded from count) */
+  /** Formatted full sent lines for numbers whose sent limit item > 20 */
   over20Lines: string[];
-  /** Sum of qty for >20 excluded items (informational only, never added to billableCount) */
+  /** Detailed >20 entries with both full sent code and excluded excess above 20 */
+  over20Entries: SentLimitOver20Entry[];
+  /** Total excluded qty above 20 ONLY (e.g. M35 contributes 15, never added to billableCount) */
+  over20CutTotal: number;
+  /** Total raw qty of >20 items (informational only) */
   over20QtyTotal: number;
   /** Unique ticket numbers with sent limit item > 20 */
   over20NumberCount: number;
@@ -167,8 +186,9 @@ export function clearSentLimitRecord(
 
 /**
  * Summarizes sent sheet limit for Limit Bill:
- * - Items <= 20 (M5..M20, D5..D20, E5..E20) are summed into `billableCount`.
- * - Items > 20 (e.g. M25, M30, M50) are listed separately in `over20Lines` and NEVER added to `billableCount`.
+ * - Every sent number counts up to 20 (LIMIT_BILL_MAX_ITEM) into `billableCount`.
+ * - For numbers > 20 (e.g. M35=48543): 20 is added to `billableCount`, while the extra
+ *   above 20 (15 -> M15=48543) is NOT added to `billableCount` and is listed separately.
  */
 export function summarizeSentLimitForBill(
   date: string,
@@ -182,6 +202,7 @@ export function summarizeSentLimitForBill(
 
   let billableCount = 0;
   let billableNumberCount = 0;
+  let over20CutTotal = 0;
   let over20QtyTotal = 0;
   let over20NumberCount = 0;
   const over20NumsByQty = new Map<number, number[]>();
@@ -192,7 +213,12 @@ export function summarizeSentLimitForBill(
     if (!Number.isInteger(num) || num < 0 || num > 99999 || !Number.isFinite(qty) || qty <= 0) {
       continue;
     }
+    billableNumberCount += 1;
     if (qty > over20Threshold) {
+      const counted = LIMIT_BILL_MAX_ITEM;
+      const cut = round2(qty - LIMIT_BILL_MAX_ITEM);
+      billableCount += counted;
+      over20CutTotal += cut;
       over20QtyTotal += qty;
       over20NumberCount += 1;
       let arr = over20NumsByQty.get(qty);
@@ -203,20 +229,48 @@ export function summarizeSentLimitForBill(
       arr.push(num);
     } else {
       billableCount += qty;
-      billableNumberCount += 1;
     }
   }
 
   const sortedOver20Keys = Array.from(over20NumsByQty.keys()).sort((a, b) => a - b);
   const over20Lines: string[] = [];
+  const over20Entries: SentLimitOver20Entry[] = [];
   for (const limVal of sortedOver20Keys) {
     const nums = (over20NumsByQty.get(limVal) || []).sort((a, b) => a - b);
     if (nums.length === 0) continue;
-    const formatted = formatLimitGroup(limVal, nums, prefix);
-    if (formatted.text) {
-      for (const line of formatted.text.split('\n')) {
-        const trimmed = line.trim();
-        if (trimmed) over20Lines.push(trimmed);
+    const cutVal = round2(limVal - LIMIT_BILL_MAX_ITEM);
+
+    // Split into contiguous ranges so each chip knows its exact numberCount and cutQty
+    let rangeStart = nums[0];
+    let prev = nums[0];
+    const ranges: Array<[number, number]> = [];
+    for (let i = 1; i < nums.length; i++) {
+      if (nums[i] === prev + 1) {
+        prev = nums[i];
+      } else {
+        ranges.push([rangeStart, prev]);
+        rangeStart = nums[i];
+        prev = nums[i];
+      }
+    }
+    ranges.push([rangeStart, prev]);
+
+    for (const [s, e] of ranges) {
+      const sliceNums: number[] = [];
+      for (let n = s; n <= e; n++) sliceNums.push(n);
+      const count = e - s + 1;
+      const fullFormatted = formatLimitGroup(limVal, sliceNums, prefix).text.trim();
+      const cutFormatted = formatLimitGroup(cutVal, sliceNums, prefix).text.trim();
+      if (fullFormatted) {
+        over20Lines.push(fullFormatted);
+        over20Entries.push({
+          code: fullFormatted,
+          cutCode: cutFormatted,
+          sentQtyPerNum: limVal,
+          countedQty: round2(LIMIT_BILL_MAX_ITEM * count),
+          cutQty: round2(cutVal * count),
+          numberCount: count,
+        });
       }
     }
   }
@@ -227,6 +281,8 @@ export function summarizeSentLimitForBill(
     billableCount: round2(billableCount),
     billableNumberCount,
     over20Lines,
+    over20Entries,
+    over20CutTotal: round2(over20CutTotal),
     over20QtyTotal: round2(over20QtyTotal),
     over20NumberCount,
     batches: sentRecord.batches || 0,
