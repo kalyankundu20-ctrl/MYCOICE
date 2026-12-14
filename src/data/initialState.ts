@@ -72,6 +72,11 @@ export function createEmptyAppState(): AppState {
       '6PM': '',
       '8PM': '',
     },
+    limitBill: {
+      rate: 10.3,
+      joma: 0,
+      due: 0,
+    },
     history: [],
     recycleBin: [],
   };

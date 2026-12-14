@@ -105,6 +105,9 @@
         "autoArchiveDaily": { "type": "boolean" },
         "pausedAutoArchiveDate": { "type": "string", "minLength": 0, "maxLength": 10 },
         "extraNames": { "type": "array", "description": "Bounded list (max 100) of extra seller names." },
+        "limitBillRate": { "type": "number", "description": "Optional Limit Bill per-ticket rate (default 10.30)." },
+        "limitBillJoma": { "type": "number", "description": "Optional Limit Bill Joma amount." },
+        "limitBillDue": { "type": "number", "description": "Optional Limit Bill Due amount." },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [

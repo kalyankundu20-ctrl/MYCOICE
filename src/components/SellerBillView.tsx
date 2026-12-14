@@ -2,17 +2,29 @@ import { AlertTriangle, ArrowUpRight, Check, Copy, ExternalLink, Eye, EyeOff, Fi
 import { AnimatePresence, motion } from 'motion/react';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { formatDateDDMMYYYY, formatINR, formatLimitGroup, isMyChoiceName, round2 } from '../engine/calculations';
-import { OverLimitBreakdownGroup, Seller, SellerBillRow, SessionComputation, SessionId } from '../types/ledger';
+import {
+  LimitBillState,
+  LimitPrizeSessionGroup,
+  OverLimitBreakdownGroup,
+  Seller,
+  SellerBillRow,
+  SessionComputation,
+  SessionId,
+} from '../types/ledger';
 import { BillReceiptPayload, sendBillCardDirectToWhatsApp } from '../utils/billImageGenerator';
 import { getSellerSessionLockStatus } from '../utils/sessionLock';
 import { AppSounds } from '../utils/sound';
 import {
   clearSentLimitRecord,
   computeIncrementalGroupLimit,
+  computeIncrementalSessionLimit,
   EMPTY_SENT_LIMIT_RECORD,
+  LIMIT_BILL_MAX_ITEM,
   loadSentLimitRecord,
   saveSentLimitRecord,
+  SENT_LIMIT_UPDATED_EVENT,
   SentLimitRecord,
+  summarizeSentLimitForBill,
 } from '../utils/limitDispatchTracker';
 import { ActiveFormulaSession, FormulaNumberInput, SheetFormulaBar } from './FormulaNumberInput';
 
@@ -57,6 +69,10 @@ interface SellerBillViewProps {
   lockedSellerId?: string;
   sessionComputations?: Record<SessionId, SessionComputation>;
   limitThreshold?: number;
+  limitGrandTotal?: number;
+  limitPrizeGroups?: LimitPrizeSessionGroup[];
+  limitBill?: LimitBillState;
+  onUpdateLimitBill?: (patch: Partial<LimitBillState>) => void;
   onOpenSession?: (sessionId: SessionId) => void;
 }
 
@@ -71,6 +87,11 @@ export const SellerBillView = memo(function SellerBillView({
   hideRollover = false,
   lockedSellerId,
   sessionComputations,
+  limitThreshold = 10,
+  limitGrandTotal = 0,
+  limitPrizeGroups = [],
+  limitBill,
+  onUpdateLimitBill,
   onOpenSession,
 }: SellerBillViewProps) {
   const [viewMode, setViewMode] = useState<'all' | 'limit'>('all');
@@ -175,13 +196,104 @@ export const SellerBillView = memo(function SellerBillView({
     '8PM': loadSentLimitRecord('bill_over20', date, '8PM'),
   }));
 
+  // Per-session sent sheet limit history (`1PM`, `6PM`, `8PM` Send Limit) for Limit Bill below Total
+  const [sentSheetLimitBySession, setSentSheetLimitBySession] = useState<
+    Record<SessionId, SentLimitRecord>
+  >(() => ({
+    '1PM': loadSentLimitRecord('sheet', date, '1PM'),
+    '6PM': loadSentLimitRecord('sheet', date, '6PM'),
+    '8PM': loadSentLimitRecord('sheet', date, '8PM'),
+  }));
+
   useEffect(() => {
-    setSentBillLimitBySession({
-      '1PM': loadSentLimitRecord('bill_over20', date, '1PM'),
-      '6PM': loadSentLimitRecord('bill_over20', date, '6PM'),
-      '8PM': loadSentLimitRecord('bill_over20', date, '8PM'),
-    });
+    const reloadSentRecords = () => {
+      setSentBillLimitBySession({
+        '1PM': loadSentLimitRecord('bill_over20', date, '1PM'),
+        '6PM': loadSentLimitRecord('bill_over20', date, '6PM'),
+        '8PM': loadSentLimitRecord('bill_over20', date, '8PM'),
+      });
+      setSentSheetLimitBySession({
+        '1PM': loadSentLimitRecord('sheet', date, '1PM'),
+        '6PM': loadSentLimitRecord('sheet', date, '6PM'),
+        '8PM': loadSentLimitRecord('sheet', date, '8PM'),
+      });
+    };
+    reloadSentRecords();
+    const handleUpdated = () => reloadSentRecords();
+    window.addEventListener(SENT_LIMIT_UPDATED_EVENT, handleUpdated);
+    window.addEventListener('storage', handleUpdated);
+    return () => {
+      window.removeEventListener(SENT_LIMIT_UPDATED_EVENT, handleUpdated);
+      window.removeEventListener('storage', handleUpdated);
+    };
   }, [date]);
+
+  const limitBillCalc = useMemo(() => {
+    const order: SessionId[] = ['1PM', '6PM', '8PM'];
+    const sessions = order.map((sid) => {
+      const comp = sessionComputations?.[sid];
+      const prefix = comp?.prefix ?? (sid === '1PM' ? 'M' : sid === '6PM' ? 'D' : 'E');
+      const sentRec = sentSheetLimitBySession[sid] || EMPTY_SENT_LIMIT_RECORD;
+      const summary = summarizeSentLimitForBill(date, sid, prefix, sentRec);
+      const pendingNew = comp
+        ? computeIncrementalSessionLimit(comp, limitThreshold, sentRec).newTotal
+        : 0;
+      const sessionPrize =
+        limitPrizeGroups.find((g) => g.sessionId === sid)?.sessionTotal || 0;
+      return {
+        ...summary,
+        pendingNew: round2(pendingNew),
+        sessionPrize: round2(sessionPrize),
+      };
+    });
+
+    const totalCount = round2(sessions.reduce((acc, s) => acc + s.billableCount, 0));
+    const rate =
+      typeof limitBill?.rate === 'number' && Number.isFinite(limitBill.rate) && limitBill.rate >= 0
+        ? round2(limitBill.rate)
+        : 10.3;
+    const grossBill = round2(totalCount * rate);
+    const prizeLimit = round2(limitGrandTotal || 0);
+    const fresh = round2(grossBill - prizeLimit);
+    const joma =
+      typeof limitBill?.joma === 'number' && Number.isFinite(limitBill.joma)
+        ? round2(limitBill.joma)
+        : 0;
+    const due =
+      typeof limitBill?.due === 'number' && Number.isFinite(limitBill.due)
+        ? round2(limitBill.due)
+        : 0;
+    const netTotal = round2(fresh - joma + due);
+
+    const over20Sessions = sessions.filter((s) => s.over20Lines.length > 0);
+    const totalOver20Numbers = over20Sessions.reduce((acc, s) => acc + s.over20NumberCount, 0);
+    const over20CopyText = over20Sessions
+      .map((s) => `${s.sessionId} (>20)\n${s.over20Lines.join('\n')}`)
+      .join('\n\n');
+
+    return {
+      sessions,
+      totalCount,
+      rate,
+      grossBill,
+      prizeLimit,
+      fresh,
+      joma,
+      due,
+      netTotal,
+      over20Sessions,
+      totalOver20Numbers,
+      over20CopyText,
+    };
+  }, [
+    date,
+    sessionComputations,
+    sentSheetLimitBySession,
+    limitThreshold,
+    limitGrandTotal,
+    limitPrizeGroups,
+    limitBill,
+  ]);
 
   const markBillSessionLimitSent = useCallback(
     (sid: SessionId, nextRec: SentLimitRecord) => {
@@ -1108,6 +1220,256 @@ export const SellerBillView = memo(function SellerBillView({
           </div>
         </div>
       ) : null}
+
+      {/* LIMIT BILL SECTION — Directly below TOTAL row on Bill tab */}
+      {viewMode === 'all' && !hideRollover && onUpdateLimitBill && (
+        <section
+          aria-label="Limit Bill"
+          className="shrink-0 kk-surface-card rounded-2xl overflow-hidden border border-indigo-200/80 dark:border-cyan-400/25 shadow-xs mt-1"
+        >
+          {/* Header */}
+          <div className="kk-table-head px-3 sm:px-4 py-2 sm:py-2.5 flex flex-wrap items-center justify-between gap-2 text-white">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-lg bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[10px] sm:text-[11px] font-extrabold tracking-wider uppercase">
+                LIMIT BILL
+              </span>
+              <span className="text-[11px] sm:text-xs font-semibold text-slate-200/90 truncate">
+                1PM + 6PM + 8PM Sent Limit
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <label className="inline-flex items-center gap-1 bg-white/10 border border-white/15 rounded-lg px-2 py-0.5 text-[11px] font-bold text-sky-100">
+                <span className="text-[10px] uppercase tracking-wide text-slate-300">Rate</span>
+                <FormulaNumberInput
+                  id="limit-bill-rate"
+                  label="LIMIT BILL · RATE"
+                  value={limitBillCalc.rate}
+                  onCommit={(val) => onUpdateLimitBill({ rate: Math.max(0, val) })}
+                  onActiveSessionChange={handleActiveFormulaChange}
+                  className="w-12 bg-transparent text-center font-mono-tabular font-extrabold text-amber-200 text-xs focus:outline-none"
+                />
+              </label>
+              <span
+                className={`px-2 py-0.5 rounded-lg text-[11px] sm:text-xs font-mono-tabular font-extrabold border ${
+                  limitBillCalc.netTotal > 0
+                    ? 'bg-emerald-500/20 border-emerald-300/40 text-emerald-200'
+                    : limitBillCalc.netTotal < 0
+                      ? 'bg-rose-500/20 border-rose-300/40 text-rose-200'
+                      : 'bg-white/10 border-white/20 text-white'
+                }`}
+              >
+                Net {formatINR(limitBillCalc.netTotal)}
+              </span>
+            </div>
+          </div>
+
+          <div className="p-2.5 sm:p-3.5 space-y-2.5 sm:space-y-3">
+            {/* Row 1: 1PM, 6PM, 8PM Sent Limit Boxes + 3-Time Total Count */}
+            <div className="grid grid-cols-4 gap-1.5 sm:gap-2.5">
+              {limitBillCalc.sessions.map((sess) => (
+                <button
+                  key={sess.sessionId}
+                  type="button"
+                  onClick={() => onOpenSession?.(sess.sessionId)}
+                  title={`Open ${sess.sessionId} sheet (${sess.batches} sent batch${sess.batches === 1 ? '' : 'es'})`}
+                  className="group rounded-xl border border-slate-200/90 dark:border-slate-700/75 bg-slate-50/90 dark:bg-slate-900/75 hover:border-indigo-300 dark:hover:border-cyan-400/45 px-2 py-2 sm:px-3 sm:py-2.5 text-center transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-center gap-1">
+                    <span className="text-[10px] sm:text-[11px] font-extrabold tracking-wide uppercase text-slate-500 dark:text-slate-300">
+                      {sess.sessionId}
+                    </span>
+                    {sess.pendingNew > 0 && (
+                      <span
+                        title={`${formatINR(sess.pendingNew)} unsent limit pending`}
+                        className="px-1 py-0.2 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[9px] font-extrabold font-mono-tabular leading-tight"
+                      >
+                        +{formatINR(sess.pendingNew)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 text-[16px] sm:text-xl font-extrabold font-mono-tabular text-slate-950 dark:text-white leading-tight">
+                    {formatINR(sess.billableCount)}
+                  </div>
+                  <div className="mt-0.5 text-[9.5px] sm:text-[10px] font-semibold text-slate-400 dark:text-slate-400 leading-tight truncate">
+                    {sess.batches > 0 ? `Sent (${sess.batches})` : 'Not Sent'}
+                  </div>
+                </button>
+              ))}
+
+              {/* 3-Time Total Count Box */}
+              <div className="rounded-xl border border-indigo-300/80 dark:border-cyan-400/40 bg-indigo-50/90 dark:bg-indigo-950/60 px-2 py-2 sm:px-3 sm:py-2.5 text-center flex flex-col justify-center">
+                <div className="text-[10px] sm:text-[11px] font-extrabold tracking-wide uppercase text-indigo-700 dark:text-cyan-300">
+                  3 TIME
+                </div>
+                <div className="mt-0.5 text-[16px] sm:text-xl font-extrabold font-mono-tabular text-indigo-950 dark:text-white leading-tight">
+                  {formatINR(limitBillCalc.totalCount)}
+                </div>
+                <div className="mt-0.5 text-[9.5px] sm:text-[10px] font-bold font-mono-tabular text-indigo-600 dark:text-cyan-200/85 leading-tight">
+                  × {limitBillCalc.rate.toFixed(2)}
+                </div>
+              </div>
+            </div>
+
+            {/* Row 2: Separate Item >20 Limit Numbers (NEVER added to count) */}
+            <div
+              className={`rounded-xl border px-2.5 py-2 sm:px-3 sm:py-2.5 ${
+                limitBillCalc.totalOver20Numbers > 0
+                  ? 'border-amber-300/90 dark:border-amber-400/45 bg-amber-50/85 dark:bg-amber-950/35'
+                  : 'border-slate-200/80 dark:border-slate-700/65 bg-slate-50/60 dark:bg-slate-900/45'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <AlertTriangle
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      limitBillCalc.totalOver20Numbers > 0
+                        ? 'text-amber-600 dark:text-amber-300'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  />
+                  <span className="text-[10.5px] sm:text-xs font-extrabold text-slate-800 dark:text-amber-100">
+                    Item &gt;{LIMIT_BILL_MAX_ITEM} Limit Numbers
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 dark:bg-rose-500/25 text-rose-700 dark:text-rose-200 text-[9.5px] sm:text-[10px] font-bold">
+                    Count me add nahi
+                  </span>
+                </div>
+                {limitBillCalc.totalOver20Numbers > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleCopyLimitText('LIMIT_BILL_OVER20', limitBillCalc.over20CopyText)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-600/15 hover:bg-amber-600/25 dark:bg-amber-400/20 dark:hover:bg-amber-400/30 text-amber-900 dark:text-amber-100 text-[10px] font-bold cursor-pointer transition-colors"
+                  >
+                    {copiedLimitKey === 'LIMIT_BILL_OVER20' ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-500" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Copy ({limitBillCalc.totalOver20Numbers})</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {limitBillCalc.totalOver20Numbers > 0 ? (
+                <div className="mt-2 space-y-1.5">
+                  {limitBillCalc.over20Sessions.map((sess) => (
+                    <div key={sess.sessionId} className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 rounded-md bg-slate-900 dark:bg-slate-800 text-amber-300 text-[10px] font-extrabold font-mono-tabular shrink-0">
+                        {sess.sessionId}
+                      </span>
+                      {sess.over20Lines.map((line, idx) => (
+                        <span
+                          key={`${sess.sessionId}-${idx}`}
+                          className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-950/85 border border-amber-300/80 dark:border-amber-400/40 text-amber-950 dark:text-amber-200 text-[11px] sm:text-xs font-mono-tabular font-bold"
+                        >
+                          {line}
+                        </span>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-1 text-[10.5px] sm:text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                  Abhi item {LIMIT_BILL_MAX_ITEM} ke upar koi limit number send nahi hua hai
+                </p>
+              )}
+            </div>
+
+            {/* Row 3: Limit Bill (Count × 10.30) - Prize Limit = Fresh */}
+            <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
+              <div className="rounded-xl border border-slate-200/90 dark:border-slate-700/75 bg-white dark:bg-slate-950/65 px-2.5 py-2 text-center">
+                <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Bill (×{limitBillCalc.rate.toFixed(2)})
+                </div>
+                <div className="mt-0.5 text-[15px] sm:text-lg font-extrabold font-mono-tabular text-slate-950 dark:text-white leading-tight">
+                  {formatINR(limitBillCalc.grossBill)}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-rose-200/90 dark:border-rose-500/35 bg-rose-50/70 dark:bg-rose-950/35 px-2.5 py-2 text-center">
+                <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wide text-rose-700 dark:text-rose-300">
+                  Prize Limit (-)
+                </div>
+                <div className="mt-0.5 text-[15px] sm:text-lg font-extrabold font-mono-tabular text-rose-700 dark:text-rose-300 leading-tight">
+                  {formatINR(limitBillCalc.prizeLimit)}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200/90 dark:border-slate-700/75 bg-white dark:bg-slate-950/65 px-2.5 py-2 text-center">
+                <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-300">
+                  Fresh (=)
+                </div>
+                <div
+                  className={`mt-0.5 text-[15px] sm:text-lg font-extrabold font-mono-tabular leading-tight ${
+                    limitBillCalc.fresh > 0
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : limitBillCalc.fresh < 0
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-slate-950 dark:text-white'
+                  }`}
+                >
+                  {formatINR(limitBillCalc.fresh)}
+                </div>
+              </div>
+            </div>
+
+            {/* Row 4: JOMA (-), DUE (+), and NET TOTAL Boxes */}
+            <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
+              <div className="rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/90 dark:bg-slate-900/75 px-2 py-1.5 sm:px-3 sm:py-2 text-center">
+                <div className="text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-1">
+                  JOMA (-)
+                </div>
+                <FormulaNumberInput
+                  id="limit-bill-joma"
+                  label="LIMIT BILL · JOMA (-)"
+                  value={limitBillCalc.joma}
+                  onCommit={(val) => onUpdateLimitBill({ joma: val })}
+                  onActiveSessionChange={handleActiveFormulaChange}
+                  placeholder="0"
+                  className="w-full h-8 sm:h-9 px-1.5 text-center text-[13.5px] sm:text-[15px] font-extrabold font-mono-tabular text-slate-950 dark:text-white bg-white dark:bg-slate-950/90 border border-slate-300 dark:border-slate-600/80 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:focus:ring-cyan-400"
+                />
+              </div>
+
+              <div className="rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/90 dark:bg-slate-900/75 px-2 py-1.5 sm:px-3 sm:py-2 text-center">
+                <div className="text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-1">
+                  DUE (+)
+                </div>
+                <FormulaNumberInput
+                  id="limit-bill-due"
+                  label="LIMIT BILL · DUE (+)"
+                  value={limitBillCalc.due}
+                  onCommit={(val) => onUpdateLimitBill({ due: val })}
+                  onActiveSessionChange={handleActiveFormulaChange}
+                  placeholder="0"
+                  className="w-full h-8 sm:h-9 px-1.5 text-center text-[13.5px] sm:text-[15px] font-extrabold font-mono-tabular text-slate-950 dark:text-white bg-white dark:bg-slate-950/90 border border-slate-300 dark:border-slate-600/80 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:focus:ring-cyan-400"
+                />
+              </div>
+
+              <div className="rounded-xl kk-brand-gradient text-white px-2 py-1.5 sm:px-3 sm:py-2 flex flex-col items-center justify-center text-center shadow-xs">
+                <div className="text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wide text-white/85">
+                  LIMIT TOTAL
+                </div>
+                <div
+                  className={`mt-0.5 text-[17px] sm:text-xl font-extrabold font-mono-tabular leading-tight ${
+                    limitBillCalc.netTotal > 0
+                      ? 'text-emerald-300 dark:text-[#34F5C5]'
+                      : limitBillCalc.netTotal < 0
+                        ? 'text-rose-300'
+                        : 'text-white'
+                  }`}
+                >
+                  {formatINR(limitBillCalc.netTotal)}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* SEPARATE OVER-LIMIT (combined across all sellers > 20 per number) SECTION — Shown ONLY in Limit >20 tab */}
       {sessionComputations && viewMode === 'limit' && (

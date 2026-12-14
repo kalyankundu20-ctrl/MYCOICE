@@ -6497,6 +6497,9 @@ export interface CloudAdminPrivateConfigDoc {
   autoArchiveDaily: boolean;
   pausedAutoArchiveDate: string;
   extraNames: string[];
+  limitBillRate?: number;
+  limitBillJoma?: number;
+  limitBillDue?: number;
   updatedAtMs: number;
 }
 
@@ -6818,6 +6821,18 @@ export async function loadAdminCloudVault(
       extraNames: Array.isArray(raw.extraNames)
         ? raw.extraNames.map((n) => String(n || '').trim()).filter(Boolean)
         : [],
+      limitBillRate:
+        typeof raw.limitBillRate === 'number' && Number.isFinite(raw.limitBillRate)
+          ? raw.limitBillRate
+          : undefined,
+      limitBillJoma:
+        typeof raw.limitBillJoma === 'number' && Number.isFinite(raw.limitBillJoma)
+          ? raw.limitBillJoma
+          : undefined,
+      limitBillDue:
+        typeof raw.limitBillDue === 'number' && Number.isFinite(raw.limitBillDue)
+          ? raw.limitBillDue
+          : undefined,
       updatedAtMs: parseTimestampMs(raw.updatedAt),
     };
   }
@@ -6971,6 +6986,18 @@ export async function syncAdminPrivateConfigCloud(
   const autoArchiveDaily = Boolean(state.config.autoArchiveDaily);
   const pausedAutoArchiveDate = String(state.config.pausedAutoArchiveDate || '').slice(0, 10);
   const extraNames = sanitizeStringList(state.extraNames, 100);
+  const limitBillRate =
+    typeof state.limitBill?.rate === 'number' && Number.isFinite(state.limitBill.rate)
+      ? Math.max(0, Math.min(10000, Math.round(state.limitBill.rate * 100) / 100))
+      : 10.3;
+  const limitBillJoma =
+    typeof state.limitBill?.joma === 'number' && Number.isFinite(state.limitBill.joma)
+      ? Math.max(-100000000, Math.min(100000000, Math.round(state.limitBill.joma * 100) / 100))
+      : 0;
+  const limitBillDue =
+    typeof state.limitBill?.due === 'number' && Number.isFinite(state.limitBill.due)
+      ? Math.max(-100000000, Math.min(100000000, Math.round(state.limitBill.due * 100) / 100))
+      : 0;
 
   let existsNow = false;
   let existingData: Record<string, unknown> | null = null;
@@ -6994,10 +7021,19 @@ export async function syncAdminPrivateConfigCloud(
     const remoteExtras = Array.isArray(existingData.extraNames)
       ? existingData.extraNames.map((n) => String(n || '').trim()).filter(Boolean)
       : [];
+    const remoteRate =
+      typeof existingData.limitBillRate === 'number' ? existingData.limitBillRate : 10.3;
+    const remoteJoma =
+      typeof existingData.limitBillJoma === 'number' ? existingData.limitBillJoma : 0;
+    const remoteDue =
+      typeof existingData.limitBillDue === 'number' ? existingData.limitBillDue : 0;
     if (
       remoteWhatsapp === whatsappNumber &&
       remoteAutoArchive === autoArchiveDaily &&
       remotePaused === pausedAutoArchiveDate &&
+      remoteRate === limitBillRate &&
+      remoteJoma === limitBillJoma &&
+      remoteDue === limitBillDue &&
       JSON.stringify(remoteExtras) === JSON.stringify(extraNames)
     ) {
       return;
@@ -7011,6 +7047,9 @@ export async function syncAdminPrivateConfigCloud(
         autoArchiveDaily,
         pausedAutoArchiveDate,
         extraNames,
+        limitBillRate,
+        limitBillJoma,
+        limitBillDue,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -7021,6 +7060,9 @@ export async function syncAdminPrivateConfigCloud(
         autoArchiveDaily,
         pausedAutoArchiveDate,
         extraNames,
+        limitBillRate,
+        limitBillJoma,
+        limitBillDue,
         updatedAt: serverTimestamp(),
       });
     }

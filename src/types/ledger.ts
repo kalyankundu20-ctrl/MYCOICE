@@ -217,6 +217,12 @@ export interface DaySnapshot {
   winningRaw: WinningRawBySession;
 }
 
+export interface LimitBillState {
+  rate: number;
+  joma: number;
+  due: number;
+}
+
 export interface AppState {
   date: string; // YYYY-MM-DD
   config: AgencyConfig;
@@ -224,6 +230,7 @@ export interface AppState {
   extraNames: string[];
   entries: Record<SessionId, TicketEntryRow[]>;
   winningRaw: WinningRawBySession;
+  limitBill?: LimitBillState;
   history: DaySnapshot[];
   recycleBin?: DaySnapshot[];
 }

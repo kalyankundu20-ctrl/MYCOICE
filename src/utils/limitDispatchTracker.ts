@@ -32,6 +32,42 @@ export interface IncrementalLimitDispatch {
 }
 
 const STORAGE_PREFIX = 'kk_sent_limit_v1::';
+export const SENT_LIMIT_UPDATED_EVENT = 'kk-sent-limit-updated';
+export const LIMIT_BILL_MAX_ITEM = 20;
+
+export interface SentLimitBillSessionSummary {
+  sessionId: SessionId;
+  prefix: string;
+  /** Sent limit count from items <= 20 ONLY (included in 1PM/6PM/8PM billable total) */
+  billableCount: number;
+  /** Unique ticket numbers with sent limit item <= 20 */
+  billableNumberCount: number;
+  /** Formatted limit lines for numbers whose sent limit item > 20 (excluded from count) */
+  over20Lines: string[];
+  /** Sum of qty for >20 excluded items (informational only, never added to billableCount) */
+  over20QtyTotal: number;
+  /** Unique ticket numbers with sent limit item > 20 */
+  over20NumberCount: number;
+  /** Number of send batches recorded for this session */
+  batches: number;
+}
+
+function notifySentLimitUpdated(
+  scope: LimitDispatchScope,
+  date: string,
+  sessionId: SessionId
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(SENT_LIMIT_UPDATED_EVENT, {
+        detail: { scope, date, sessionId },
+      })
+    );
+  } catch {
+    // Ignore event dispatch errors in restricted environments
+  }
+}
 
 export const EMPTY_SENT_LIMIT_RECORD: SentLimitRecord = {
   sentByNum: {},
@@ -86,6 +122,7 @@ export function saveSentLimitRecord(
     const key = makeStorageKey(scope, date, sessionId);
     if (Object.keys(record.sentByNum).length === 0 && record.batches === 0) {
       window.localStorage.removeItem(key);
+      notifySentLimitUpdated(scope, date, sessionId);
       return;
     }
     window.localStorage.setItem(key, JSON.stringify(record));
@@ -108,6 +145,7 @@ export function saveSentLimitRecord(
     for (const k of keysToRemove) {
       window.localStorage.removeItem(k);
     }
+    notifySentLimitUpdated(scope, date, sessionId);
   } catch {
     // Ignore storage quota / private mode errors
   }
@@ -121,9 +159,78 @@ export function clearSentLimitRecord(
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(makeStorageKey(scope, date, sessionId));
+    notifySentLimitUpdated(scope, date, sessionId);
   } catch {
     // Ignore
   }
+}
+
+/**
+ * Summarizes sent sheet limit for Limit Bill:
+ * - Items <= 20 (M5..M20, D5..D20, E5..E20) are summed into `billableCount`.
+ * - Items > 20 (e.g. M25, M30, M50) are listed separately in `over20Lines` and NEVER added to `billableCount`.
+ */
+export function summarizeSentLimitForBill(
+  date: string,
+  sessionId: SessionId,
+  prefix: string,
+  record?: SentLimitRecord
+): SentLimitBillSessionSummary {
+  const sentRecord = record ?? loadSentLimitRecord('sheet', date, sessionId);
+  const sentByNum = sentRecord.sentByNum || {};
+  const over20Threshold = LIMIT_BILL_MAX_ITEM + 0.001;
+
+  let billableCount = 0;
+  let billableNumberCount = 0;
+  let over20QtyTotal = 0;
+  let over20NumberCount = 0;
+  const over20NumsByQty = new Map<number, number[]>();
+
+  for (const [k, rawQty] of Object.entries(sentByNum)) {
+    const num = Number(k);
+    const qty = round2(Number(rawQty));
+    if (!Number.isInteger(num) || num < 0 || num > 99999 || !Number.isFinite(qty) || qty <= 0) {
+      continue;
+    }
+    if (qty > over20Threshold) {
+      over20QtyTotal += qty;
+      over20NumberCount += 1;
+      let arr = over20NumsByQty.get(qty);
+      if (!arr) {
+        arr = [];
+        over20NumsByQty.set(qty, arr);
+      }
+      arr.push(num);
+    } else {
+      billableCount += qty;
+      billableNumberCount += 1;
+    }
+  }
+
+  const sortedOver20Keys = Array.from(over20NumsByQty.keys()).sort((a, b) => a - b);
+  const over20Lines: string[] = [];
+  for (const limVal of sortedOver20Keys) {
+    const nums = (over20NumsByQty.get(limVal) || []).sort((a, b) => a - b);
+    if (nums.length === 0) continue;
+    const formatted = formatLimitGroup(limVal, nums, prefix);
+    if (formatted.text) {
+      for (const line of formatted.text.split('\n')) {
+        const trimmed = line.trim();
+        if (trimmed) over20Lines.push(trimmed);
+      }
+    }
+  }
+
+  return {
+    sessionId,
+    prefix,
+    billableCount: round2(billableCount),
+    billableNumberCount,
+    over20Lines,
+    over20QtyTotal: round2(over20QtyTotal),
+    over20NumberCount,
+    batches: sentRecord.batches || 0,
+  };
 }
 
 /**

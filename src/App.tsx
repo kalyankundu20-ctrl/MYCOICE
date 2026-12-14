@@ -130,6 +130,7 @@ import {
   AppState,
   ArchivedSellerSummary,
   DaySnapshot,
+  LimitBillState,
   PrizeListRow,
   Seller,
   SessionComputation,
@@ -137,6 +138,7 @@ import {
   SheetTab,
   TicketEntryRow,
 } from './types/ledger';
+import { summarizeSentLimitForBill } from './utils/limitDispatchTracker';
 import { AppSounds, initSoundEngine, setSoundEnabled, wakeSoundEngine } from './utils/sound';
 import {
   PERMANENT_SELLERS_KEY,
@@ -677,6 +679,22 @@ function normalizeLoadedState(parsed: Partial<AppState> | null | undefined): App
     winningRaw: {
       ...emptyBase.winningRaw,
       ...(parsed.winningRaw || {}),
+    },
+    limitBill: {
+      rate:
+        typeof parsed.limitBill?.rate === 'number' &&
+        Number.isFinite(parsed.limitBill.rate) &&
+        parsed.limitBill.rate >= 0
+          ? round2(parsed.limitBill.rate)
+          : 10.3,
+      joma:
+        typeof parsed.limitBill?.joma === 'number' && Number.isFinite(parsed.limitBill.joma)
+          ? round2(parsed.limitBill.joma)
+          : 0,
+      due:
+        typeof parsed.limitBill?.due === 'number' && Number.isFinite(parsed.limitBill.due)
+          ? round2(parsed.limitBill.due)
+          : 0,
     },
     ...(() => {
       const partitioned = partitionArchiveSnapshots(
@@ -2981,6 +2999,18 @@ export default function App() {
             autoArchiveDaily: Boolean(vault.privateConfig.autoArchiveDaily),
             pausedAutoArchiveDate: vault.privateConfig.pausedAutoArchiveDate || '',
             extraNames: vault.privateConfig.extraNames || [],
+            limitBillRate:
+              typeof vault.privateConfig.limitBillRate === 'number'
+                ? vault.privateConfig.limitBillRate
+                : 10.3,
+            limitBillJoma:
+              typeof vault.privateConfig.limitBillJoma === 'number'
+                ? vault.privateConfig.limitBillJoma
+                : 0,
+            limitBillDue:
+              typeof vault.privateConfig.limitBillDue === 'number'
+                ? vault.privateConfig.limitBillDue
+                : 0,
           });
         }
         if (zombieIdsToDelete.length > 0) {
@@ -3116,11 +3146,28 @@ export default function App() {
             winning8PM: restoredWinning['8PM'],
             theme: resolveThemeOption(restoredConfig.theme).id,
           });
+          const restoredLimitBill: LimitBillState = {
+            rate:
+              typeof priv?.limitBillRate === 'number'
+                ? round2(priv.limitBillRate)
+                : liveLocal.limitBill?.rate ?? 10.3,
+            joma:
+              typeof priv?.limitBillJoma === 'number'
+                ? round2(priv.limitBillJoma)
+                : liveLocal.limitBill?.joma ?? 0,
+            due:
+              typeof priv?.limitBillDue === 'number'
+                ? round2(priv.limitBillDue)
+                : liveLocal.limitBill?.due ?? 0,
+          };
           lastPrivateConfigSigRef.current = JSON.stringify({
             whatsappNumber: restoredConfig.whatsappNumber,
             autoArchiveDaily: restoredConfig.autoArchiveDaily,
             pausedAutoArchiveDate: restoredConfig.pausedAutoArchiveDate || '',
             extraNames: restoredExtraNames,
+            limitBillRate: restoredLimitBill.rate,
+            limitBillJoma: restoredLimitBill.joma,
+            limitBillDue: restoredLimitBill.due,
           });
 
           const nextRestored: AppState = {
@@ -3130,6 +3177,7 @@ export default function App() {
             extraNames: restoredExtraNames,
             entries: restoredEntries,
             winningRaw: restoredWinning,
+            limitBill: restoredLimitBill,
             history: restoredHistory,
             recycleBin: restoredRecycleBin,
           };
@@ -3217,6 +3265,21 @@ export default function App() {
             theme: resolveThemeOption(mergedConfig.theme).id,
           });
 
+          const mergedLimitBill: LimitBillState = {
+            rate:
+              typeof priv?.limitBillRate === 'number'
+                ? round2(priv.limitBillRate)
+                : liveLocal.limitBill?.rate ?? 10.3,
+            joma:
+              typeof priv?.limitBillJoma === 'number'
+                ? round2(priv.limitBillJoma)
+                : liveLocal.limitBill?.joma ?? 0,
+            due:
+              typeof priv?.limitBillDue === 'number'
+                ? round2(priv.limitBillDue)
+                : liveLocal.limitBill?.due ?? 0,
+          };
+
           const nextMerged: AppState = {
             ...liveLocal,
             date: mergedDate,
@@ -3224,6 +3287,7 @@ export default function App() {
             extraNames: mergedExtraNames,
             entries: mergedEntries,
             winningRaw: mergedWinning,
+            limitBill: mergedLimitBill,
             history: mergedHistory,
             recycleBin: mergedRecycleBin,
           };
@@ -3409,6 +3473,9 @@ export default function App() {
       autoArchiveDaily: state.config.autoArchiveDaily,
       pausedAutoArchiveDate: state.config.pausedAutoArchiveDate || '',
       extraNames: state.extraNames,
+      limitBillRate: state.limitBill?.rate ?? 10.3,
+      limitBillJoma: state.limitBill?.joma ?? 0,
+      limitBillDue: state.limitBill?.due ?? 0,
     });
     if (sig === lastPrivateConfigSigRef.current) return;
 
@@ -3430,7 +3497,7 @@ export default function App() {
           persistAdminVaultMetaLocal(cloudSession.agencyId, cloudSession.ownerUid);
         })
         .catch(() => {});
-    }, 5000);
+    }, 3500);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -3442,6 +3509,9 @@ export default function App() {
     state.config.autoArchiveDaily,
     state.config.pausedAutoArchiveDate,
     state.extraNames,
+    state.limitBill?.rate,
+    state.limitBill?.joma,
+    state.limitBill?.due,
     persistAdminVaultMetaLocal,
   ]);
 
@@ -7699,6 +7769,30 @@ export default function App() {
     markPendingSellerSync(
       nextSellers.flatMap((s) => [s.id, s.name.trim().toUpperCase()])
     );
+    const currLimitBill: LimitBillState = {
+      rate: curr.limitBill?.rate ?? 10.3,
+      joma: curr.limitBill?.joma ?? 0,
+      due: curr.limitBill?.due ?? 0,
+    };
+    const closedLimitBillCount = round2(
+      summarizeSentLimitForBill(closedDate, '1PM', closedConfig.sheetPrefixMap['1PM'] || 'M')
+        .billableCount +
+        summarizeSentLimitForBill(closedDate, '6PM', closedConfig.sheetPrefixMap['6PM'] || 'D')
+          .billableCount +
+        summarizeSentLimitForBill(closedDate, '8PM', closedConfig.sheetPrefixMap['8PM'] || 'E')
+          .billableCount
+    );
+    const closedLimitBillNet = round2(
+      round2(closedLimitBillCount * currLimitBill.rate) -
+        closedPrizeData.limitGrandTotal -
+        currLimitBill.joma +
+        currLimitBill.due
+    );
+    const nextLimitBill: LimitBillState = {
+      rate: currLimitBill.rate,
+      due: closedLimitBillNet > 0 ? closedLimitBillNet : 0,
+      joma: closedLimitBillNet < 0 ? round2(Math.abs(closedLimitBillNet)) : 0,
+    };
     const nextAgencyState: AppState = {
       ...curr,
       date: nextDate,
@@ -7707,6 +7801,7 @@ export default function App() {
         pausedAutoArchiveDate: undefined,
       },
       sellers: nextSellers,
+      limitBill: nextLimitBill,
       entries: {
         '1PM': createBlankRows(1),
         '6PM': createBlankRows(1),
@@ -8932,6 +9027,31 @@ export default function App() {
     );
   };
 
+  const handleUpdateLimitBill = (patch: Partial<LimitBillState>) => {
+    const prev = latestStateRef.current;
+    const base: LimitBillState = prev.limitBill || { rate: 10.3, joma: 0, due: 0 };
+    applyImmediateState(
+      {
+        ...prev,
+        limitBill: {
+          rate:
+            typeof patch.rate === 'number' && Number.isFinite(patch.rate) && patch.rate >= 0
+              ? round2(patch.rate)
+              : base.rate,
+          joma:
+            typeof patch.joma === 'number' && Number.isFinite(patch.joma)
+              ? round2(patch.joma)
+              : base.joma,
+          due:
+            typeof patch.due === 'number' && Number.isFinite(patch.due)
+              ? round2(patch.due)
+              : base.due,
+        },
+      },
+      true
+    );
+  };
+
   const handleAddSeller = (seller: Omit<Seller, 'id'>) => {
     const trimmedName = seller.name.trim().toUpperCase();
     if (!trimmedName) return;
@@ -9753,6 +9873,10 @@ export default function App() {
           onPreviewMessage={handleOpenPreview}
           sessionComputations={deferredSessionComputations}
           limitThreshold={state.config.limitThreshold}
+          limitGrandTotal={limitGrandTotal}
+          limitPrizeGroups={limitPrizeGroups}
+          limitBill={state.limitBill || { rate: 10.3, joma: 0, due: 0 }}
+          onUpdateLimitBill={handleUpdateLimitBill}
           onOpenSession={(sid) => {
             AppSounds.tap();
             setActiveTab(sid);

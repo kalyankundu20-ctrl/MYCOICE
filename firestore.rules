@@ -224,7 +224,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'agencyId', 'ownerUid', 'whatsappNumber', 'autoArchiveDaily',
-          'pausedAutoArchiveDate', 'extraNames', 'updatedAt'
+          'pausedAutoArchiveDate', 'extraNames',
+          'limitBillRate', 'limitBillJoma', 'limitBillDue',
+          'updatedAt'
         ]) &&
         isValidId(data.agencyId) &&
         isValidId(data.ownerUid) &&
@@ -232,6 +234,9 @@ service cloud.firestore {
         data.autoArchiveDaily is bool &&
         data.pausedAutoArchiveDate is string && data.pausedAutoArchiveDate.size() <= 10 &&
         isValidStringList(data.extraNames, 100) &&
+        (!('limitBillRate' in data) || (data.limitBillRate is number && data.limitBillRate >= 0 && data.limitBillRate <= 10000)) &&
+        (!('limitBillJoma' in data) || (data.limitBillJoma is number && data.limitBillJoma >= -100000000 && data.limitBillJoma <= 100000000)) &&
+        (!('limitBillDue' in data) || (data.limitBillDue is number && data.limitBillDue >= -100000000 && data.limitBillDue <= 100000000)) &&
         data.updatedAt is timestamp;
     }
 
@@ -741,7 +746,8 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           isAgencyAdmin(agencyId) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'whatsappNumber', 'autoArchiveDaily', 'pausedAutoArchiveDate', 'extraNames', 'updatedAt'
+            'whatsappNumber', 'autoArchiveDaily', 'pausedAutoArchiveDate', 'extraNames',
+            'limitBillRate', 'limitBillJoma', 'limitBillDue', 'updatedAt'
           ]);
         allow delete: if isVerifiedUser() && isValidId(agencyId) && isValidId(configId) &&
           isAgencyAdmin(agencyId);
