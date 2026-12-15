@@ -4454,6 +4454,87 @@ export default function App() {
     showToast,
   ]);
 
+  // One-time migration: promote legacy MY CHOICE (previously trapped in extraNames) into a real normal Seller
+  // so it immediately appears on the Bill tab, Rate & Mob, Seller IDs, and Cloud Parties like every other seller.
+  useEffect(() => {
+    if (isAdminRestoredView || dayCloseSyncingRef.current || !localIdbReady) return;
+    if (cloudSession.kind === 'seller') return;
+    if (cloudSession.kind === 'admin' && (!cloudHydrated || !adminVaultHydrated)) return;
+
+    const PROMOTE_GUARD_KEY = 'kk-mychoice-promoted-to-seller:v1';
+    try {
+      if (window.localStorage.getItem(PROMOTE_GUARD_KEY) === '1') return;
+    } catch {
+      // Ignore storage errors
+    }
+
+    const curr = latestStateRef.current;
+    const alreadyInSellers = curr.sellers.some((s) => isMyChoiceName(s.name));
+    if (alreadyInSellers) {
+      try {
+        window.localStorage.setItem(PROMOTE_GUARD_KEY, '1');
+      } catch {
+        // Ignore
+      }
+      if (curr.extraNames.some((n) => isMyChoiceName(n))) {
+        applyImmediateState(
+          {
+            ...curr,
+            extraNames: curr.extraNames.filter((n) => !isMyChoiceName(n)),
+          },
+          true
+        );
+      }
+      return;
+    }
+
+    const hasInExtra = curr.extraNames.some((n) => isMyChoiceName(n));
+    const hasInEntries = (['1PM', '6PM', '8PM'] as SessionId[]).some((sid) =>
+      (curr.entries[sid] || []).some((r) => !isRowBlank(r) && isMyChoiceName(r.name))
+    );
+    if (!hasInExtra && !hasInEntries) {
+      return;
+    }
+
+    try {
+      window.localStorage.setItem(PROMOTE_GUARD_KEY, '1');
+    } catch {
+      // Ignore
+    }
+
+    const newMyChoiceSeller: Seller = {
+      id: 'seller-my-choice',
+      name: 'MY CHOICE',
+      mobile: '',
+      rate: 10,
+      due: 0,
+      joma: 0,
+    };
+    const nextSellers = [...curr.sellers, newMyChoiceSeller];
+    const cleanedExtraNames = curr.extraNames.filter((n) => !isMyChoiceName(n));
+
+    hasLocalSellerMutationRef.current = true;
+    markPendingSellerSync([newMyChoiceSeller.id, newMyChoiceSeller.name]);
+    writePermanentSellers(nextSellers, Math.max(Date.now(), lastSavedAtRef.current + 1));
+    applyImmediateState(
+      {
+        ...curr,
+        sellers: nextSellers,
+        extraNames: cleanedExtraNames,
+      },
+      true
+    );
+  }, [
+    isAdminRestoredView,
+    localIdbReady,
+    cloudSession.kind,
+    cloudHydrated,
+    adminVaultHydrated,
+    state.sellers,
+    state.extraNames,
+    applyImmediateState,
+  ]);
+
   useEffect(() => {
     if (
       cloudSession.kind !== 'admin' ||
@@ -9091,12 +9172,19 @@ export default function App() {
   const handleAddSeller = (seller: Omit<Seller, 'id'>) => {
     const trimmedName = seller.name.trim().toUpperCase();
     if (!trimmedName) return;
+    if (isMyChoiceName(trimmedName)) {
+      try {
+        window.localStorage.setItem('kk-mychoice-promoted-to-seller:v1', '1');
+      } catch {
+        // Ignore
+      }
+    }
     hasLocalSellerMutationRef.current = true;
     const id = `seller-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     markPendingSellerSync([id, trimmedName]);
     const prev = latestStateRef.current;
     const cleanedExtraNames = prev.extraNames.filter(
-      (n) => n.trim().toUpperCase() !== trimmedName
+      (n) => n.trim().toUpperCase() !== trimmedName && !(isMyChoiceName(trimmedName) && isMyChoiceName(n))
     );
     applyImmediateState(
       {
@@ -9115,11 +9203,24 @@ export default function App() {
       void deleteSellerPartyCloud(cloudParty).catch(() => {});
     }
     setState((prev) => {
+      const target = prev.sellers.find((s) => s.id === sellerId);
+      if (target && isMyChoiceName(target.name)) {
+        try {
+          window.localStorage.setItem('kk-mychoice-promoted-to-seller:v1', '1');
+        } catch {
+          // Ignore
+        }
+      }
       const remaining = prev.sellers.filter((s) => s.id !== sellerId);
+      const cleanedExtra =
+        target && isMyChoiceName(target.name)
+          ? prev.extraNames.filter((n) => !isMyChoiceName(n))
+          : prev.extraNames;
       writePermanentSellers(remaining, Math.max(Date.now(), lastSavedAtRef.current + 1));
       return {
         ...prev,
         sellers: remaining,
+        extraNames: cleanedExtra,
       };
     });
   };
