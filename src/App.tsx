@@ -9656,10 +9656,6 @@ export default function App() {
     }
   };
 
-  const handleUpdateExtraNames = (extraNames: string[]) => {
-    setState((prev) => ({ ...prev, extraNames }));
-  };
-
   const handleOpenPreview = (
     title: string,
     subtitle: string,
@@ -10299,7 +10295,6 @@ export default function App() {
           state={state}
           onChangeBillingDate={handleChangeDate}
           onUpdateConfig={handleUpdateConfig}
-          onUpdateExtraNames={handleUpdateExtraNames}
           onRestoreSnapshot={handleRestoreSnapshot}
           onArchiveNow={() => performArchiveAndRollover('manual')}
           onOpenArchiveSheet={() => setActiveTab('Archive')}
