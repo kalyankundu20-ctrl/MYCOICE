@@ -268,7 +268,6 @@ export function isExcludedEntryName(name: string, excludedUpperList: string[]): 
     .replace(/\s+/g, ' ');
   if (!clean) return false;
   if (excludedUpperList.some((ex) => ex.replace(/\s+/g, ' ') === clean)) return true;
-  if (isMyChoiceName(clean) && excludedUpperList.some((ex) => isMyChoiceName(ex))) return true;
   return false;
 }
 
@@ -286,14 +285,13 @@ export function processSessionRows(
     .map((n) => n.trim().toUpperCase().replace(/\s+/g, ' '))
     .filter(Boolean);
   const excludedSet = new Set<string>(excludedUpper);
-  const excludeMyChoice = excludedUpper.some((ex) => isMyChoiceName(ex));
   const excludedCache = new Map<string, boolean>();
   const isFastExcluded = (resolved: string): boolean => {
     if (!resolved || excludedUpper.length === 0) return false;
     const cached = excludedCache.get(resolved);
     if (cached !== undefined) return cached;
     const clean = resolved.trim().toUpperCase().replace(/\s+/g, ' ');
-    const res = excludedSet.has(clean) || (excludeMyChoice && isMyChoiceName(clean));
+    const res = excludedSet.has(clean);
     excludedCache.set(resolved, res);
     return res;
   };
@@ -913,7 +911,6 @@ export function generatePrizeAndLimitData(
         const cleanNameUpper = rawResolved.trim().toUpperCase();
         skipName =
           !cleanNameUpper ||
-          isMyChoiceName(cleanNameUpper) ||
           isExcludedEntryName(cleanNameUpper, excludedUpper);
         excludedNameCache.set(rawResolved, skipName);
       }

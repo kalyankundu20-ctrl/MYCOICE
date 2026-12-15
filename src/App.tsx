@@ -669,7 +669,7 @@ function normalizeLoadedState(parsed: Partial<AppState> | null | undefined): App
         const list = Array.isArray(parsed.config?.excludedPrizeNames)
           ? parsed.config.excludedPrizeNames
           : [];
-        return list.some((n) => isMyChoiceName(n)) ? list : ['MY CHOICE', ...list];
+        return list.filter((n) => !isMyChoiceName(n));
       })(),
       autoArchiveDaily: false,
       soundEnabled:
@@ -3114,10 +3114,11 @@ export default function App() {
               typeof agency?.sellerLimitThreshold === 'number' && agency.sellerLimitThreshold >= 1
                 ? agency.sellerLimitThreshold
                 : liveLocal.config.sellerLimitThreshold ?? 20,
-            excludedPrizeNames:
+            excludedPrizeNames: (
               Array.isArray(agency?.excludedPrizeNames) && agency.excludedPrizeNames.length > 0
                 ? agency.excludedPrizeNames
-                : liveLocal.config.excludedPrizeNames,
+                : liveLocal.config.excludedPrizeNames
+            ).filter((n) => !isMyChoiceName(n)),
             itemOptions:
               Array.isArray(agency?.itemOptions) && agency.itemOptions.length > 0
                 ? agency.itemOptions
@@ -3141,11 +3142,14 @@ export default function App() {
           const restoredRecycleBin = unionSnapshots(vault.recycleBin, liveLocal.recycleBin || []);
 
           // Pre-seed agency & private signatures so restoring doesn't bounce redundant writes
+          // (use remote agency's raw excludedPrizeNames so legacy MY CHOICE gets cleaned in Firestore once)
           lastAgencySigRef.current = JSON.stringify({
             date: restoredDate,
             limitThreshold: restoredConfig.limitThreshold,
             sellerLimitThreshold: restoredConfig.sellerLimitThreshold ?? 20,
-            excludedPrizeNames: restoredConfig.excludedPrizeNames,
+            excludedPrizeNames: Array.isArray(agency?.excludedPrizeNames)
+              ? agency.excludedPrizeNames
+              : restoredConfig.excludedPrizeNames,
             itemOptions: restoredConfig.itemOptions,
             winning1PM: restoredWinning['1PM'],
             winning6PM: restoredWinning['6PM'],
@@ -3235,10 +3239,11 @@ export default function App() {
               typeof agency?.sellerLimitThreshold === 'number' && agency.sellerLimitThreshold >= 1
                 ? agency.sellerLimitThreshold
                 : liveLocal.config.sellerLimitThreshold ?? 20,
-            excludedPrizeNames:
+            excludedPrizeNames: (
               Array.isArray(agency?.excludedPrizeNames) && agency.excludedPrizeNames.length > 0
                 ? agency.excludedPrizeNames
-                : liveLocal.config.excludedPrizeNames,
+                : liveLocal.config.excludedPrizeNames
+            ).filter((n) => !isMyChoiceName(n)),
             itemOptions:
               Array.isArray(agency?.itemOptions) && agency.itemOptions.length > 0
                 ? agency.itemOptions
@@ -3263,7 +3268,9 @@ export default function App() {
             date: mergedDate,
             limitThreshold: mergedConfig.limitThreshold,
             sellerLimitThreshold: mergedConfig.sellerLimitThreshold ?? 20,
-            excludedPrizeNames: mergedConfig.excludedPrizeNames,
+            excludedPrizeNames: Array.isArray(agency?.excludedPrizeNames)
+              ? agency.excludedPrizeNames
+              : mergedConfig.excludedPrizeNames,
             itemOptions: mergedConfig.itemOptions,
             winning1PM: mergedWinning['1PM'],
             winning6PM: mergedWinning['6PM'],
@@ -3404,7 +3411,8 @@ export default function App() {
     }
     const agencyDateDrifted = Boolean(cloudAgency.date && state.date && cloudAgency.date !== state.date);
     const agencyThemeDrifted = !cloudAgency.theme || cloudAgency.theme !== resolvedTheme;
-    if (sig === lastAgencySigRef.current && !agencyDateDrifted && !agencyThemeDrifted) return;
+    const agencyExcludedDrifted = (cloudAgency.excludedPrizeNames || []).some((n) => isMyChoiceName(n));
+    if (sig === lastAgencySigRef.current && !agencyDateDrifted && !agencyThemeDrifted && !agencyExcludedDrifted) return;
 
     const timer = window.setTimeout(() => {
       if (
@@ -4299,7 +4307,7 @@ export default function App() {
     const curr = latestStateRef.current;
     if (!curr.date || curr.sellers.length === 0 || curr.history.length === 0) return;
 
-    const visibleCurrSellers = curr.sellers.filter((s) => !isMyChoiceName(s.name));
+    const visibleCurrSellers = curr.sellers;
     if (visibleCurrSellers.length === 0) return;
 
     const allZeroBalances = visibleCurrSellers.every(
@@ -4335,7 +4343,7 @@ export default function App() {
     if (summaries.length > 0) {
       for (const sum of summaries) {
         const up = String(sum.name || '').trim().toUpperCase();
-        if (up && !isMyChoiceName(up) && Number.isFinite(sum.total)) {
+        if (up && Number.isFinite(sum.total)) {
           closingTotalsByUpper.set(up, round2(sum.total));
         }
       }
@@ -4349,7 +4357,7 @@ export default function App() {
         prevSnap.winningRaw || { '1PM': '', '6PM': '', '8PM': '' }
       );
       const snapPrizes = generatePrizeAndLimitData(snapComps, snapWin, curr.config);
-      const snapVisible = prevSnap.sellers.filter((s) => !isMyChoiceName(s.name));
+      const snapVisible = prevSnap.sellers;
       const snapBills = computeSellerBills(snapVisible, snapComps, snapPrizes.prizeList, prevSnap.date);
       for (const b of snapBills) {
         const up = String(b.name || '').trim().toUpperCase();
@@ -4371,7 +4379,6 @@ export default function App() {
     }
 
     const carriedSellers: Seller[] = curr.sellers.map((s) => {
-      if (isMyChoiceName(s.name)) return s;
       const up = s.name.trim().toUpperCase();
       if (!closingTotalsByUpper.has(up)) return s;
       const net = round2(closingTotalsByUpper.get(up) || 0);
@@ -4466,7 +4473,6 @@ export default function App() {
     const knownNames = new Set(directParties.map((p) => p.name.trim().toUpperCase()));
     const hasUnsyncedNewSeller = state.sellers.some(
       (s) =>
-        !isMyChoiceName(s.name) &&
         !knownIds.has(makePartyIdFromSeller(s)) &&
         !knownNames.has(s.name.trim().toUpperCase())
     );
@@ -6520,20 +6526,15 @@ export default function App() {
     [hasParsedWinning, deferredSessionComputations, parsedWinning, state.config]
   );
 
-  const visibleSellersForBill = useMemo(
-    () => state.sellers.filter((s) => !isMyChoiceName(s.name)),
-    [state.sellers]
-  );
-
   const sellerBills = useMemo(
     () =>
       computeSellerBills(
-        visibleSellersForBill,
+        state.sellers,
         deferredSessionComputations,
         prizeList,
         state.date
       ),
-    [visibleSellersForBill, deferredSessionComputations, prizeList, state.date]
+    [state.sellers, deferredSessionComputations, prizeList, state.date]
   );
 
   const availableNames = useMemo(() => {
@@ -6541,9 +6542,6 @@ export default function App() {
       ...state.sellers.map((s) => s.name.trim().toUpperCase()),
       ...state.extraNames.map((n) => n.trim().toUpperCase()),
     ].filter(Boolean);
-    if (!names.some((n) => isMyChoiceName(n))) {
-      names.push('MY CHOICE');
-    }
     return Array.from(new Set(names));
   }, [state.sellers, state.extraNames]);
 
@@ -6670,7 +6668,7 @@ export default function App() {
       };
       const winMap = parseWinningNumbers(curState.winningRaw);
       const pData = generatePrizeAndLimitData(comps, winMap, curState.config);
-      const visibleSnapSellers = (curState.sellers || []).filter((s) => !isMyChoiceName(s.name));
+      const visibleSnapSellers = curState.sellers || [];
       const bills = computeSellerBills(visibleSnapSellers, comps, pData.prizeList, curState.date);
       const totalSold = round2(bills.reduce((a, b) => a + b.sold, 0));
       const totalBill = round2(bills.reduce((a, b) => a + b.bill, 0));
@@ -6840,7 +6838,7 @@ export default function App() {
 
       // Finally cascade carried-forward Due/Joma into Current Day (liveDate) sellers without touching live entries
       const baseLiveSellers = mode.liveOriginalSellers || mode.liveBackup.sellers || [];
-      const liveVisibleSellers = baseLiveSellers.filter((s) => !isMyChoiceName(s.name));
+      const liveVisibleSellers = baseLiveSellers;
       const liveAllZero =
         liveVisibleSellers.length > 0 &&
         liveVisibleSellers.every(
@@ -7699,7 +7697,7 @@ export default function App() {
       ? generatePrizeAndLimitData(closedComps, closedParsedWinning, closedConfig)
       : { prizeList: [], limitPrizeGroups: [], limitGrandTotal: 0 };
     const closedPrizeList = closedPrizeData.prizeList;
-    const closedVisibleSellers = curr.sellers.filter((s) => !isMyChoiceName(s.name));
+    const closedVisibleSellers = curr.sellers;
     const closedSellerBills = computeSellerBills(
       closedVisibleSellers,
       closedComps,
@@ -9093,25 +9091,18 @@ export default function App() {
   const handleAddSeller = (seller: Omit<Seller, 'id'>) => {
     const trimmedName = seller.name.trim().toUpperCase();
     if (!trimmedName) return;
-    if (isMyChoiceName(trimmedName)) {
-      setState((prev) => {
-        const hasInExtra = prev.extraNames.some((n) => isMyChoiceName(n));
-        return {
-          ...prev,
-          extraNames: hasInExtra ? prev.extraNames : [...prev.extraNames, trimmedName],
-        };
-      });
-      showToast(`${trimmedName} saved for 1PM / 6PM / 8PM sheets (hidden on Bill)`);
-      return;
-    }
     hasLocalSellerMutationRef.current = true;
     const id = `seller-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     markPendingSellerSync([id, trimmedName]);
     const prev = latestStateRef.current;
+    const cleanedExtraNames = prev.extraNames.filter(
+      (n) => n.trim().toUpperCase() !== trimmedName
+    );
     applyImmediateState(
       {
         ...prev,
         sellers: [...prev.sellers, { ...seller, name: trimmedName, id }],
+        extraNames: cleanedExtraNames,
       },
       true
     );
@@ -10227,7 +10218,7 @@ export default function App() {
           adminEmail={authUser?.email || null}
           cloudBusy={cloudBusy}
           cloudError={cloudError}
-          sellers={visibleSellersForBill}
+          sellers={state.sellers}
           allCloudParties={cloudParties}
           partiesBySellerId={partiesBySellerId}
           privatesByPartyId={privatesByPartyId}

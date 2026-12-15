@@ -1,7 +1,7 @@
 import { AlertTriangle, ArrowUpRight, Check, Copy, ExternalLink, Eye, EyeOff, FileText, Loader2, Plus, RotateCcw, Send, ShieldAlert, Table2, Trash2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { DEFAULT_LIMIT_WHATSAPP, formatDateDDMMYYYY, formatINR, formatLimitGroup, isMyChoiceName, round2 } from '../engine/calculations';
+import { DEFAULT_LIMIT_WHATSAPP, formatDateDDMMYYYY, formatINR, formatLimitGroup, round2 } from '../engine/calculations';
 import {
   LimitBillState,
   LimitPrizeSessionGroup,
@@ -189,10 +189,7 @@ export const SellerBillView = memo(function SellerBillView({
     }
   };
 
-  const visibleBills = useMemo(
-    () => bills.filter((b) => !isMyChoiceName(b.name)),
-    [bills]
-  );
+  const visibleBills = bills;
 
   // Per-session sent limit history for Bill tab `Limit >20` so new entries send separately
   const [sentBillLimitBySession, setSentBillLimitBySession] = useState<

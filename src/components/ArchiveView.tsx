@@ -20,7 +20,6 @@ import { useMemo, useState } from 'react';
 import {
   formatDateDDMMYYYY,
   formatINR,
-  isMyChoiceName,
   normalizePhone,
   round2,
 } from '../engine/calculations';
@@ -119,7 +118,7 @@ export function ArchiveView({
   const allReportSellerOptions = useMemo(() => {
     const totalsByUpper = new Map<string, { label: string; latestTotal: number }>();
     for (const snap of snapshots) {
-      const list = (snap.sellerSummaries || []).filter((s) => !isMyChoiceName(s.name));
+      const list = snap.sellerSummaries || [];
       for (const s of list) {
         const up = s.name.trim().toUpperCase();
         if (!up) continue;
@@ -157,7 +156,7 @@ export function ArchiveView({
     nameFilterSet: Set<string> | null
   ) => {
     return snaps.map((snap) => {
-      const summaries = (snap.sellerSummaries || []).filter((s) => !isMyChoiceName(s.name));
+      const summaries = snap.sellerSummaries || [];
       const matched = summaries.filter(
         (s) => nameFilterSet === null || nameFilterSet.has(s.name.trim().toUpperCase())
       );
@@ -168,7 +167,6 @@ export function ArchiveView({
       let allP6 = 0;
       let allP8 = 0;
       for (const p of snap.prizeList || []) {
-        if (isMyChoiceName(p.name)) continue;
         const up = String(p.name || '').trim().toUpperCase();
         const amt = Number(p.total) || 0;
         if (p.time === '1PM') allP1 += amt;
@@ -1213,9 +1211,7 @@ export function ArchiveView({
         <div className="space-y-3">
           {snapshots.map((snap) => {
             const isExpanded = expandedId === snap.id;
-            const sellerSummaries = (snap.sellerSummaries || []).filter(
-              (s) => !isMyChoiceName(s.name)
-            );
+            const sellerSummaries = snap.sellerSummaries || [];
             const prizeList = snap.prizeList || [];
             const limitGroups = snap.limitPrizeGroups || [];
             const overLimits = snap.overLimitTotals || { '1PM': 0, '6PM': 0, '8PM': 0 };

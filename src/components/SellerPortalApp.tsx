@@ -28,6 +28,7 @@ import {
   formatDateDDMMYYYY,
   formatINR,
   generatePrizeAndLimitData,
+  isMyChoiceName,
   parseWinningNumbers,
   processSessionRows,
   round2,
@@ -1711,10 +1712,11 @@ export function SellerPortalApp({
       limitThreshold: sellerLimit,
       sellerLimitThreshold: sellerLimit,
       disableOver10Watch: true,
-      excludedPrizeNames:
+      excludedPrizeNames: (
         agency?.excludedPrizeNames && agency.excludedPrizeNames.length > 0
           ? agency.excludedPrizeNames
-          : base.excludedPrizeNames,
+          : base.excludedPrizeNames
+      ).filter((n) => !isMyChoiceName(n)),
       itemOptions:
         agency?.itemOptions && agency.itemOptions.length > 0
           ? agency.itemOptions

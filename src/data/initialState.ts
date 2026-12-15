@@ -33,7 +33,7 @@ export function createEmptyAppState(): AppState {
       limitThreshold: 10,
       sellerLimitThreshold: 20,
       whatsappNumber: '918918692554',
-      excludedPrizeNames: ['MY CHOICE'],
+      excludedPrizeNames: [],
       sheetPrefixMap: {
         '1PM': 'M',
         '6PM': 'D',
@@ -61,7 +61,7 @@ export function createEmptyAppState(): AppState {
       whatsappVersion: 1,
     },
     sellers: [],
-    extraNames: ['MY CHOICE'],
+    extraNames: [],
     entries: {
       '1PM': createBlankRows(1),
       '6PM': createBlankRows(1),

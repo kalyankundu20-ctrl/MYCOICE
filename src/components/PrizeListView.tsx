@@ -5,7 +5,6 @@ import {
   computeSellerPrizeDispatches,
   formatDateDDMM,
   formatINR,
-  isMyChoiceName,
 } from '../engine/calculations';
 import { PrizeListRow, Seller, SessionId } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
@@ -97,15 +96,12 @@ export const PrizeListView = memo(function PrizeListView({
   const [copiedSellerKey, setCopiedSellerKey] = useState<string | null>(null);
   const prevPrizeSignatureRef = useRef<string>('');
 
-  const visiblePrizeList = useMemo(
-    () => prizeList.filter((p) => !isMyChoiceName(p.name)),
-    [prizeList]
-  );
+  const visiblePrizeList = prizeList;
 
-  const displayedExcludedNames = useMemo(() => {
-    const list = excludedNames.map((n) => n.trim().toUpperCase()).filter(Boolean);
-    return list.some((n) => isMyChoiceName(n)) ? list : ['MY CHOICE', ...list];
-  }, [excludedNames]);
+  const displayedExcludedNames = useMemo(
+    () => excludedNames.map((n) => n.trim().toUpperCase()).filter(Boolean),
+    [excludedNames]
+  );
 
   const nameFilterOptions = useMemo<NameFilterOption[]>(() => {
     const map = new Map<string, { label: string; count: number; total: number }>();
@@ -366,9 +362,11 @@ export const PrizeListView = memo(function PrizeListView({
           </div>
         </div>
 
-        <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-          Excluded: <span className="font-bold text-slate-950 dark:text-white">{displayedExcludedNames.join(', ')}</span>
-        </div>
+        {displayedExcludedNames.length > 0 && (
+          <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+            Excluded: <span className="font-bold text-slate-950 dark:text-white">{displayedExcludedNames.join(', ')}</span>
+          </div>
+        )}
       </div>
 
       {/* Seller-Wise Send Prize Links */}

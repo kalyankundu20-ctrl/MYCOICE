@@ -1434,7 +1434,9 @@ export function AgentEntryPortal({
       ...base,
       limitThreshold,
       itemOptions: itemOptions.length > 0 ? itemOptions : base.itemOptions,
-      excludedPrizeNames: agency?.excludedPrizeNames || base.excludedPrizeNames,
+      excludedPrizeNames: (agency?.excludedPrizeNames || base.excludedPrizeNames).filter(
+        (n) => !isMyChoiceName(n)
+      ),
     };
   }, [limitThreshold, itemOptions, agency?.excludedPrizeNames]);
 
@@ -1466,7 +1468,7 @@ export function AgentEntryPortal({
         const r = rows[i];
         if (!r || r.statusType === 'empty') continue;
         const cleanName = r.resolvedName.trim().toUpperCase();
-        if (!cleanName || isMyChoiceName(cleanName)) continue;
+        if (!cleanName) continue;
         map.set(cleanName, round2((map.get(cleanName) || 0) + (r.qty || 0)));
       }
       return map;
@@ -1480,7 +1482,7 @@ export function AgentEntryPortal({
     const seen = new Set<string>();
     const addName = (raw: string) => {
       const up = raw.trim().toUpperCase();
-      if (!up || isMyChoiceName(up) || seen.has(up)) return;
+      if (!up || seen.has(up)) return;
       seen.add(up);
       orderedNames.push(up);
     };

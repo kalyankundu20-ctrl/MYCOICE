@@ -740,7 +740,7 @@ export function SettingsDrawer({
                   <input
                     type="text"
                     value={state.config.excludedPrizeNames.join(', ')}
-                    placeholder="e.g. MY CHOICE"
+                    placeholder="Optional (comma separated)"
                     onChange={(e) =>
                       onUpdateConfig({
                         excludedPrizeNames: e.target.value
@@ -760,7 +760,7 @@ export function SettingsDrawer({
                   <input
                     type="text"
                     value={state.extraNames.join(', ')}
-                    placeholder="e.g. MY CHOICE"
+                    placeholder="Optional (comma separated)"
                     onChange={(e) =>
                       onUpdateExtraNames(
                         e.target.value
