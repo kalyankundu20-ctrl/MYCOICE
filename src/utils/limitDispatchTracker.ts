@@ -497,7 +497,8 @@ export function computeIncrementalSessionLimit(
     waLines.push(`Total ${newTotal}`);
   }
   const waMessage = waLines.join('\n');
-  const waBase = computation.waUrl ? computation.waUrl.split('?')[0] : '';
+  const waBase =
+    computation.waBaseUrl || (computation.waUrl ? computation.waUrl.split('?')[0] : '');
   const waUrl =
     newTotal > 0 && waBase
       ? `${waBase}?text=${encodeURIComponent(waMessage)}`

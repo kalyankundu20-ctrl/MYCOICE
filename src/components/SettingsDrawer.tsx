@@ -637,7 +637,7 @@ export function SettingsDrawer({
 
                 <label className="block space-y-1">
                   <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Agency WhatsApp Number (for Send limit &amp; Send prize)
+                    Agency WhatsApp Number (for Send limit, Limit Bill &amp; Send prize)
                   </span>
                   <input
                     type="text"

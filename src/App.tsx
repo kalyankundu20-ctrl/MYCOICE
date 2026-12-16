@@ -10004,6 +10004,7 @@ export default function App() {
           parsedWinning={parsedWinning}
           limitBill={state.limitBill || { rate: 10.3, joma: 0, due: 0 }}
           onUpdateLimitBill={handleUpdateLimitBill}
+          agencyWhatsappNumber={state.config.whatsappNumber}
           onOpenSession={(sid) => {
             AppSounds.tap();
             setActiveTab(sid);

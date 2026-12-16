@@ -1,7 +1,14 @@
 import { AlertTriangle, ArrowUpRight, Check, Copy, ExternalLink, Eye, EyeOff, FileText, Loader2, Plus, RotateCcw, Send, ShieldAlert, Table2, Trash2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { DEFAULT_LIMIT_WHATSAPP, formatDateDDMMYYYY, formatINR, formatLimitGroup, round2 } from '../engine/calculations';
+import {
+  DEFAULT_LIMIT_WHATSAPP,
+  formatDateDDMMYYYY,
+  formatINR,
+  formatLimitGroup,
+  normalizePhone,
+  round2,
+} from '../engine/calculations';
 import {
   LimitBillState,
   LimitPrizeSessionGroup,
@@ -82,6 +89,7 @@ interface SellerBillViewProps {
   parsedWinning?: Record<SessionId, ParsedWinningNumber[]>;
   limitBill?: LimitBillState;
   onUpdateLimitBill?: (patch: Partial<LimitBillState>) => void;
+  agencyWhatsappNumber?: string;
   onOpenSession?: (sessionId: SessionId) => void;
 }
 
@@ -99,6 +107,7 @@ export const SellerBillView = memo(function SellerBillView({
   parsedWinning,
   limitBill,
   onUpdateLimitBill,
+  agencyWhatsappNumber,
   onOpenSession,
 }: SellerBillViewProps) {
   const [viewMode, setViewMode] = useState<'all' | 'limit'>('all');
@@ -342,8 +351,9 @@ export const SellerBillView = memo(function SellerBillView({
         }
       }
 
+      const limitWaPhone = normalizePhone(agencyWhatsappNumber || '') || DEFAULT_LIMIT_WHATSAPP;
       const sessionWaMessage = sWaLines.join('\n');
-      const sessionWaUrl = `https://wa.me/${DEFAULT_LIMIT_WHATSAPP}?text=${encodeURIComponent(sessionWaMessage)}`;
+      const sessionWaUrl = `https://wa.me/${limitWaPhone}?text=${encodeURIComponent(sessionWaMessage)}`;
 
       return {
         ...summary,
@@ -429,8 +439,9 @@ export const SellerBillView = memo(function SellerBillView({
       }
     }
 
+    const limitWaPhone = normalizePhone(agencyWhatsappNumber || '') || DEFAULT_LIMIT_WHATSAPP;
     const waMessage = waLines.join('\n');
-    const waUrl = `https://wa.me/${DEFAULT_LIMIT_WHATSAPP}?text=${encodeURIComponent(waMessage)}`;
+    const waUrl = `https://wa.me/${limitWaPhone}?text=${encodeURIComponent(waMessage)}`;
 
     return {
       sessions,
@@ -456,6 +467,7 @@ export const SellerBillView = memo(function SellerBillView({
     manualLimitBySession,
     parsedWinning,
     limitBill,
+    agencyWhatsappNumber,
   ]);
 
   const markBillSessionLimitSent = useCallback(
@@ -518,8 +530,12 @@ export const SellerBillView = memo(function SellerBillView({
         waLines.push(`Total ${filteredTotal}`);
       }
       const waMessage = waLines.join('\n');
+      const fallbackLimitWaPhone =
+        normalizePhone(agencyWhatsappNumber || '') || DEFAULT_LIMIT_WHATSAPP;
       const waBase =
-        comp?.waBaseUrl || (comp?.waUrl ? comp.waUrl.split('?')[0] : '');
+        comp?.waBaseUrl ||
+        (comp?.waUrl ? comp.waUrl.split('?')[0] : '') ||
+        `https://wa.me/${fallbackLimitWaPhone}`;
       const waUrl =
         filteredTotal > 0 && waBase
           ? `${waBase}?text=${encodeURIComponent(waMessage)}`
@@ -559,7 +575,7 @@ export const SellerBillView = memo(function SellerBillView({
       totalNumbers,
       combinedCopyText,
     };
-  }, [sessionComputations, sentBillLimitBySession]);
+  }, [sessionComputations, sentBillLimitBySession, agencyWhatsappNumber]);
 
   // Follow exact Master IST cutoff times (1PM: 12:57 PM, 6PM: 5:57 PM, 8PM: 7:57 PM)
   // so All Cols button shows the current active session's Limit >20 live count
