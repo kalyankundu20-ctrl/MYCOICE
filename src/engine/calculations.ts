@@ -765,6 +765,7 @@ export function getSellerPrizeRates(rankStr: string, sellerName: string): {
   const isHeroSeller = compactName === 'HERO' || compactName === 'HEEO';
   const isSpecialSeller =
     compactName === 'TAPAN' ||
+    compactName === 'RIJU' ||
     compactName === 'SONU' ||
     compactName === 'ROHIT' ||
     isHeroSeller;
@@ -867,22 +868,23 @@ export function generatePrizeAndLimitData(
     const sessionSellerOrder: string[] = [];
     const sessionSellerMap = new Map<string, PrizeListRow[]>();
     const excludedNameCache = new Map<string, boolean>();
-    // Track TAPAN's cumulative SVC-eligible items per same winning number within this session (capped at 10)
-    const tapanSvcUsedByNumber = new Map<string, number>();
+    // Track TAPAN & RIJU cumulative SVC-eligible items per seller + winning number within this session (capped at 10 each)
+    const cappedSvcUsedBySellerNumber = new Map<string, number>();
 
     const computeRowSvc = (
       rankStr: string,
       sellerName: string,
-      isTapan: boolean,
+      cappedSellerKey: string | null,
       numStr: string,
       itemVal: number
     ): number => {
-      if (!isTapan) {
+      if (!cappedSellerKey) {
         return computeSellerSvc(rankStr, sellerName, itemVal);
       }
-      const alreadyUsed = tapanSvcUsedByNumber.get(numStr) || 0;
+      const capKey = `${cappedSellerKey}::${numStr}`;
+      const alreadyUsed = cappedSvcUsedBySellerNumber.get(capKey) || 0;
       const svc = computeSellerSvc(rankStr, sellerName, itemVal, alreadyUsed);
-      tapanSvcUsedByNumber.set(numStr, alreadyUsed + itemVal);
+      cappedSvcUsedBySellerNumber.set(capKey, alreadyUsed + itemVal);
       return svc;
     };
 
@@ -916,11 +918,11 @@ export function generatePrizeAndLimitData(
       }
       if (skipName) continue;
 
-      const isTapan =
-        rawResolved
-          .trim()
-          .toUpperCase()
-          .replace(/[^A-Z0-9]/g, '') === 'TAPAN';
+      const compactSeller = rawResolved
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '');
+      const cappedSellerKey = compactSeller === 'TAPAN' ? compactSeller : null;
       const itemUpper = row.item.trim().toUpperCase();
       const itemVal = row.itemMultiplier;
       const startInt = row.startNumInt;
@@ -933,7 +935,7 @@ export function generatePrizeAndLimitData(
           const rates = getSellerPrizeRates(winObj.rank, rawResolved);
           const prize = round2(rates.prize * itemVal);
           const vc = round2(rates.vc * itemVal);
-          const svc = computeRowSvc(winObj.rank, rawResolved, isTapan, numStr, itemVal);
+          const svc = computeRowSvc(winObj.rank, rawResolved, cappedSellerKey, numStr, itemVal);
           pushSessionPrizeRow({
             id: `${sessionId}-${row.id}-${numStr}-${winObj.rank}`,
             time: sessionId,
@@ -961,7 +963,7 @@ export function generatePrizeAndLimitData(
               const rates = getSellerPrizeRates(winObj.rank, rawResolved);
               const prize = round2(rates.prize * itemVal);
               const vc = round2(rates.vc * itemVal);
-              const svc = computeRowSvc(winObj.rank, rawResolved, isTapan, numStr, itemVal);
+              const svc = computeRowSvc(winObj.rank, rawResolved, cappedSellerKey, numStr, itemVal);
               pushSessionPrizeRow({
                 id: `${sessionId}-${row.id}-${numStr}-${winObj.rank}`,
                 time: sessionId,
@@ -988,7 +990,7 @@ export function generatePrizeAndLimitData(
                 const rates = getSellerPrizeRates(winObj.rank, rawResolved);
                 const prize = round2(rates.prize * itemVal);
                 const vc = round2(rates.vc * itemVal);
-                const svc = computeRowSvc(winObj.rank, rawResolved, isTapan, numStr, itemVal);
+                const svc = computeRowSvc(winObj.rank, rawResolved, cappedSellerKey, numStr, itemVal);
                 pushSessionPrizeRow({
                   id: `${sessionId}-${row.id}-${numStr}-${winObj.rank}`,
                   time: sessionId,
