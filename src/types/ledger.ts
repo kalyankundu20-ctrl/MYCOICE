@@ -115,6 +115,7 @@ export interface LimitPrizeRow {
   excessQty: number;
   prize: number;
   vc: number;
+  svc?: number;
   total: number;
   sellers?: OverLimitSellerShare[];
 }

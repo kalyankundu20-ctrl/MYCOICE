@@ -296,6 +296,7 @@ export interface SentLimitPrizeMatch {
   countedQty: number;
   prize: number;
   vc: number;
+  svc: number;
   total: number;
 }
 
@@ -357,7 +358,8 @@ export function computeSentLimitPrizes(
         const rates = getLimitPrizeRates(winObj.rank);
         const prizeAmt = round2(rates.prize * countedQty);
         const vcAmt = round2(rates.vc * countedQty);
-        const totalAmt = round2(prizeAmt + vcAmt);
+        const svcAmt = round2(rates.svc * countedQty);
+        const totalAmt = round2(prizeAmt + vcAmt + svcAmt);
         total += totalAmt;
         matches.push({
           number: numStr,
@@ -366,6 +368,7 @@ export function computeSentLimitPrizes(
           countedQty,
           prize: prizeAmt,
           vc: vcAmt,
+          svc: svcAmt,
           total: totalAmt,
         });
       }
@@ -378,7 +381,8 @@ export function computeSentLimitPrizes(
         const rates = getLimitPrizeRates(winObj.rank);
         const prizeAmt = round2(rates.prize * countedQty);
         const vcAmt = round2(rates.vc * countedQty);
-        const totalAmt = round2(prizeAmt + vcAmt);
+        const svcAmt = round2(rates.svc * countedQty);
+        const totalAmt = round2(prizeAmt + vcAmt + svcAmt);
         total += totalAmt;
         matches.push({
           number: numStr,
@@ -387,6 +391,7 @@ export function computeSentLimitPrizes(
           countedQty,
           prize: prizeAmt,
           vc: vcAmt,
+          svc: svcAmt,
           total: totalAmt,
         });
       }
@@ -919,7 +924,8 @@ export function computeManualLimitPrizes(
           const rates = getLimitPrizeRates(winObj.rank);
           const prizeAmt = round2(rates.prize * qty);
           const vcAmt = round2(rates.vc * qty);
-          const totalAmt = round2(prizeAmt + vcAmt);
+          const svcAmt = round2(rates.svc * qty);
+          const totalAmt = round2(prizeAmt + vcAmt + svcAmt);
           total += totalAmt;
           matches.push({
             number: numStr,
@@ -928,6 +934,7 @@ export function computeManualLimitPrizes(
             countedQty: qty,
             prize: prizeAmt,
             vc: vcAmt,
+            svc: svcAmt,
             total: totalAmt,
           });
         }
@@ -940,7 +947,8 @@ export function computeManualLimitPrizes(
           const rates = getLimitPrizeRates(winObj.rank);
           const prizeAmt = round2(rates.prize * qty);
           const vcAmt = round2(rates.vc * qty);
-          const totalAmt = round2(prizeAmt + vcAmt);
+          const svcAmt = round2(rates.svc * qty);
+          const totalAmt = round2(prizeAmt + vcAmt + svcAmt);
           total += totalAmt;
           matches.push({
             number: numStr,
@@ -949,6 +957,7 @@ export function computeManualLimitPrizes(
             countedQty: qty,
             prize: prizeAmt,
             vc: vcAmt,
+            svc: svcAmt,
             total: totalAmt,
           });
         }

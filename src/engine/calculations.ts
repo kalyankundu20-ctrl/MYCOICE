@@ -809,14 +809,14 @@ export function computeSellerSvc(
   return round2(rates.svc * itemMultiplier);
 }
 
-export function getLimitPrizeRates(rankStr: string): { prize: number; vc: number } {
+export function getLimitPrizeRates(rankStr: string): { prize: number; vc: number; svc: number } {
   const r = String(rankStr || '').toLowerCase();
-  if (r.includes('1')) return { prize: 25000, vc: 2000 };
-  if (r.includes('2')) return { prize: 20000, vc: 2000 };
-  if (r.includes('3')) return { prize: 2000, vc: 200 };
-  if (r.includes('4')) return { prize: 700, vc: 150 };
-  if (r.includes('5')) return { prize: 300, vc: 70 };
-  return { prize: 0, vc: 0 };
+  if (r.includes('1')) return { prize: 25000, vc: 2000, svc: 400 };
+  if (r.includes('2')) return { prize: 20000, vc: 2000, svc: 400 };
+  if (r.includes('3')) return { prize: 2000, vc: 200, svc: 40 };
+  if (r.includes('4')) return { prize: 700, vc: 150, svc: 20 };
+  if (r.includes('5')) return { prize: 300, vc: 70, svc: 10 };
+  return { prize: 0, vc: 0, svc: 0 };
 }
 
 /**
@@ -1036,7 +1036,8 @@ export function generatePrizeAndLimitData(
           const rates = getLimitPrizeRates(winObj.rank);
           const prizeAmt = round2(rates.prize * excessQty);
           const vcAmt = round2(rates.vc * excessQty);
-          const totalAmt = round2(prizeAmt + vcAmt);
+          const svcAmt = round2(rates.svc * excessQty);
+          const totalAmt = round2(prizeAmt + vcAmt + svcAmt);
           const numFormatted = pad5(numInt);
 
           sessionTotal += totalAmt;
@@ -1049,6 +1050,7 @@ export function generatePrizeAndLimitData(
             excessQty,
             prize: prizeAmt,
             vc: vcAmt,
+            svc: svcAmt,
             total: totalAmt,
             sellers,
           });
@@ -1066,7 +1068,8 @@ export function generatePrizeAndLimitData(
           const rates = getLimitPrizeRates(winObj.rank);
           const prizeAmt = round2(rates.prize * excessQty);
           const vcAmt = round2(rates.vc * excessQty);
-          const totalAmt = round2(prizeAmt + vcAmt);
+          const svcAmt = round2(rates.svc * excessQty);
+          const totalAmt = round2(prizeAmt + vcAmt + svcAmt);
           const numFormatted = pad5(numInt);
 
           sessionTotal += totalAmt;
@@ -1079,6 +1082,7 @@ export function generatePrizeAndLimitData(
             excessQty,
             prize: prizeAmt,
             vc: vcAmt,
+            svc: svcAmt,
             total: totalAmt,
             sellers,
           });
