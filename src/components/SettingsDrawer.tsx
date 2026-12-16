@@ -12,7 +12,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   checkLiveFirestoreQuotaStatus,
   detectFirestoreQuotaType,
@@ -92,11 +92,13 @@ export function SettingsDrawer({
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [liveProbe, setLiveProbe] = useState<LiveFirestoreQuotaProbe | null>(null);
   const [checkingLive, setCheckingLive] = useState(false);
+  const lastAutoProbeAtRef = useRef<number>(0);
 
   const runLiveQuotaCheck = useCallback(async () => {
     setCheckingLive(true);
     try {
       const result = await checkLiveFirestoreQuotaStatus();
+      lastAutoProbeAtRef.current = Date.now();
       setLiveProbe(result);
       setUsage(getFirestoreDailyUsage());
       setNowTick(Date.now());
@@ -112,7 +114,9 @@ export function SettingsDrawer({
       setNowTick(Date.now());
     });
     setNowTick(Date.now());
-    void runLiveQuotaCheck();
+    if (Date.now() - lastAutoProbeAtRef.current >= 60_000) {
+      void runLiveQuotaCheck();
+    }
     const timer = window.setInterval(() => setNowTick(Date.now()), 2_000);
     return () => {
       unsub();

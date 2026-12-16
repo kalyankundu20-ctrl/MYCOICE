@@ -2941,6 +2941,13 @@ export async function recordPartyAppOpen(
   const cleanAgency = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
   const cleanParty = sanitizeId(partyId, '');
   if (!cleanParty || !auth.currentUser) return;
+  const throttleKey = `kk-party-open-ts:v1:${cleanAgency}:${cleanParty}`;
+  try {
+    const lastTs = Number(window.localStorage.getItem(throttleKey) || '0') || 0;
+    if (lastTs > 0 && Date.now() - lastTs < 60 * 60 * 1000) return;
+  } catch {
+    // Ignore storage access errors
+  }
   const safeCount = Math.max(1, Math.min(1_000_000, Math.floor(Number(nextOpenCount) || 1)));
   try {
     await updateDoc(doc(db, 'agencies', cleanAgency, 'parties', cleanParty), {
@@ -2949,6 +2956,11 @@ export async function recordPartyAppOpen(
       updatedAt: serverTimestamp(),
     });
     recordFirestoreWriteUnits(768, 1, 'presence');
+    try {
+      window.localStorage.setItem(throttleKey, String(Date.now()));
+    } catch {
+      // Ignore storage quota errors
+    }
   } catch (err) {
     if (isFirestoreQuotaExceededError(err)) {
       markFirestoreQuotaExceeded();
@@ -3761,26 +3773,99 @@ export function subscribeMasterSubChain(
 
   // Signed-in Master / Sub-Master live multi-level listeners (Ultra-Low-Read):
   // 1. Subscribe to direct parties FIRST (`parentMasterId == masterPartyId`).
-  // 2. Only attach `deepParties` & `deepSheets` (`ancestorMasterIds array-contains`) when at least
-  //    one direct sub-party has `role === 'master'` (regular sellers cannot have L3+ downline, so
-  //    skipping redundant ancestor listeners eliminates 50% of all Master party & sheet Read Units!).
-  // 3. Only attach `partyPrivate` & `sheets` listeners once at least 1 Sub-Seller exists, and use
-  //    a single primary `partyPrivate` query (`parentMasterId`) with UID fallback only on error.
+  // 2. Replace always-on `partyPrivate` onSnapshot with localStorage-cached one-shot `getDocsLite`
+  //    (refreshed automatically only when an unknown sub-seller partyId appears — 0 reads on reloads!).
+  // 3. Attach `deepParties` & `deepSheets` (`ancestorMasterIds array-contains`) ONLY when at least
+  //    one direct sub-party has `role === 'master'`. When all direct sub-parties already carry
+  //    `ancestorMasterIds`, detach redundant `unsubDirectSheets` so L2 sheets are NOT read TWICE!
   const directPartyMap = new Map<string, CloudPartyDoc>();
   const deepPartyMap = new Map<string, CloudPartyDoc>();
   const directSheetMap = new Map<string, CloudPartySheetDoc>();
   const deepSheetMap = new Map<string, CloudPartySheetDoc>();
   const privMap = new Map<string, CloudPartyPrivateDoc>();
+  const privCacheKey = `kk-master-privates-cache:v1:${agencyId}:${masterPartyId}`;
 
+  let cancelled = false;
   let childListenersActive = false;
   let deepListenersActive = false;
-  let unsubPrivates: Unsubscribe | null = null;
+  let privatesLoadedOnce = false;
+  let privatesFetchInFlight = false;
   let unsubDirectSheets: Unsubscribe | null = null;
   let unsubDeepParties: Unsubscribe | null = null;
   let unsubDeepSheets: Unsubscribe | null = null;
 
   const emitPrivates = () => {
     callbacks.onSubPrivates(Array.from(privMap.values()));
+  };
+
+  // Instant 0-read hydration of sub-seller mobiles/loginIds from localStorage
+  try {
+    const rawCached = window.localStorage.getItem(privCacheKey);
+    if (rawCached) {
+      const parsed = JSON.parse(rawCached) as CloudPartyPrivateDoc[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        parsed.forEach((pr) => {
+          if (pr?.partyId) privMap.set(pr.partyId, pr);
+        });
+        privatesLoadedOnce = true;
+        emitPrivates();
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+
+  const fetchSubPrivatesOnce = async () => {
+    if (cancelled || privatesFetchInFlight || isFirestoreQuotaCooldownActive()) return;
+    privatesFetchInFlight = true;
+    try {
+      let snap;
+      try {
+        snap = await withNetworkTimeout(
+          getDocsLite(
+            queryLite(
+              collectionLite(dbLite, 'agencies', agencyId, 'partyPrivate'),
+              whereLite('parentMasterId', '==', masterPartyId)
+            )
+          ),
+          10000
+        );
+      } catch {
+        snap = await withNetworkTimeout(
+          getDocsLite(
+            queryLite(
+              collectionLite(dbLite, 'agencies', agencyId, 'partyPrivate'),
+              whereLite('parentMasterUid', '==', queryUid)
+            )
+          ),
+          10000
+        );
+      }
+      if (cancelled) return;
+      privMap.clear();
+      const list: CloudPartyPrivateDoc[] = [];
+      snap.docs.forEach((d) => {
+        const pr = d.data() as CloudPartyPrivateDoc;
+        if (pr?.partyId) {
+          privMap.set(pr.partyId, pr);
+          list.push(pr);
+        }
+      });
+      if (snap.docs.length > 0) {
+        recordFirestoreReadUnits(snap.docs.length * 600, snap.docs.length, 'agency');
+      }
+      privatesLoadedOnce = true;
+      emitPrivates();
+      try {
+        window.localStorage.setItem(privCacheKey, JSON.stringify(list));
+      } catch {
+        // Ignore storage quota errors
+      }
+    } catch {
+      // Keep cached privates if offline or transient error
+    } finally {
+      privatesFetchInFlight = false;
+    }
   };
 
   const emitSheets = () => {
@@ -3790,76 +3875,8 @@ export function subscribeMasterSubChain(
     callbacks.onSubSheets(Array.from(merged.values()));
   };
 
-  const detachDeepListeners = () => {
-    if (!deepListenersActive) return;
-    deepListenersActive = false;
-    unsubDeepParties?.();
-    unsubDeepSheets?.();
-    unsubDeepParties = null;
-    unsubDeepSheets = null;
-    deepPartyMap.clear();
-    deepSheetMap.clear();
-  };
-
-  const detachChildListeners = () => {
-    detachDeepListeners();
-    if (!childListenersActive) return;
-    childListenersActive = false;
-    unsubPrivates?.();
-    unsubDirectSheets?.();
-    unsubPrivates = null;
-    unsubDirectSheets = null;
-    privMap.clear();
-    directSheetMap.clear();
-    callbacks.onSubPrivates([]);
-    callbacks.onSubSheets([]);
-  };
-
-  const attachUidPrivatesFallback = () => {
-    if (!childListenersActive) return;
-    unsubPrivates?.();
-    unsubPrivates = onSnapshot(
-      query(
-        collection(db, 'agencies', agencyId, 'partyPrivate'),
-        where('parentMasterUid', '==', queryUid)
-      ),
-      (snap) => {
-        privMap.clear();
-        snap.docs.forEach((d) => {
-          const pr = d.data() as CloudPartyPrivateDoc;
-          privMap.set(pr.partyId, pr);
-        });
-        emitPrivates();
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, `agencies/${agencyId}/partyPrivate`);
-      }
-    );
-  };
-
-  const ensureChildListeners = () => {
-    if (childListenersActive) return;
-    childListenersActive = true;
-
-    // Single primary partyPrivate listener (avoids reading every sub-seller's private doc twice)
-    unsubPrivates = onSnapshot(
-      query(
-        collection(db, 'agencies', agencyId, 'partyPrivate'),
-        where('parentMasterId', '==', masterPartyId)
-      ),
-      (snap) => {
-        privMap.clear();
-        snap.docs.forEach((d) => {
-          const pr = d.data() as CloudPartyPrivateDoc;
-          privMap.set(pr.partyId, pr);
-        });
-        emitPrivates();
-      },
-      () => {
-        attachUidPrivatesFallback();
-      }
-    );
-
+  const attachDirectSheetListener = () => {
+    if (unsubDirectSheets) return;
     unsubDirectSheets = onSnapshot(
       query(
         collection(db, 'agencies', agencyId, 'sheets'),
@@ -3888,6 +3905,49 @@ export function subscribeMasterSubChain(
     );
   };
 
+  const detachDirectSheetListener = () => {
+    if (!unsubDirectSheets) return;
+    unsubDirectSheets();
+    unsubDirectSheets = null;
+    directSheetMap.clear();
+  };
+
+  const detachDeepListeners = () => {
+    if (!deepListenersActive) return;
+    deepListenersActive = false;
+    unsubDeepParties?.();
+    unsubDeepSheets?.();
+    unsubDeepParties = null;
+    unsubDeepSheets = null;
+    deepPartyMap.clear();
+    deepSheetMap.clear();
+  };
+
+  const detachChildListeners = () => {
+    detachDeepListeners();
+    if (!childListenersActive) return;
+    childListenersActive = false;
+    detachDirectSheetListener();
+    privMap.clear();
+    callbacks.onSubPrivates([]);
+    callbacks.onSubSheets([]);
+  };
+
+  const ensureChildListeners = (needDirectSheets: boolean) => {
+    if (!childListenersActive) {
+      childListenersActive = true;
+    }
+    if (needDirectSheets) {
+      attachDirectSheetListener();
+    } else {
+      detachDirectSheetListener();
+    }
+    const missingAnyPrivate = Array.from(directPartyMap.keys()).some((pid) => !privMap.has(pid));
+    if (!privatesLoadedOnce || missingAnyPrivate) {
+      void fetchSubPrivatesOnce();
+    }
+  };
+
   const ensureDeepListeners = () => {
     if (deepListenersActive) return;
     deepListenersActive = true;
@@ -3898,6 +3958,10 @@ export function subscribeMasterSubChain(
         where('ancestorMasterIds', 'array-contains', masterPartyId)
       ),
       (snap) => {
+        const changed = snap.docChanges();
+        if (changed.length > 0) {
+          recordFirestoreReadUnits(changed.length * 800, changed.length, 'agency');
+        }
         deepPartyMap.clear();
         snap.docs.forEach((d) => {
           const p = d.data() as CloudPartyDoc;
@@ -3907,6 +3971,7 @@ export function subscribeMasterSubChain(
       },
       () => {
         // Fallback silently if ancestor query index/permission not yet backfilled.
+        attachDirectSheetListener();
       }
     );
 
@@ -3916,6 +3981,15 @@ export function subscribeMasterSubChain(
         where('ancestorMasterIds', 'array-contains', masterPartyId)
       ),
       (snap) => {
+        const changed = snap.docChanges();
+        if (changed.length > 0) {
+          let bytes = 0;
+          for (const ch of changed) {
+            const raw = ch.doc.data() as Partial<CloudPartySheetDoc>;
+            bytes += estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900);
+          }
+          recordFirestoreReadUnits(bytes, changed.length, 'sheets');
+        }
         deepSheetMap.clear();
         snap.docs.forEach((d) => {
           const s = hydrateCloudSheetDoc(d.data() as CloudPartySheetDoc);
@@ -3924,7 +3998,8 @@ export function subscribeMasterSubChain(
         emitSheets();
       },
       () => {
-        // Fallback silently; direct sheet listener remains active.
+        // Fallback silently; attach direct sheet listener so L2 stays live.
+        attachDirectSheetListener();
       }
     );
   };
@@ -3938,12 +4013,20 @@ export function subscribeMasterSubChain(
     callbacks.onSubParties(direct);
     callbacks.onAllChainParties?.(allDesc);
     if (allDesc.length > 0) {
-      ensureChildListeners();
       const hasSubMaster = direct.some((p) => p.role === 'master');
       if (hasSubMaster) {
         ensureDeepListeners();
+        // If every direct sub-party already has ancestorMasterIds including masterPartyId,
+        // unsubDeepSheets ALREADY covers all direct L2 + deep L3+ sheets — skip duplicate unsubDirectSheets!
+        const allDirectHaveAncestor =
+          direct.length > 0 &&
+          direct.every(
+            (p) => Array.isArray(p.ancestorMasterIds) && p.ancestorMasterIds.includes(masterPartyId)
+          );
+        ensureChildListeners(!allDirectHaveAncestor);
       } else {
         detachDeepListeners();
+        ensureChildListeners(true);
       }
     } else {
       detachChildListeners();
@@ -3956,6 +4039,10 @@ export function subscribeMasterSubChain(
       where('parentMasterId', '==', masterPartyId)
     ),
     (snap) => {
+      const changed = snap.docChanges();
+      if (changed.length > 0) {
+        recordFirestoreReadUnits(changed.length * 800, changed.length, 'agency');
+      }
       directPartyMap.clear();
       snap.docs.forEach((d) => {
         const p = d.data() as CloudPartyDoc;
@@ -3969,6 +4056,7 @@ export function subscribeMasterSubChain(
   );
 
   return () => {
+    cancelled = true;
     unsubDirectParties();
     detachChildListeners();
   };
@@ -7984,16 +8072,53 @@ export async function syncAdminAgentPreviewCloud(
     }
     const approxBytes = packed1PM.length + packed6PM.length + packed8PM.length + 1024;
     recordFirestoreWriteUnits(approxBytes, 1, 'agentSync');
-    const audience = getActiveCloudAudienceCount();
-    if (audience.agents > 0) {
-      recordFirestoreFanoutReads(approxBytes, audience.agents, 'agentSync', 1);
-    }
+    // Note: Agents fetch agentSync/preview strictly on-demand via fetchAgentSyncPreviewOnce
+    // when opening the Team panel (zero always-on onSnapshot fan-out reads!).
   } catch (err) {
     if (isFirestoreQuotaExceededError(err)) {
       markFirestoreQuotaExceeded();
       return;
     }
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Ultra-Low-Read On-Demand Team Preview Loader for Share Admin:
+ * Replaces the always-on `onSnapshot(agentSync/preview)` listener that previously re-downloaded
+ * the entire team ledger on every reload and every Admin push even when the Team panel was closed.
+ */
+export async function fetchAgentSyncPreviewOnce(
+  agencyId: string
+): Promise<CloudAgentSyncPreviewDoc | null> {
+  if (isFirestoreQuotaCooldownActive()) return null;
+  const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const path = `agencies/${cleanAgencyId}/agentSync/preview`;
+  try {
+    const snap = await withNetworkTimeout(
+      getDocLite(docLite(dbLite, 'agencies', cleanAgencyId, 'agentSync', 'preview')),
+      10000
+    );
+    if (!snap.exists()) return null;
+    const raw = snap.data() as CloudAgentSyncPreviewDoc;
+    const previewBytes =
+      (raw.packed1PM?.length || 0) +
+      (raw.packed6PM?.length || 0) +
+      (raw.packed8PM?.length || 0) +
+      1024;
+    recordFirestoreReadUnits(previewBytes, 1, 'agentSync');
+    return raw;
+  } catch (err) {
+    if (isFirestoreQuotaExceededError(err)) {
+      markFirestoreQuotaExceeded();
+      return null;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('permission') || msg.includes('PERMISSION_DENIED') || msg.includes('not-found')) {
+      return null;
+    }
+    handleFirestoreError(err, OperationType.GET, path);
+    return null;
   }
 }
 
@@ -8004,7 +8129,7 @@ export function subscribeAgentPortal(
     onAgency: (agency: CloudAgencyDoc | null) => void;
     onAgent: (agent: CloudAgentDoc | null) => void;
     onSheet: (sheet: CloudAgentSheetDoc | null) => void;
-    onPreview: (preview: CloudAgentSyncPreviewDoc | null) => void;
+    onPreview?: (preview: CloudAgentSyncPreviewDoc | null) => void;
     onAccessRevoked: (reason: string) => void;
   }
 ): () => void {
@@ -8077,37 +8202,10 @@ export function subscribeAgentPortal(
     }
   );
 
-  const unsubPreview = onSnapshot(
-    doc(db, 'agencies', agencyId, 'agentSync', 'preview'),
-    (snap) => {
-      if (snap.exists()) {
-        const raw = snap.data() as CloudAgentSyncPreviewDoc;
-        const previewBytes =
-          (raw.packed1PM?.length || 0) +
-          (raw.packed6PM?.length || 0) +
-          (raw.packed8PM?.length || 0) +
-          1024;
-        recordFirestoreReadUnits(previewBytes, 1, 'agentSync');
-        callbacks.onPreview(raw);
-      } else {
-        callbacks.onPreview(null);
-      }
-    },
-    (err) => {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('permission') || msg.includes('PERMISSION_DENIED') || msg.includes('not-found')) {
-        callbacks.onPreview(null);
-        return;
-      }
-      handleFirestoreError(err, OperationType.GET, `agencies/${agencyId}/agentSync/preview`);
-    }
-  );
-
   return () => {
     unsubAgency();
     unsubAgent();
     unsubSheet();
-    unsubPreview();
   };
 }
 
@@ -8120,6 +8218,15 @@ export async function recordAgentAppOpen(
   const cleanAgency = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
   const cleanAgent = sanitizeId(agentId, '');
   if (!cleanAgent || !auth.currentUser) return;
+  // Throttle presence writes to at most once every 60 minutes per device so switching apps/reloads
+  // on mobile never trigger unnecessary writes & multi-device onSnapshot fan-out reads!
+  const throttleKey = `kk-agent-open-ts:v1:${cleanAgency}:${cleanAgent}`;
+  try {
+    const lastTs = Number(window.localStorage.getItem(throttleKey) || '0') || 0;
+    if (lastTs > 0 && Date.now() - lastTs < 60 * 60 * 1000) return;
+  } catch {
+    // Ignore storage errors
+  }
   const safeCount = Math.max(1, Math.min(1_000_000, Math.floor(Number(nextOpenCount) || 1)));
   try {
     await updateDoc(doc(db, 'agencies', cleanAgency, 'agents', cleanAgent), {
@@ -8128,6 +8235,11 @@ export async function recordAgentAppOpen(
       updatedAt: serverTimestamp(),
     });
     recordFirestoreWriteUnits(768, 1, 'presence');
+    try {
+      window.localStorage.setItem(throttleKey, String(Date.now()));
+    } catch {
+      // Ignore storage quota errors
+    }
   } catch (err) {
     if (isFirestoreQuotaExceededError(err)) {
       markFirestoreQuotaExceeded();

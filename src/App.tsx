@@ -5086,12 +5086,12 @@ export default function App() {
       const partyDebounceMs = hasAdminRemoteMutation
         ? 1500
         : partyRowCount > 350
-          ? 75000
+          ? 100000
           : partyRowCount > 150
-            ? 50000
+            ? 70000
             : partyRowCount > 50
-              ? 32000
-              : 18000;
+              ? 45000
+              : 25000;
 
       partyPushTimersRef.current[party.partyId] = window.setTimeout(() => {
         pushSinglePartyNow(party.partyId);
@@ -5250,7 +5250,7 @@ export default function App() {
 
     const flushAllPendingOnLeave = (forceAll: boolean) => {
       const now = Date.now();
-      const allowBackgroundFlush = forceAll || now - lastPartyVisFlushAtRef.current >= 45000;
+      const allowBackgroundFlush = forceAll || now - lastPartyVisFlushAtRef.current >= 90000;
       const pendingIds = Object.keys(partyPushTimersRef.current);
       let flushedAnyBackground = false;
       for (const pid of pendingIds) {
@@ -5810,13 +5810,11 @@ export default function App() {
       (state.entries['6PM']?.length || 0) +
       (state.entries['8PM']?.length || 0);
     const previewDebounceMs =
-      previewTotalRows > 500 ? 180000 : previewTotalRows > 150 ? 120000 : 60000;
+      previewTotalRows > 500 ? 480000 : previewTotalRows > 150 ? 300000 : 180000;
     timer = window.setTimeout(flushPreviewNow, previewDebounceMs);
-    window.addEventListener('pagehide', flushPreviewNow);
 
     return () => {
       if (timer !== null) window.clearTimeout(timer);
-      window.removeEventListener('pagehide', flushPreviewNow);
     };
   }, [
     cloudSession,

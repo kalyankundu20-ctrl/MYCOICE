@@ -39,6 +39,7 @@ import {
   CloudAgentSyncPreviewDoc,
   CloudPublicAnnouncement,
   fetchAgentAccountOnce,
+  fetchAgentSyncPreviewOnce,
   recordAgentAppOpen,
   AGENT_SHEET_MAX_ROWS,
   sanitizeSheetEntriesForCloud,
@@ -234,6 +235,8 @@ export function AgentEntryPortal({
     () => initialBootCache?.limitThreshold ?? 10
   );
   const [previewDoc, setPreviewDoc] = useState<CloudAgentSyncPreviewDoc | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const lastPreviewFetchedAtRef = useRef<number>(0);
   const [loading, setLoading] = useState(() => !initialBootCache?.agent);
   const [revokedReason, setRevokedReason] = useState('');
   const [portalRetryNonce, setPortalRetryNonce] = useState(0);
@@ -872,7 +875,6 @@ export function AgentEntryPortal({
       onAgency: handleAgencyDoc,
       onAgent: handleAgentDoc,
       onSheet: handleSheetDoc,
-      onPreview: (prev) => setPreviewDoc(prev),
       onAccessRevoked: (reason) => {
         setRevokedReason(reason);
         setLoading(false);
@@ -890,7 +892,7 @@ export function AgentEntryPortal({
         }
         handleAgentDoc(fetched);
       });
-    }, 3500);
+    }, 8500);
 
     return () => {
       cancelled = true;
@@ -898,6 +900,34 @@ export function AgentEntryPortal({
       unsub();
     };
   }, [adminPreviewMode, agencyId, agentId, uid, portalRetryNonce]);
+
+  // Ultra-Low-Read On-Demand Team Preview Loader:
+  // Only downloads `agentSync/preview` when Share Admin opens the Team Entries panel (or clicks Refresh),
+  // cached for 60s so opening/closing repeatedly costs 0 Read Units!
+  const loadTeamPreview = useCallback(
+    async (force = false) => {
+      if (!uid || isFirestoreQuotaCooldownActive()) return;
+      if (!force && lastPreviewFetchedAtRef.current > 0 && Date.now() - lastPreviewFetchedAtRef.current < 60_000) {
+        return;
+      }
+      setPreviewLoading(true);
+      try {
+        const docData = await fetchAgentSyncPreviewOnce(agencyId);
+        if (docData !== null) {
+          setPreviewDoc(docData);
+          lastPreviewFetchedAtRef.current = Date.now();
+        }
+      } finally {
+        setPreviewLoading(false);
+      }
+    },
+    [agencyId, uid]
+  );
+
+  useEffect(() => {
+    if (!teamPanelOpen) return;
+    void loadTeamPreview(false);
+  }, [teamPanelOpen, loadTeamPreview]);
 
   const flushCloudSave = useCallback(
     async (nextEntries: Record<SessionId, TicketEntryRow[]>, targetSessionId?: SessionId) => {
@@ -1156,15 +1186,27 @@ export function AgentEntryPortal({
       if (!firstPendingEditAtRef.current) {
         firstPendingEditAtRef.current = nowMs;
       }
-      // Instant sync to Main Admin:
-      // - Discrete loads (Paste / Quick Add / Delete / Clear / Undo): ~200ms
-      // - Manual typing edits: 500ms debounce, capped at 1500ms max wait so Main Admin receives live manual data right away!
+      // Quota-Safe Adaptive Sync to Main Admin:
+      // Coalesce rapid manual typing into compact batch saves so large sheets never burn
+      // thousands of Read/Write units per hour, while keeping discrete Paste/Add/Delete fast
+      // and flushing immediately on pagehide/unload!
+      const totalFilledRows = clean1.length + clean6.length + clean8.length;
       const elapsedSinceFirstEdit = nowMs - firstPendingEditAtRef.current;
       const debounceMs = instantDiscrete
-        ? 200
-        : elapsedSinceFirstEdit >= 1500
-          ? 150
-          : 500;
+        ? totalFilledRows > 250
+          ? 2600
+          : totalFilledRows > 100
+            ? 1800
+            : 900
+        : elapsedSinceFirstEdit >= 25000
+          ? 1200
+          : totalFilledRows > 350
+            ? 14000
+            : totalFilledRows > 150
+              ? 9000
+              : totalFilledRows > 50
+                ? 5500
+                : 2800;
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
         void flushCloudSave(latestEntriesRef.current, changedSessionId);
@@ -1188,7 +1230,7 @@ export function AgentEntryPortal({
 
   // Flush pending edits immediately when app is backgrounded, restored, comes back online, or unmounts
   useEffect(() => {
-    const flushPendingNow = () => {
+    const flushPendingNow = (forceCloudFlush = false) => {
       if (!adminPreviewMode && agentRef.current) {
         writeAgentBootCache(agencyId, agentId, {
           agency: agencyRef.current,
@@ -1208,6 +1250,9 @@ export function AgentEntryPortal({
         });
       }
       if (!dirtyLocalRef.current || isFirestoreQuotaCooldownActive()) return;
+      // Avoid rapid WhatsApp-switch write storms while still guaranteeing local boot cache
+      // & immediate flush on pagehide/beforeunload or after 15s cooldown.
+      if (!forceCloudFlush && Date.now() - lastCloudSaveAtRef.current < 15000) return;
       if (pendingSaveTimerRef.current !== null) {
         window.clearTimeout(pendingSaveTimerRef.current);
         pendingSaveTimerRef.current = null;
@@ -1217,15 +1262,15 @@ export function AgentEntryPortal({
 
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
-        flushPendingNow();
+        flushPendingNow(false);
       } else if (document.visibilityState === 'visible' && dirtyLocalRef.current) {
-        flushPendingNow();
+        flushPendingNow(false);
       }
     };
-    const handleHardLeave = () => flushPendingNow();
+    const handleHardLeave = () => flushPendingNow(true);
     const handleOnline = () => {
       if (dirtyLocalRef.current) {
-        flushPendingNow();
+        flushPendingNow(true);
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
@@ -2048,18 +2093,36 @@ export function AgentEntryPortal({
 
                 {teamPanelOpen && (
                   <div className="border-t border-slate-200/80 dark:border-slate-700/70 p-3 space-y-2 bg-slate-50/70 dark:bg-[#091326]/70">
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={teamSearch}
-                        onChange={(e) => setTeamSearch(e.target.value)}
-                        placeholder="Filter by seller name or ticket number..."
-                        className="w-full pl-8 pr-3 py-1.5 text-xs font-semibold bg-white dark:bg-[#0F1D36] text-slate-950 dark:text-white border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-sky-500"
-                      />
+                    <div className="flex items-center gap-2">
+                      <div className="relative flex-1">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={teamSearch}
+                          onChange={(e) => setTeamSearch(e.target.value)}
+                          placeholder="Filter by seller name or ticket number..."
+                          className="w-full pl-8 pr-3 py-1.5 text-xs font-semibold bg-white dark:bg-[#0F1D36] text-slate-950 dark:text-white border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-sky-500"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={previewLoading}
+                        onClick={() => {
+                          AppSounds.tap();
+                          void loadTeamPreview(true);
+                        }}
+                        className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-sky-100 hover:bg-sky-200 dark:bg-sky-500/20 dark:hover:bg-sky-500/30 text-sky-900 dark:text-sky-100 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${previewLoading ? 'animate-spin' : ''}`} />
+                        <span>Refresh</span>
+                      </button>
                     </div>
 
-                    {filteredTeamRows.length === 0 ? (
+                    {previewLoading && !previewDoc ? (
+                      <div className="text-center py-4 text-xs font-medium text-slate-500 dark:text-slate-400">
+                        Team entries load ho rahi hain...
+                      </div>
+                    ) : filteredTeamRows.length === 0 ? (
                       <div className="text-center py-4 text-xs font-medium text-slate-500 dark:text-slate-400">
                         {teamPreviewRows.length === 0
                           ? `Abhi ${activeSession} me Main Admin / dusre staff ki koi aur entry nahi hai.`

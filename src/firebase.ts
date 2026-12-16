@@ -949,13 +949,15 @@ export async function checkLiveFirestoreQuotaStatus(
   }
 
   try {
+    // Probe tiny ~300-byte adminConfig/private doc (strictly 1 Read Unit) instead of
+    // agencies/{agencyId} which carries multi-KB winning1PM/6PM/8PM pastes (up to 15 Read Units!).
     const snap = await withNetworkTimeout(
-      getDocLite(docLite(dbLite, 'agencies', agencyId)),
+      getDocLite(docLite(dbLite, 'agencies', agencyId, 'adminConfig', 'private')),
       8000,
       'NETWORK_TIMEOUT'
     );
     recordFirestoreReadUnits(
-      snap.exists() ? estimateFirestoreDocBytes(snap.data(), 512) : 1024,
+      snap.exists() ? estimateFirestoreDocBytes(snap.data(), 384) : 512,
       1,
       'agency'
     );

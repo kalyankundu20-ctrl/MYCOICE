@@ -640,7 +640,7 @@ export function SellerPortalApp({
         !mutatedByAdminAfterFetch &&
         sameDate &&
         lastFetchedAt > 0 &&
-        Date.now() - lastFetchedAt < 30_000;
+        Date.now() - lastFetchedAt < 10 * 60_000;
       if (isFreshCache) {
         setArchiveCloudError('');
         return;
@@ -1062,7 +1062,7 @@ export function SellerPortalApp({
       }
     };
 
-    // Fallback stateless dbLite read ONLY if live subscribeSellerPortal hasn't delivered /agencies/{agencyId} within 5s
+    // Fallback stateless dbLite read ONLY if live subscribeSellerPortal hasn't delivered /agencies/{agencyId} within 10s
     const agencyFallbackTimer = window.setTimeout(() => {
       if (cancelledAgencyFetch || receivedLiveAgency) return;
       void fetchAgencyDocOnce(agencyId).then((freshAgency) => {
@@ -1070,10 +1070,10 @@ export function SellerPortalApp({
           handleAgencyDoc(freshAgency);
         }
       });
-    }, 5000);
+    }, 10000);
 
-    // Fallback stateless dbLite read ONLY if live onParty or onSheet hasn't delivered within 3.5s
-    // (rescues WhatsApp In-App Browser & flaky mobile networks where WebChannel stalls).
+    // Fallback stateless dbLite read ONLY if live onParty or onSheet hasn't delivered within 8.5s
+    // (rescues stalled WhatsApp In-App Browser without double-reading on normal 4G/5G handshakes).
     const fallbackArmedAt = Date.now();
     const partySheetFallbackTimer = window.setTimeout(() => {
       if (cancelledAgencyFetch || (receivedLiveParty && receivedLiveSheet)) return;
@@ -1117,7 +1117,7 @@ export function SellerPortalApp({
           }
         }
       });
-    }, 3500);
+    }, 8500);
 
     const unsub = subscribeSellerPortal(agencyId, partyId, {
       onAgency: (docData) => {
