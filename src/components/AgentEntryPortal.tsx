@@ -39,7 +39,6 @@ import {
   CloudAgentSyncPreviewDoc,
   CloudPublicAnnouncement,
   fetchAgentAccountOnce,
-  getFirestoreTimestampMs,
   recordAgentAppOpen,
   AGENT_SHEET_MAX_ROWS,
   sanitizeSheetEntriesForCloud,
@@ -157,8 +156,11 @@ function isRowBlank(r: TicketEntryRow): boolean {
 }
 
 function normalizeAgentRows(rows: TicketEntryRow[]): TicketEntryRow[] {
-  const nonBlank = (Array.isArray(rows) ? rows : []).filter((r) => !isRowBlank(r));
-  return [...nonBlank, createEmptyRow()];
+  const list = Array.isArray(rows) ? rows : [];
+  const lastRow = list.length > 0 ? list[list.length - 1] : null;
+  const trailingBlank = lastRow && isRowBlank(lastRow) ? lastRow : createEmptyRow();
+  const nonBlank = list.filter((r) => !isRowBlank(r));
+  return [...nonBlank, trailingBlank];
 }
 
 interface AgentEntryPortalProps {
@@ -332,6 +334,11 @@ export function AgentEntryPortal({
   const inFlightSaveRef = useRef<boolean>(false);
   const inFlightStartedAtRef = useRef<number>(0);
   const saveTokenRef = useRef<number>(0);
+  const sessionEditRevRef = useRef<Record<SessionId, number>>({
+    '1PM': 0,
+    '6PM': 0,
+    '8PM': 0,
+  });
   const firstPendingEditAtRef = useRef<number>(0);
   const lastCloudSaveAtRef = useRef<number>(0);
   const queuedFlushAfterFlightRef = useRef<boolean>(false);
@@ -576,7 +583,13 @@ export function AgentEntryPortal({
         const hasAnyLocalFilled = (['1PM', '6PM', '8PM'] as SessionId[]).some((sid) =>
           (latestEntriesRef.current[sid] || []).some((r) => !isRowBlank(r))
         );
-        if (hasAnyLocalFilled || dirtyLocalRef.current) {
+        // Only wipe an undated legacy boot cache — NEVER wipe manual rows actively typed in this session!
+        const isFreshLiveTyping = lastLocalEditAtRef.current > 0 && (
+          sessionEditRevRef.current['1PM'] > 0 ||
+          sessionEditRevRef.current['6PM'] > 0 ||
+          sessionEditRevRef.current['8PM'] > 0
+        );
+        if (!isFreshLiveTyping && (hasAnyLocalFilled || dirtyLocalRef.current)) {
           const emptySig = serializeSheetEntries([], [], []);
           resetLocalToCleanEntries(
             docData.date,
@@ -659,7 +672,6 @@ export function AgentEntryPortal({
       }
 
       const localEntriesDate = entriesDateRef.current;
-      const sheetUpdatedMs = getFirestoreTimestampMs(sheetDoc.updatedAt);
       const hasAnyLocalFilled = (['1PM', '6PM', '8PM'] as SessionId[]).some((sid) =>
         (latestEntriesRef.current[sid] || []).some((r) => !isRowBlank(r))
       );
@@ -669,26 +681,7 @@ export function AgentEntryPortal({
         isStaleOlderSheetDoc ||
         Boolean(localEntriesDate && sheetDoc.date && sheetDoc.date > localEntriesDate);
 
-      // Admin cleared agentSheet on the same date (or right after a non-empty snapshot, or before this device opened)
-      const agentEditedStrictlyAfterSameDateClear =
-        !isDateRollover &&
-        !adminPreviewMode &&
-        dirtyLocalRef.current &&
-        lastLocalEditAtRef.current > 0 &&
-        sheetUpdatedMs > 0 &&
-        lastLocalEditAtRef.current > sheetUpdatedMs + 5000;
-
-      const isAdminClearedNow =
-        isRemoteEmpty &&
-        !agentEditedStrictlyAfterSameDateClear &&
-        (sheetDoc.updatedByUid !== uid || adminPreviewMode) &&
-        (!localEntriesDate ||
-          (prevRemoteSig !== '' && prevRemoteSig !== emptySig) ||
-          (prevRemoteDate !== '' && sheetDoc.date !== '' && sheetDoc.date > prevRemoteDate) ||
-          hasAnyLocalFilled ||
-          dirtyLocalRef.current);
-
-      if (isDateRollover || isAdminClearedNow) {
+      if (isDateRollover) {
         const effectiveDate = isStaleOlderSheetDoc
           ? activeAgencyDate
           : sheetDoc.date || activeAgencyDate;
@@ -720,10 +713,48 @@ export function AgentEntryPortal({
         '8PM': cleanRemote8,
       };
 
-      // Per-session authoritative Main Admin sync:
-      // Even if Share Admin is actively typing in 6PM (dirtyLocalRef === true), Main Admin's
-      // clear/delete on 1PM MUST apply immediately to 1PM so deleted rows never survive or bounce back!
-      if (dirtyLocalRef.current && isFromMainAdmin) {
+      const hasPendingLocalWork =
+        dirtyLocalRef.current ||
+        inFlightSaveRef.current ||
+        pendingDirtySessionsRef.current.size > 0;
+
+      // Never clobber active local manual edits or an in-flight upload with our own older echo snapshot!
+      if (!isFromMainAdmin && hasPendingLocalWork) {
+        return;
+      }
+
+      // Clean state (no unsaved local edits and no in-flight save) when Main Admin cleared the sheet:
+      const isAdminClearedWhileClean =
+        isRemoteEmpty &&
+        isFromMainAdmin &&
+        !hasPendingLocalWork &&
+        (!localEntriesDate ||
+          (prevRemoteSig !== '' && prevRemoteSig !== emptySig) ||
+          (prevRemoteDate !== '' && sheetDoc.date !== '' && sheetDoc.date > prevRemoteDate) ||
+          hasAnyLocalFilled);
+
+      if (isAdminClearedWhileClean) {
+        const effectiveDate = sheetDoc.date || activeAgencyDate;
+        resetLocalToCleanEntries(effectiveDate, next1, next6, next8, sig, {
+          sellerNames: Array.isArray(sheetDoc.sellerNames)
+            ? sheetDoc.sellerNames
+            : sellerNamesRef.current,
+          itemOptions:
+            Array.isArray(sheetDoc.itemOptions) && sheetDoc.itemOptions.length > 0
+              ? sheetDoc.itemOptions
+              : itemOptionsRef.current,
+          limitThreshold:
+            typeof sheetDoc.limitThreshold === 'number' && sheetDoc.limitThreshold >= 1
+              ? sheetDoc.limitThreshold
+              : limitThresholdRef.current,
+        });
+        return;
+      }
+
+      // Per-session authoritative Main Admin merge while Share Admin has unsaved local edits / in-flight save:
+      // - Clean sessions apply Main Admin's snapshot immediately (so Admin clear/delete on another session lands instantly).
+      // - Dirty sessions honor Admin deletions of previously-synced rows while ALWAYS preserving brand-new unsaved manual rows!
+      if (hasPendingLocalWork && isFromMainAdmin) {
         const currentLocal = latestEntriesRef.current;
         const mergedEntries: Record<SessionId, TicketEntryRow[]> = {
           '1PM': currentLocal['1PM'],
@@ -734,21 +765,15 @@ export function AgentEntryPortal({
 
         for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
           const isSessionDirty = pendingDirtySessionsRef.current.has(sid);
-          const sessionEditAt = lastLocalEditAtBySessionRef.current[sid] || 0;
-          const isAdminNewerForSession =
-            !isSessionDirty ||
-            (sheetUpdatedMs > 0 && (!sessionEditAt || sheetUpdatedMs >= sessionEditAt - 2000));
-
-          if (isAdminNewerForSession) {
+          if (!isSessionDirty) {
             mergedEntries[sid] = remoteBySession[sid];
             lastLocalEditAtBySessionRef.current[sid] = 0;
           } else {
-            // Agent has newer unsaved local edits in this exact session:
-            // Honor every Admin deletion of previously-synced rows while keeping brand-new unsaved local rows!
             const prevSyncedIds = prevRemoteRowIdsBySession[sid];
             const remoteNowMap = new Map(cleanRemoteBySession[sid].map((r) => [r.id, r]));
             const localKept = (currentLocal[sid] || []).filter((r) => {
               if (isRowBlank(r)) return false;
+              // Only drop rows that were ALREADY synced previously and explicitly removed by Main Admin
               if (prevSyncedIds.has(r.id) && !remoteNowMap.has(r.id)) {
                 return false;
               }
@@ -761,7 +786,7 @@ export function AgentEntryPortal({
           }
         }
 
-        if (remainingDirtySessions.size === 0) {
+        if (remainingDirtySessions.size === 0 && !inFlightSaveRef.current) {
           const effectiveDate = sheetDoc.date || activeAgencyDate;
           resetLocalToCleanEntries(
             effectiveDate,
@@ -787,6 +812,7 @@ export function AgentEntryPortal({
         }
 
         pendingDirtySessionsRef.current = remainingDirtySessions;
+        dirtyLocalRef.current = remainingDirtySessions.size > 0;
         latestEntriesRef.current = mergedEntries;
         if (sheetDoc.date) {
           entriesDateRef.current = sheetDoc.date;
@@ -801,7 +827,7 @@ export function AgentEntryPortal({
             itemOptions: itemOptionsRef.current,
             limitThreshold: limitThresholdRef.current,
             date: sheetDoc.date || entriesDateRef.current || activeAgencyDate,
-            hasUnsavedLocal: true,
+            hasUnsavedLocal: remainingDirtySessions.size > 0,
             dirtySessions: Array.from(remainingDirtySessions),
             syncedRowIds: {
               '1PM': Array.from(lastRemoteRowIdsBySessionRef.current['1PM']),
@@ -810,11 +836,21 @@ export function AgentEntryPortal({
             },
           });
         }
+        // Make sure kept unsaved manual rows still flush promptly to Main Admin
+        if (
+          remainingDirtySessions.size > 0 &&
+          !inFlightSaveRef.current &&
+          pendingSaveTimerRef.current === null &&
+          !isFirestoreQuotaCooldownActive()
+        ) {
+          pendingSaveTimerRef.current = window.setTimeout(() => {
+            pendingSaveTimerRef.current = null;
+            void flushCloudSaveRef.current?.(latestEntriesRef.current);
+          }, 300);
+        }
         return;
       }
 
-      // Skip clobbering unsaved local edits typed strictly AFTER our own echo snapshot
-      if (dirtyLocalRef.current) return;
       if (sig === lastSerializedRef.current && sheetDoc.date === entriesDateRef.current && (!isRemoteEmpty || !hasAnyLocalFilled)) {
         return;
       }
@@ -945,6 +981,18 @@ export function AgentEntryPortal({
       }
 
       const mySaveToken = ++saveTokenRef.current;
+      const sentRevs: Partial<Record<SessionId, number>> = {};
+      for (const s of dirtySessions) {
+        sentRevs[s] = sessionEditRevRef.current[s];
+      }
+      const isDateAdvancingInSheet = Boolean(
+        currentAgency.date &&
+        lastSheetDateRef.current &&
+        currentAgency.date > lastSheetDateRef.current
+      );
+      const effectiveTargetSessions: SessionId[] = isDateAdvancingInSheet
+        ? ['1PM', '6PM', '8PM']
+        : dirtySessions;
       inFlightSaveRef.current = true;
       inFlightStartedAtRef.current = Date.now();
       firstPendingEditAtRef.current = 0;
@@ -953,12 +1001,13 @@ export function AgentEntryPortal({
 
       let timeoutHandle: number | null = null;
       try {
+        const targetDate = entriesDateRef.current || currentAgency.date;
         await Promise.race([
           saveAgentOwnSheet(
             uid,
             agencyId,
             currentAgent,
-            entriesDateRef.current || currentAgency.date,
+            targetDate,
             sellerNamesRef.current,
             itemOptionsRef.current,
             limitThresholdRef.current,
@@ -966,7 +1015,7 @@ export function AgentEntryPortal({
             clean6,
             clean8,
             sheetExistsRef.current,
-            dirtySessions
+            effectiveTargetSessions
           ),
           new Promise<never>((_, reject) => {
             timeoutHandle = window.setTimeout(() => {
@@ -977,28 +1026,42 @@ export function AgentEntryPortal({
 
         if (mySaveToken !== saveTokenRef.current) return;
 
-        lastSerializedRef.current = sig;
         sheetExistsRef.current = true;
         setSheetExists(true);
+        if (targetDate) {
+          lastSheetDateRef.current = targetDate;
+        }
+        let hadNewerEditsDuringFlight = false;
+        const cleanBySession: Record<SessionId, TicketEntryRow[]> = {
+          '1PM': clean1,
+          '6PM': clean6,
+          '8PM': clean8,
+        };
         for (const s of dirtySessions) {
-          pendingDirtySessionsRef.current.delete(s);
+          // CRITICAL: Only mark session clean if user did NOT type newer manual edits while this save was in flight!
+          if (sessionEditRevRef.current[s] === sentRevs[s]) {
+            pendingDirtySessionsRef.current.delete(s);
+            lastRemoteSessionSigsRef.current[s] = localSessionSigs[s];
+            lastRemoteRowIdsBySessionRef.current[s] = new Set(cleanBySession[s].map((r) => r.id));
+          } else {
+            hadNewerEditsDuringFlight = true;
+          }
         }
         const remainingDirty = pendingDirtySessionsRef.current.size > 0;
         dirtyLocalRef.current = remainingDirty;
         retryAttemptRef.current = 0;
         lastCloudSaveAtRef.current = Date.now();
 
-        if (remainingDirty && pendingSaveTimerRef.current === null) {
+        if (!remainingDirty && !hadNewerEditsDuringFlight) {
+          lastSerializedRef.current = sig;
+        }
+
+        if ((remainingDirty || hadNewerEditsDuringFlight) && pendingSaveTimerRef.current === null) {
           queuedFlushAfterFlightRef.current = true;
         }
 
-        if (!remainingDirty && !queuedFlushAfterFlightRef.current) {
+        if (!remainingDirty && !hadNewerEditsDuringFlight && !queuedFlushAfterFlightRef.current) {
           setSyncState('synced');
-          lastRemoteRowIdsBySessionRef.current = {
-            '1PM': new Set(clean1.map((r) => r.id)),
-            '6PM': new Set(clean6.map((r) => r.id)),
-            '8PM': new Set(clean8.map((r) => r.id)),
-          };
           if (!adminPreviewMode && agentRef.current) {
             writeAgentBootCache(agencyId, agentId, {
               agency: agencyRef.current,
@@ -1007,12 +1070,13 @@ export function AgentEntryPortal({
               sellerNames: sellerNamesRef.current,
               itemOptions: itemOptionsRef.current,
               limitThreshold: limitThresholdRef.current,
-              date: entriesDateRef.current || currentAgency.date,
+              date: targetDate,
               hasUnsavedLocal: false,
+              dirtySessions: [],
               syncedRowIds: {
-                '1PM': clean1.map((r) => r.id),
-                '6PM': clean6.map((r) => r.id),
-                '8PM': clean8.map((r) => r.id),
+                '1PM': Array.from(lastRemoteRowIdsBySessionRef.current['1PM']),
+                '6PM': Array.from(lastRemoteRowIdsBySessionRef.current['6PM']),
+                '8PM': Array.from(lastRemoteRowIdsBySessionRef.current['8PM']),
               },
             });
           }
@@ -1094,13 +1158,13 @@ export function AgentEntryPortal({
       }
       // Instant sync to Main Admin:
       // - Discrete loads (Paste / Quick Add / Delete / Clear / Undo): ~200ms
-      // - Typing edits: 1000ms debounce, capped at 2500ms max wait so Main Admin receives live data immediately!
+      // - Manual typing edits: 500ms debounce, capped at 1500ms max wait so Main Admin receives live manual data right away!
       const elapsedSinceFirstEdit = nowMs - firstPendingEditAtRef.current;
       const debounceMs = instantDiscrete
         ? 200
-        : elapsedSinceFirstEdit >= 2500
+        : elapsedSinceFirstEdit >= 1500
           ? 150
-          : 1000;
+          : 500;
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
         void flushCloudSave(latestEntriesRef.current, changedSessionId);
@@ -1236,6 +1300,8 @@ export function AgentEntryPortal({
     const nowEdit = Date.now();
     lastLocalEditAtRef.current = nowEdit;
     lastLocalEditAtBySessionRef.current[sessionId] = nowEdit;
+    sessionEditRevRef.current[sessionId] += 1;
+    dirtyLocalRef.current = true;
     pendingDirtySessionsRef.current.add(sessionId);
     if (!adminPreviewMode && agentRef.current) {
       writeAgentBootCache(agencyId, agentId, {
@@ -1264,13 +1330,13 @@ export function AgentEntryPortal({
     rowId: string,
     patch: Partial<TicketEntryRow>
   ) => {
-    const prevRows = entries[sessionId];
+    const prevRows = latestEntriesRef.current[sessionId];
     const updated = prevRows.map((r) => (r.id === rowId ? { ...r, ...patch } : r));
     commitSessionRows(sessionId, updated, false);
   };
 
   const handleDeleteSessionRow = (sessionId: SessionId, rowId: string) => {
-    const prevRows = entries[sessionId];
+    const prevRows = latestEntriesRef.current[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     commitSessionRows(
       sessionId,
@@ -1282,7 +1348,7 @@ export function AgentEntryPortal({
   const handleDeleteSessionRows = (sessionId: SessionId, rowIds: string[]) => {
     if (rowIds.length === 0) return;
     const idSet = new Set(rowIds);
-    const prevRows = entries[sessionId];
+    const prevRows = latestEntriesRef.current[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     commitSessionRows(
       sessionId,
@@ -1300,7 +1366,7 @@ export function AgentEntryPortal({
   ) => {
     if (targets.length === 0) return;
     const map = new Map(targets.map((t) => [t.rowId, new Set(t.fields)]));
-    const prevRows = entries[sessionId];
+    const prevRows = latestEntriesRef.current[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     const updated = prevRows.map((row) => {
       const fields = map.get(row.id);
@@ -1326,7 +1392,7 @@ export function AgentEntryPortal({
   ) => {
     if (patches.length === 0) return;
     const map = new Map(patches.map((p) => [p.rowId, p.patch]));
-    const prevRows = entries[sessionId];
+    const prevRows = latestEntriesRef.current[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     const updated = prevRows.map((row) => {
       const p = map.get(row.id);
@@ -1337,7 +1403,7 @@ export function AgentEntryPortal({
   };
 
   const handleAddRows = (sessionId: SessionId, count: number) => {
-    const prevRows = entries[sessionId];
+    const prevRows = latestEntriesRef.current[sessionId];
     commitSessionRows(sessionId, [...prevRows, ...createBlankRows(count)], false);
   };
 
@@ -1345,7 +1411,7 @@ export function AgentEntryPortal({
     sessionId: SessionId,
     entry: Omit<TicketEntryRow, 'id'>
   ) => {
-    const prevRows = entries[sessionId];
+    const prevRows = latestEntriesRef.current[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     const newRow: TicketEntryRow = {
       ...entry,
@@ -1360,7 +1426,7 @@ export function AgentEntryPortal({
     targetRowId?: string
   ) => {
     if (newEntries.length === 0) return;
-    const prevRows = entries[sessionId];
+    const prevRows = latestEntriesRef.current[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     const createdRows: TicketEntryRow[] = newEntries.map((entry) => ({
       ...entry,
@@ -1392,7 +1458,7 @@ export function AgentEntryPortal({
   };
 
   const handleClearSession = (sessionId: SessionId) => {
-    const prevRows = entries[sessionId];
+    const prevRows = latestEntriesRef.current[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     setRecentlyPastedIds((prev) => ({ ...prev, [sessionId]: [] }));
     commitSessionRows(sessionId, createBlankRows(1), true);
@@ -1402,7 +1468,7 @@ export function AgentEntryPortal({
     const hist = sessionHistory[sessionId];
     if (hist.undo.length === 0) return;
     const prevSnap = hist.undo[hist.undo.length - 1];
-    const currRows = entries[sessionId];
+    const currRows = latestEntriesRef.current[sessionId];
     setSessionHistory((prev) => ({
       ...prev,
       [sessionId]: {
@@ -1417,7 +1483,7 @@ export function AgentEntryPortal({
     const hist = sessionHistory[sessionId];
     if (hist.redo.length === 0) return;
     const nextSnap = hist.redo[hist.redo.length - 1];
-    const currRows = entries[sessionId];
+    const currRows = latestEntriesRef.current[sessionId];
     setSessionHistory((prev) => ({
       ...prev,
       [sessionId]: {

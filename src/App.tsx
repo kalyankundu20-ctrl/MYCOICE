@@ -5449,10 +5449,12 @@ export default function App() {
         const out6 = isRemoteOlderDate ? [] : sliced['6PM'];
         const out8 = isRemoteOlderDate ? [] : sliced['8PM'];
         const outSig = serializeFullSheetCanonical(out1, out6, out8);
+        const allowRowOverwrite =
+          isRemoteOlderDate || hasPriorArchivedRemoteRows || isAuthoritativeAdminMutation;
         const changedSessions: SessionId[] = isRemoteOlderDate
           ? ['1PM', '6PM', '8PM']
           : [];
-        if (!isRemoteOlderDate) {
+        if (!isRemoteOlderDate && allowRowOverwrite) {
           if (serializeSheetEntriesCanonical(out1) !== serializeSheetEntriesCanonical(rem1)) {
             changedSessions.push('1PM');
           }
@@ -5474,12 +5476,15 @@ export default function App() {
           delete agentLastQueuedSigRef.current[agent.agentId];
           return;
         }
-        if (inFlightAgentPushSigRef.current[agent.agentId] === outSig && !metaChanged && !hasPriorArchivedRemoteRows) {
+        const effectiveOutSig = changedSessions.length > 0 ? outSig : remoteSigNow;
+        if (inFlightAgentPushSigRef.current[agent.agentId] === effectiveOutSig && !metaChanged && !hasPriorArchivedRemoteRows) {
           return;
         }
-        inFlightAgentPushSigRef.current[agent.agentId] = outSig;
-        lastCloudAgentSheetSigRef.current[agent.agentId] = outSig;
-        lastAdminAgentPushSigRef.current[agent.agentId] = outSig;
+        inFlightAgentPushSigRef.current[agent.agentId] = effectiveOutSig;
+        if (changedSessions.length > 0) {
+          lastCloudAgentSheetSigRef.current[agent.agentId] = outSig;
+          lastAdminAgentPushSigRef.current[agent.agentId] = outSig;
+        }
         delete agentLastQueuedSigRef.current[agent.agentId];
         void pushAdminAgentSheetSyncCloud(
           adminUid,
@@ -5497,7 +5502,7 @@ export default function App() {
           changedSessions
         )
           .then(() => {
-            if (inFlightAgentPushSigRef.current[agent.agentId] === outSig) {
+            if (inFlightAgentPushSigRef.current[agent.agentId] === effectiveOutSig) {
               delete inFlightAgentPushSigRef.current[agent.agentId];
             }
             agentPushRetryCountRef.current[agent.agentId] = 0;
@@ -5510,14 +5515,14 @@ export default function App() {
             }
           })
           .catch((err) => {
-            if (inFlightAgentPushSigRef.current[agent.agentId] === outSig) {
+            if (inFlightAgentPushSigRef.current[agent.agentId] === effectiveOutSig) {
               delete inFlightAgentPushSigRef.current[agent.agentId];
             }
             // Restore remote sig so the next sync / retry KNOWS the delete/edit did NOT land in Firestore!
-            if (lastCloudAgentSheetSigRef.current[agent.agentId] === outSig) {
+            if (changedSessions.length > 0 && lastCloudAgentSheetSigRef.current[agent.agentId] === outSig) {
               lastCloudAgentSheetSigRef.current[agent.agentId] = remoteSigNow;
             }
-            if (lastAdminAgentPushSigRef.current[agent.agentId] === outSig) {
+            if (changedSessions.length > 0 && lastAdminAgentPushSigRef.current[agent.agentId] === outSig) {
               delete lastAdminAgentPushSigRef.current[agent.agentId];
             }
             console.error('[KK Agency] Agent sheet sync push failed, scheduling retry:', agent.name, err);
@@ -5629,8 +5634,7 @@ export default function App() {
           isRemoteOlderDate ||
           hasPriorArchivedRemoteRows ||
           metaChanged ||
-          (rowsChanged &&
-            (hasAdminAgentMutation || sig !== lastCloudAgentSheetSigRef.current[agent.agentId]));
+          (rowsChanged && hasAdminAgentMutation);
       } else {
         needsPush = true;
       }
