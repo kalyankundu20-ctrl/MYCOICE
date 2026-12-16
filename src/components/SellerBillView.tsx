@@ -577,7 +577,7 @@ export const SellerBillView = memo(function SellerBillView({
     };
   }, [sessionComputations, sentBillLimitBySession, agencyWhatsappNumber]);
 
-  // Follow exact Master IST cutoff times (1PM: 12:57 PM, 6PM: 5:57 PM, 8PM: 7:57 PM)
+  // Follow exact Master IST cutoff times (1PM: 12:55 PM, 6PM: 5:55 PM, 8PM: 7:55 PM)
   // so All Cols button shows the current active session's Limit >20 live count
   const activeCutoffLimitSession = useMemo(() => {
     const s1 = getSellerSessionLockStatus('1PM', date, istClockNow);

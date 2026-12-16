@@ -12,23 +12,23 @@ export const SELLER_SESSION_CUTOFFS: Record<SessionId, SessionCutoffConfig> = {
   '1PM': {
     sessionId: '1PM',
     hour: 12,
-    minute: 57,
-    totalMinutes: 12 * 60 + 57, // 777
-    cutoffLabel: '12:57 PM',
+    minute: 55,
+    totalMinutes: 12 * 60 + 55, // 775
+    cutoffLabel: '12:55 PM',
   },
   '6PM': {
     sessionId: '6PM',
     hour: 17,
-    minute: 57,
-    totalMinutes: 17 * 60 + 57, // 1077
-    cutoffLabel: '5:57 PM',
+    minute: 55,
+    totalMinutes: 17 * 60 + 55, // 1075
+    cutoffLabel: '5:55 PM',
   },
   '8PM': {
     sessionId: '8PM',
     hour: 19,
-    minute: 57,
-    totalMinutes: 19 * 60 + 57, // 1197
-    cutoffLabel: '7:57 PM',
+    minute: 55,
+    totalMinutes: 19 * 60 + 55, // 1195
+    cutoffLabel: '7:55 PM',
   },
 };
 
@@ -139,9 +139,9 @@ export function getSellerSessionLockStatus(
     };
   }
 
-  // Strictly follow exact IST cutoff times (1PM: 12:57 PM, 6PM: 5:57 PM, 8PM: 7:57 PM).
+  // Strictly follow exact IST cutoff times (1PM: 12:55 PM, 6PM: 5:55 PM, 8PM: 7:55 PM).
   // Never blanket-lock all 3 sessions just because agency.date has not rolled over yet —
-  // during 1PM work (before 12:57 PM) all 3 are unlocked; after 12:57 PM, 6PM & 8PM stay unlocked until their own cutoffs.
+  // during 1PM work (before 12:55 PM) all 3 are unlocked; after 12:55 PM, 6PM & 8PM stay unlocked until their own cutoffs.
   const cutoffSeconds = cutoff.totalMinutes * 60;
   const remainingSeconds = cutoffSeconds - ist.totalSeconds;
 
