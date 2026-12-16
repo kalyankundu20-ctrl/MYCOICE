@@ -832,6 +832,8 @@ export const SessionSheetView = memo(function SessionSheetView({
   const tbodyRef = useRef<HTMLTableSectionElement>(null);
   const cardListRef = useRef<HTMLDivElement>(null);
   const selectionBoxRef = useRef<HTMLDivElement>(null);
+  const topLeftHandleRef = useRef<HTMLSpanElement>(null);
+  const bottomRightHandleRef = useRef<HTMLSpanElement>(null);
   const dragGeometryRef = useRef<SheetGeometry | null>(null);
   const [overlayRect, setOverlayRect] = useState<OverlayBoxRect | null>(null);
   const isMouseDraggingRef = useRef(false);
@@ -848,9 +850,12 @@ export const SessionSheetView = memo(function SessionSheetView({
   const scrollRafRef = useRef<number | null>(null);
   const suppressFocusAnchorRef = useRef(false);
   const lastTouchInteractionAtRef = useRef<number>(0);
+  const longPressActivatedAtRef = useRef<number>(0);
   const longPressTimerRef = useRef<number | null>(null);
   const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
   const lastTouchPointRef = useRef<{ x: number; y: number } | null>(null);
+  const captureSheetGeometryRef = useRef<() => SheetGeometry | null>(() => null);
+  const syncOuterVirtualWindowRef = useRef<(scrollRootEl?: HTMLElement | null) => void>(() => {});
   const dragMetaRef = useRef<{
     anchorRow: number;
     anchorCol: number;
@@ -900,6 +905,7 @@ export const SessionSheetView = memo(function SessionSheetView({
     if (cols.length === 0) return null;
     return { rows, cols };
   }, []);
+  captureSheetGeometryRef.current = captureSheetGeometry;
 
   // Copy & Paste State
   const [pastePanelOpen, setPastePanelOpen] = useState(false);
@@ -1100,7 +1106,7 @@ export const SessionSheetView = memo(function SessionSheetView({
       if (!isHandleDraggingRef.current && !isMouseDraggingRef.current) return;
       const pt = lastTouchPointRef.current;
       const container = tableContainerRef.current;
-      const geom = dragGeometryRef.current;
+      let geom = dragGeometryRef.current;
       const meta = dragMetaRef.current;
       const anchor = rangeAnchorRef.current;
       if (!pt || !container || !geom || !meta || !anchor) return;
@@ -1109,6 +1115,19 @@ export const SessionSheetView = memo(function SessionSheetView({
       const containerRect = container.getBoundingClientRect();
       const localX = x - containerRect.left;
       const localY = y - containerRect.top;
+
+      // Refresh cached row geometry whenever dragging nears/passes current virtual window edges
+      if (
+        geom.rows.length > 0 &&
+        (localY >= geom.rows[geom.rows.length - 1].bottom - 44 ||
+          localY <= geom.rows[0].top + 44)
+      ) {
+        const freshGeom = captureSheetGeometryRef.current();
+        if (freshGeom && freshGeom.rows.length > 0) {
+          dragGeometryRef.current = freshGeom;
+          geom = freshGeom;
+        }
+      }
 
       if (!meta.hasMoved) {
         if (Math.hypot(x - meta.startX, y - meta.startY) >= 5) {
@@ -1157,16 +1176,20 @@ export const SessionSheetView = memo(function SessionSheetView({
       }
 
       // Smooth phase-locked edge auto-scroll in the exact same 60fps RAF loop
-      const bottomEdge = window.innerHeight - 132;
+      const visibleViewportH = Math.min(
+        window.innerHeight,
+        window.visualViewport?.height || window.innerHeight
+      );
+      const bottomEdge = visibleViewportH - 128;
       const topEdge = 92;
       let scrollDelta = 0;
 
       if (y > bottomEdge) {
-        const ratio = Math.min(1, (y - bottomEdge) / 88);
-        scrollDelta = Math.round(2 + ratio * ratio * 13);
+        const ratio = Math.min(1, (y - bottomEdge) / 84);
+        scrollDelta = Math.round(3 + ratio * ratio * 15);
       } else if (y < topEdge) {
         const ratio = Math.min(1, (topEdge - y) / 76);
-        scrollDelta = -Math.round(2 + ratio * ratio * 13);
+        scrollDelta = -Math.round(3 + ratio * ratio * 15);
       }
 
       if (scrollDelta !== 0) {
@@ -1175,8 +1198,14 @@ export const SessionSheetView = memo(function SessionSheetView({
         ) as HTMLElement | null;
         if (scrollRoot) {
           scrollRoot.scrollTop += scrollDelta;
+          syncOuterVirtualWindowRef.current(scrollRoot);
         } else {
           window.scrollBy(0, scrollDelta);
+          syncOuterVirtualWindowRef.current(null);
+        }
+        const freshAfterScroll = captureSheetGeometryRef.current();
+        if (freshAfterScroll && freshAfterScroll.rows.length > 0) {
+          dragGeometryRef.current = freshAfterScroll;
         }
         dragRaf = window.requestAnimationFrame(stepDragFrame);
       }
@@ -1205,7 +1234,7 @@ export const SessionSheetView = memo(function SessionSheetView({
       if (touchStartPosRef.current && longPressTimerRef.current !== null) {
         const dx = Math.abs(touch.clientX - touchStartPosRef.current.x);
         const dy = Math.abs(touch.clientY - touchStartPosRef.current.y);
-        if (dx > 7 || dy > 7) {
+        if (dx > 8 || dy > 8) {
           cancelLongPress();
         }
       }
@@ -1216,6 +1245,7 @@ export const SessionSheetView = memo(function SessionSheetView({
         lastTouchInteractionAtRef.current = performance.now();
       }
       const wasDragging = isHandleDraggingRef.current || isMouseDraggingRef.current;
+      const justLongPressed = performance.now() - longPressActivatedAtRef.current < 900;
       cancelLongPress();
       stopDragRaf();
       isMouseDraggingRef.current = false;
@@ -1224,12 +1254,14 @@ export const SessionSheetView = memo(function SessionSheetView({
       dragGeometryRef.current = null;
       lastTouchPointRef.current = null;
       document.documentElement.style.overscrollBehaviorY = '';
-      if (wasDragging) {
+      if (wasDragging || justLongPressed) {
         suppressFocusAnchorRef.current = true;
         window.setTimeout(() => {
           suppressFocusAnchorRef.current = false;
-        }, 320);
-        setIsTouchDragging(false);
+        }, 480);
+        if (wasDragging) {
+          setIsTouchDragging(false);
+        }
       } else {
         suppressFocusAnchorRef.current = false;
       }
@@ -1357,9 +1389,11 @@ export const SessionSheetView = memo(function SessionSheetView({
       const startX = touch.clientX;
       const startY = touch.clientY;
       touchStartPosRef.current = { x: startX, y: startY };
-      // Long-press (550ms steady hold) activates multi-cell range selection handles; quick taps always edit directly
+      // Fast 300ms long-press beats iOS Safari's ~480ms native text-selection timer so drag handles win cleanly
       longPressTimerRef.current = window.setTimeout(() => {
         longPressTimerRef.current = null;
+        longPressActivatedAtRef.current = performance.now();
+        suppressFocusAnchorRef.current = true;
         const coord = { rowIdx: visibleIdx, colIdx };
         if (document.activeElement instanceof HTMLElement) {
           document.activeElement.blur();
@@ -1373,7 +1407,7 @@ export const SessionSheetView = memo(function SessionSheetView({
         setShowSelectionHandles(true);
         setRangeAnchor(coord);
         setRangeFocus(coord);
-      }, 550);
+      }, 300);
     },
     []
   );
@@ -1926,6 +1960,7 @@ export const SessionSheetView = memo(function SessionSheetView({
     },
     [filteredRows.length, getOuterScrollRoot]
   );
+  syncOuterVirtualWindowRef.current = syncOuterVirtualWindow;
 
   // Reset virtualization window and Cards window when switching sessions or filters
   useEffect(() => {
@@ -2565,14 +2600,27 @@ export const SessionSheetView = memo(function SessionSheetView({
       setOverlayRect(null);
       return;
     }
-    const geom = dragGeometryRef.current || captureSheetGeometry();
+    const freshGeom = captureSheetGeometry();
+    if (freshGeom && freshGeom.rows.length > 0 && (isHandleDraggingRef.current || isMouseDraggingRef.current)) {
+      dragGeometryRef.current = freshGeom;
+    }
+    const geom = freshGeom || dragGeometryRef.current;
     if (!geom) {
       setOverlayRect(null);
       return;
     }
     const box = computeBoxFromGeometry(geom, rangeAnchor, rangeFocus);
     setOverlayRect(box);
-  }, [cellRangeBounds, rangeAnchor, rangeFocus, filteredRows, viewMode, captureSheetGeometry]);
+  }, [
+    cellRangeBounds,
+    rangeAnchor,
+    rangeFocus,
+    filteredRows,
+    viewMode,
+    virtualWindow.startIdx,
+    virtualWindow.endIdx,
+    captureSheetGeometry,
+  ]);
 
   useEffect(() => {
     if (!cellRangeBounds || viewMode !== 'table') return;
@@ -2616,7 +2664,7 @@ export const SessionSheetView = memo(function SessionSheetView({
   const startCornerHandleDrag = useCallback(
     (
       corner: 'topLeft' | 'bottomRight',
-      e: React.TouchEvent<HTMLElement> | React.MouseEvent<HTMLElement>
+      e: TouchEvent | React.TouchEvent<HTMLElement> | React.MouseEvent<HTMLElement>
     ) => {
       const isTouch = 'touches' in e;
       if (isTouch) {
@@ -2627,8 +2675,16 @@ export const SessionSheetView = memo(function SessionSheetView({
 
       if (!cellRangeBounds) return;
       e.stopPropagation();
-      if (!isTouch) {
-        e.preventDefault();
+      if ('cancelable' in e ? e.cancelable : true) {
+        try {
+          e.preventDefault();
+        } catch {
+          // Passive listener fallback
+        }
+      }
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
       }
 
       const clientX = isTouch ? e.touches[0]?.clientX ?? 0 : e.clientX;
@@ -2690,6 +2746,7 @@ export const SessionSheetView = memo(function SessionSheetView({
       lastTouchPointRef.current = { x: clientX, y: clientY };
       isHandleDraggingRef.current = true;
       document.documentElement.style.overscrollBehaviorY = 'none';
+      setShowSelectionHandles(true);
       setIsTouchDragging(true);
       setSelectedRowIds(new Set());
       setBulkEditOpen(false);
@@ -2698,6 +2755,28 @@ export const SessionSheetView = memo(function SessionSheetView({
     },
     [cellRangeBounds, captureSheetGeometry]
   );
+
+  const startCornerHandleDragRef = useRef(startCornerHandleDrag);
+  startCornerHandleDragRef.current = startCornerHandleDrag;
+
+  // Bind non-passive native touchstart listeners directly on corner drag handles so iOS Safari
+  // NEVER steals the drag touch to open the keyboard, AutoFill Contact, or native text selection.
+  useEffect(() => {
+    const tl = topLeftHandleRef.current;
+    const br = bottomRightHandleRef.current;
+    const onTlTouchStart = (e: TouchEvent) => {
+      startCornerHandleDragRef.current('topLeft', e);
+    };
+    const onBrTouchStart = (e: TouchEvent) => {
+      startCornerHandleDragRef.current('bottomRight', e);
+    };
+    tl?.addEventListener('touchstart', onTlTouchStart, { passive: false });
+    br?.addEventListener('touchstart', onBrTouchStart, { passive: false });
+    return () => {
+      tl?.removeEventListener('touchstart', onTlTouchStart);
+      br?.removeEventListener('touchstart', onBrTouchStart);
+    };
+  }, [Boolean(cellRangeBounds && overlayRect), showSelectionHandles, hasMultiCellRange, isTouchDragging]);
 
   const handleToggleRowCheckbox = (
     rowId: string,
@@ -4356,7 +4435,30 @@ export const SessionSheetView = memo(function SessionSheetView({
             </div>
           )}
           <div ref={tableScrollRef}>
-            <div ref={tableContainerRef} className="relative">
+            <div
+              ref={tableContainerRef}
+              className="relative"
+              onClickCapture={(e) => {
+                if (
+                  suppressFocusAnchorRef.current ||
+                  performance.now() - longPressActivatedAtRef.current < 550
+                ) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }
+              }}
+              onFocusCapture={(e) => {
+                if (
+                  suppressFocusAnchorRef.current ||
+                  performance.now() - longPressActivatedAtRef.current < 550
+                ) {
+                  e.stopPropagation();
+                  if (e.target instanceof HTMLElement) {
+                    e.target.blur();
+                  }
+                }
+              }}
+            >
               <div
                 className={`kk-surface-card rounded-2xl overflow-hidden ${
                   isTouchDragging ? 'select-none touch-none' : ''
@@ -4579,7 +4681,7 @@ export const SessionSheetView = memo(function SessionSheetView({
           </table>
           </div>
 
-          {/* Single Persistent Google Sheets Selection Box (handles only in multi-select/long-press so single-tap editing is never blocked) */}
+          {/* Single Persistent Google Sheets Selection Box (bottom-right drag dot always ready on cell select; both dots on long-press/multi-select) */}
           {cellRangeBounds && overlayRect && (
             <div
               ref={selectionBoxRef}
@@ -4596,29 +4698,33 @@ export const SessionSheetView = memo(function SessionSheetView({
               }`}
             >
               {(showSelectionHandles || hasMultiCellRange || isTouchDragging) && (
-                <>
-                  <span
-                    key="sheet-handle-tl"
-                    role="presentation"
-                    aria-label="Drag selection start handle"
-                    onTouchStart={(e) => startCornerHandleDrag('topLeft', e)}
-                    onMouseDown={(e) => startCornerHandleDrag('topLeft', e)}
-                    className="pointer-events-auto absolute -top-[16px] -left-[16px] w-8 h-8 flex items-center justify-center z-20 touch-none cursor-nwse-resize select-none"
-                  >
-                    <span className="w-[11px] h-[11px] rounded-full bg-blue-600 dark:bg-teal-400 ring-2 ring-white dark:ring-slate-950 shadow-md pointer-events-none" />
-                  </span>
-                  <span
-                    key="sheet-handle-br"
-                    role="presentation"
-                    aria-label="Drag selection end handle"
-                    onTouchStart={(e) => startCornerHandleDrag('bottomRight', e)}
-                    onMouseDown={(e) => startCornerHandleDrag('bottomRight', e)}
-                    className="pointer-events-auto absolute -bottom-[16px] -right-[16px] w-8 h-8 flex items-center justify-center z-20 touch-none cursor-nwse-resize select-none"
-                  >
-                    <span className="w-[11px] h-[11px] rounded-full bg-blue-600 dark:bg-teal-400 ring-2 ring-white dark:ring-slate-950 shadow-md pointer-events-none" />
-                  </span>
-                </>
+                <span
+                  ref={topLeftHandleRef}
+                  key="sheet-handle-tl"
+                  role="presentation"
+                  aria-label="Drag selection start handle"
+                  onMouseDown={(e) => startCornerHandleDrag('topLeft', e)}
+                  style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none', touchAction: 'none' }}
+                  className="pointer-events-auto absolute -top-[16px] -left-[16px] w-8 h-8 flex items-center justify-center z-20 touch-none cursor-nwse-resize select-none"
+                >
+                  <span className="w-[12px] h-[12px] rounded-full bg-blue-600 dark:bg-teal-400 ring-2 ring-white dark:ring-slate-950 shadow-md pointer-events-none" />
+                </span>
               )}
+              <span
+                ref={bottomRightHandleRef}
+                key="sheet-handle-br"
+                role="presentation"
+                aria-label="Drag selection end handle"
+                onMouseDown={(e) => startCornerHandleDrag('bottomRight', e)}
+                style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none', touchAction: 'none' }}
+                className={`pointer-events-auto absolute flex items-center justify-center z-20 touch-none cursor-nwse-resize select-none ${
+                  showSelectionHandles || hasMultiCellRange || isTouchDragging
+                    ? '-bottom-[16px] -right-[16px] w-8 h-8'
+                    : '-bottom-[13px] -right-[13px] w-[26px] h-[26px]'
+                }`}
+              >
+                <span className="w-[12px] h-[12px] rounded-full bg-blue-600 dark:bg-teal-400 ring-2 ring-white dark:ring-slate-950 shadow-md pointer-events-none" />
+              </span>
             </div>
           )}
         </div>
