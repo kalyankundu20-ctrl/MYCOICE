@@ -1592,6 +1592,66 @@ export const SessionSheetView = memo(function SessionSheetView({
 
   const isItemSearch = trimmedSearch !== '' && !isNumberSearch && isItemCodeToken(trimmedSearch);
 
+  // Detect seller-wise number search like "SUDEB 96357", "MY CHOICE 96357", "SUDEB E5 96357", or "96357 SUDEB"
+  // so that ONLY that seller's full list opens with the searched number highlighted & pinned/jumpable!
+  const sellerNumberSearch = useMemo(() => {
+    if (!trimmedSearch || isNumberSearch) return null;
+    const tokens = trimmedSearch.split(/\s+/).filter(Boolean);
+    if (tokens.length < 2) return null;
+    const numberTokens = tokens.filter((t) => /^\d{1,5}$/.test(t));
+    const nonNumberTokens = tokens.filter((t) => !/^\d{1,5}$/.test(t));
+    if (numberTokens.length === 0 || nonNumberTokens.length === 0) return null;
+    const sellerTokens = nonNumberTokens.filter((t) => !isItemCodeToken(t));
+    const itemTokens = nonNumberTokens.filter((t) => isItemCodeToken(t));
+    if (sellerTokens.length === 0) return null;
+    // If an actual seller name literally matches the full phrase (e.g. "RAM 2"), treat as plain name search
+    const lowerFull = trimmedSearch.toLowerCase();
+    for (let i = 0; i < computation.rows.length; i++) {
+      const r = computation.rows[i];
+      if (
+        r.resolvedName.toLowerCase().includes(lowerFull) ||
+        r.name.toLowerCase().includes(lowerFull)
+      ) {
+        return null;
+      }
+    }
+    return {
+      sellerQuery: sellerTokens.join(' '),
+      sellerTokens,
+      itemTokens,
+      numberTokens,
+      primaryNumber: numberTokens[numberTokens.length - 1],
+    };
+  }, [trimmedSearch, isNumberSearch, isItemCodeToken, computation.rows]);
+
+  const hasNumberFocusSearch = isNumberSearch || Boolean(sellerNumberSearch);
+
+  const rowMatchesSellerScope = useCallback(
+    (
+      r: ComputedTicketRow,
+      scope: { sellerQuery: string; sellerTokens: string[]; itemTokens: string[] }
+    ): boolean => {
+      const rowItemUpper = r.item.trim().toUpperCase();
+      if (
+        scope.itemTokens.length > 0 &&
+        !scope.itemTokens.every((tok) => rowItemUpper === tok.toUpperCase())
+      ) {
+        return false;
+      }
+      const rnLower = r.resolvedName.toLowerCase();
+      const nLower = r.name.toLowerCase();
+      const sellerLower = scope.sellerQuery.toLowerCase();
+      if (rnLower.includes(sellerLower) || nLower.includes(sellerLower)) {
+        return true;
+      }
+      return scope.sellerTokens.every((tok) => {
+        const tl = tok.toLowerCase();
+        return rnLower.includes(tl) || nLower.includes(tl);
+      });
+    },
+    []
+  );
+
   const rowMatchesNumberQuery = useCallback((r: ComputedTicketRow, q: string): boolean => {
     if (r.start.includes(q) || r.end.includes(q)) {
       return true;
@@ -1742,9 +1802,14 @@ export const SessionSheetView = memo(function SessionSheetView({
         ) {
           return false;
         }
-        // On numeric search (e.g. 25127), keep all rows available so matches can be pinned
+        // On pure numeric search (e.g. 25127), keep all rows available so matches can be pinned
         // right at the top AND full upar/niche context remains one tap away.
         if (!trimmedSearch || isNumberSearch) return true;
+        // On seller-wise number search (e.g. "SUDEB 96357"), open ONLY that seller's full list
+        // while keeping the searched number highlighted & pinned/jumpable inside that seller's list!
+        if (sellerNumberSearch) {
+          return rowMatchesSellerScope(r, sellerNumberSearch);
+        }
         return rowMatchesTextOrItemQuery(r, trimmedSearch);
       }),
     [
@@ -1752,13 +1817,15 @@ export const SessionSheetView = memo(function SessionSheetView({
       statusFilter,
       trimmedSearch,
       isNumberSearch,
+      sellerNumberSearch,
       stableMatchedIdSet,
+      rowMatchesSellerScope,
       rowMatchesTextOrItemQuery,
     ]
   );
 
   const baseMatchedRowIndices = useMemo(() => {
-    if (!isNumberSearch || stableMatchedRowIds.length === 0) return [] as number[];
+    if (!hasNumberFocusSearch || stableMatchedRowIds.length === 0) return [] as number[];
     const idxById = new Map<string, number>();
     for (let i = 0; i < baseFilteredRows.length; i++) {
       idxById.set(baseFilteredRows[i].id, i);
@@ -1771,7 +1838,7 @@ export const SessionSheetView = memo(function SessionSheetView({
       }
     }
     return indices;
-  }, [isNumberSearch, stableMatchedRowIds, baseFilteredRows]);
+  }, [hasNumberFocusSearch, stableMatchedRowIds, baseFilteredRows]);
 
   const safeMatchIdx =
     baseMatchedRowIndices.length > 0 ? Math.min(activeMatchIdx, baseMatchedRowIndices.length - 1) : 0;
@@ -1795,7 +1862,7 @@ export const SessionSheetView = memo(function SessionSheetView({
   }, [baseMatchedRowIndices, baseFilteredRows]);
 
   const isPinnedSearchTop =
-    isNumberSearch && baseMatchedRowIndices.length > 0 && !searchShowContext;
+    hasNumberFocusSearch && baseMatchedRowIndices.length > 0 && !searchShowContext;
 
   // When a searched number is found, place ALL matching rows right at the TOP of the table/cards
   // (with the active match first) so it is immediately visible under the header without scrolling,
@@ -1835,17 +1902,38 @@ export const SessionSheetView = memo(function SessionSheetView({
 
   const searchStats = useMemo(() => {
     if (!trimmedSearch) return null;
-    if (isNumberSearch) {
+    if (hasNumberFocusSearch) {
       let rowsQty = 0;
       for (let i = 0; i < baseMatchedRowIndices.length; i++) {
         const row = baseFilteredRows[baseMatchedRowIndices[i]];
         if (row) rowsQty += row.qty;
       }
       let exactNumQty: number | null = null;
-      if (trimmedSearch.length === 5) {
+      if (isNumberSearch && trimmedSearch.length === 5) {
         const idx = parseInt(trimmedSearch, 10);
         if (Number.isFinite(idx) && idx >= 0 && idx < computation.numberTotals.length) {
           exactNumQty = round2(computation.numberTotals[idx]);
+        }
+      } else if (sellerNumberSearch && sellerNumberSearch.primaryNumber.length === 5) {
+        const targetInt = parseInt(sellerNumberSearch.primaryNumber, 10);
+        if (Number.isFinite(targetInt)) {
+          let sellerNumSum = 0;
+          for (let i = 0; i < baseMatchedRowIndices.length; i++) {
+            const row = baseFilteredRows[baseMatchedRowIndices[i]];
+            if (!row || row.qty <= 0) continue;
+            if (
+              row.startNumInt !== null &&
+              row.rangeEndInt !== null &&
+              targetInt >= row.startNumInt &&
+              targetInt <= row.rangeEndInt
+            ) {
+              const span = Math.max(1, row.rangeEndInt - row.startNumInt + 1);
+              sellerNumSum += row.qty / span;
+            }
+          }
+          if (sellerNumSum > 0) {
+            exactNumQty = round2(sellerNumSum);
+          }
         }
       }
       return {
@@ -1862,6 +1950,8 @@ export const SessionSheetView = memo(function SessionSheetView({
   }, [
     trimmedSearch,
     isNumberSearch,
+    sellerNumberSearch,
+    hasNumberFocusSearch,
     baseMatchedRowIndices,
     baseFilteredRows,
     filteredRows.length,
@@ -2073,7 +2163,7 @@ export const SessionSheetView = memo(function SessionSheetView({
 
   const scrollMatchedRowIntoPosition = useCallback(
     (peekAboveRows = 0, smooth = false, targetIndexOverride?: number) => {
-      if (!isNumberSearch || !activeMatchedRowId) return;
+      if (!hasNumberFocusSearch || !activeMatchedRowId) return;
       const targetVisibleIdx =
         targetIndexOverride !== undefined ? targetIndexOverride : activeMatchVisibleIdx;
       if (viewMode === 'table') {
@@ -2175,7 +2265,7 @@ export const SessionSheetView = memo(function SessionSheetView({
       }
     },
     [
-      isNumberSearch,
+      hasNumberFocusSearch,
       activeMatchedRowId,
       activeMatchVisibleIdx,
       filteredRows.length,
@@ -2272,7 +2362,7 @@ export const SessionSheetView = memo(function SessionSheetView({
       }
       resizeObserver?.disconnect();
     };
-  }, [getOuterScrollRoot, measureSearchPinState, sessionId, isNumberSearch, matchedRowIndices.length]);
+  }, [getOuterScrollRoot, measureSearchPinState, sessionId, hasNumberFocusSearch, matchedRowIndices.length]);
 
   const clearSearchGuardTimers = useCallback(() => {
     if (searchGuardTimersRef.current.length > 0) {
@@ -2473,7 +2563,7 @@ export const SessionSheetView = memo(function SessionSheetView({
 
   // When user switches to context view (showing upar/niche surrounding rows), scroll the match cleanly to the top
   useEffect(() => {
-    if (!isNumberSearch || !activeMatchedRowId || !searchShowContext) return;
+    if (!hasNumberFocusSearch || !activeMatchedRowId || !searchShowContext) return;
     if (
       tbodyRef.current &&
       document.activeElement &&
@@ -2488,7 +2578,7 @@ export const SessionSheetView = memo(function SessionSheetView({
     });
     return () => window.cancelAnimationFrame(raf);
   }, [
-    isNumberSearch,
+    hasNumberFocusSearch,
     activeMatchedRowId,
     searchShowContext,
     activeMatchOriginalIdx,
@@ -3387,7 +3477,8 @@ export const SessionSheetView = memo(function SessionSheetView({
 
   const cardRows = useMemo(() => {
     if (viewMode !== 'cards') return [] as ComputedTicketRow[];
-    const hasFilter = (deferredSearchQuery.trim() !== '' && !isNumberSearch) || statusFilter === 'overlimit';
+    const hasFilter =
+      (deferredSearchQuery.trim() !== '' && !isNumberSearch) || statusFilter === 'overlimit';
     if (hasFilter) return filteredRows;
     const populated: ComputedTicketRow[] = [];
     let firstEmpty: ComputedTicketRow | null = null;
@@ -4030,7 +4121,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                 onBlur={handleSearchInputBlur}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && isNumberSearch && matchedRowIndices.length > 0) {
+                  if (e.key === 'Enter' && hasNumberFocusSearch && matchedRowIndices.length > 0) {
                     e.preventDefault();
                     searchInputRef.current?.blur();
                     if (matchedRowIndices.length > 1) {
@@ -4100,7 +4191,7 @@ export const SessionSheetView = memo(function SessionSheetView({
             </button>
           </div>
 
-        {isNumberSearch && (
+        {hasNumberFocusSearch && (
           <div
             className={`rounded-2xl px-3 py-1.5 flex items-center justify-between gap-2 text-xs font-bold border shadow-xs ${
               matchedRowIndices.length > 0
@@ -4123,7 +4214,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                         scrollMatchedRowIntoPosition(0, true, 0);
                       }
                     }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500 text-white font-mono-tabular font-black text-[11px] cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500 text-white font-mono-tabular font-black text-[11px] uppercase cursor-pointer"
                     title="Show searched number at top"
                   >
                     <span>{trimmedSearch}</span>
@@ -4207,13 +4298,22 @@ export const SessionSheetView = memo(function SessionSheetView({
               </>
             ) : (
               <span className="text-[11px] font-semibold">
-                <strong className="font-mono-tabular text-slate-900 dark:text-white">{trimmedSearch}</strong> — koi matching number nahi mila
+                <strong className="font-mono-tabular text-slate-900 dark:text-white uppercase">
+                  {trimmedSearch}
+                </strong>{' '}
+                — koi matching number nahi mila
+                {sellerNumberSearch && baseFilteredRows.length > 0 && (
+                  <span className="ml-1.5 text-slate-500 dark:text-slate-400 font-mono-tabular">
+                    ({sellerNumberSearch.sellerQuery.toUpperCase()}: {formatINR(baseFilteredRows.length)}{' '}
+                    {baseFilteredRows.length === 1 ? 'row' : 'rows'})
+                  </span>
+                )}
               </span>
             )}
           </div>
         )}
 
-        {trimmedSearch && !isNumberSearch && searchStats && (
+        {trimmedSearch && !hasNumberFocusSearch && searchStats && (
           <div
             className={`rounded-2xl px-3 py-1.5 flex items-center justify-between gap-2 text-xs font-bold border shadow-xs ${
               searchStats.rowCount > 0
@@ -4525,9 +4625,10 @@ export const SessionSheetView = memo(function SessionSheetView({
                           isPastedRow && (!prevVisibleRow || !highlightedSet.has(prevVisibleRow.id));
                         const isPastedBottom =
                           isPastedRow && (!nextVisibleRow || !highlightedSet.has(nextVisibleRow.id));
-                        const isActiveSearchMatch = isNumberSearch && row.id === activeMatchedRowId;
+                        const isActiveSearchMatch =
+                          hasNumberFocusSearch && row.id === activeMatchedRowId;
                         const isOtherSearchMatch =
-                          isNumberSearch && !isActiveSearchMatch && matchedRowIdSet.has(row.id);
+                          hasNumberFocusSearch && !isActiveSearchMatch && matchedRowIdSet.has(row.id);
                         const isMasterPortalRow = Boolean(
                           highlightMasterPortalRows &&
                             (row.id.startsWith('seller::') || row.id.startsWith('sub::'))
@@ -4728,7 +4829,7 @@ export const SessionSheetView = memo(function SessionSheetView({
             </div>
           )}
         </div>
-        {isNumberSearch && matchedRowIndices.length > 0 && (
+        {hasNumberFocusSearch && matchedRowIndices.length > 0 && (
           <div aria-hidden="true" className="h-[38vh] pointer-events-none" />
         )}
         </div>
@@ -4741,9 +4842,9 @@ export const SessionSheetView = memo(function SessionSheetView({
             const nextCardRow = cardRows[cardIdx + 1];
             const isCardSelected = selectedRowIds.has(row.id);
             const isCardPasted = highlightedSet.has(row.id);
-            const isCardActiveMatch = isNumberSearch && row.id === activeMatchedRowId;
+            const isCardActiveMatch = hasNumberFocusSearch && row.id === activeMatchedRowId;
             const isCardOtherMatch =
-              isNumberSearch && !isCardActiveMatch && matchedRowIdSet.has(row.id);
+              hasNumberFocusSearch && !isCardActiveMatch && matchedRowIdSet.has(row.id);
             return (
               <div
                 key={row.id}
