@@ -1180,6 +1180,51 @@ export default function App() {
     []
   );
 
+  // Collect already-archived Seller/Master (`seller::`) and Sub-Seller (`sub::`) row IDs from strictly
+  // older closed dates (`snap.date < liveDate`) so yesterday's closed rows can NEVER resurrect onto today's
+  // bill after a Firebase 1:30 PM quota reset or stale mobile boot-cache sync.
+  const collectPriorArchivedPartyRowIds = useCallback(
+    (
+      historyList: DaySnapshot[],
+      liveDate: string,
+      recycleBinList?: DaySnapshot[]
+    ): Set<string> => {
+      const ids = new Set<string>();
+      if (!liveDate) return ids;
+      const scanList = (list: DaySnapshot[] | undefined, limit: number) => {
+        if (!Array.isArray(list) || list.length === 0) return;
+        let checked = 0;
+        for (const snap of list) {
+          if (!snap?.date || snap.date >= liveDate) continue;
+          const snapEntries = snap.entries;
+          if (!snapEntries) continue;
+          for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
+            const rows = snapEntries[sid] || [];
+            for (const r of rows) {
+              const id = r?.id;
+              if (!id) continue;
+              if (id.startsWith('seller::') || id.startsWith('sub::')) {
+                ids.add(id);
+                const firstSep = id.indexOf('::');
+                const secondSep = firstSep >= 0 ? id.indexOf('::', firstSep + 2) : -1;
+                if (secondSep > firstSep + 2) {
+                  const rawId = id.slice(secondSep + 2);
+                  if (rawId.length >= 12) ids.add(rawId);
+                }
+              }
+            }
+          }
+          checked += 1;
+          if (checked >= limit) break;
+        }
+      };
+      scanList(historyList, 30);
+      scanList(recycleBinList, 15);
+      return ids;
+    },
+    []
+  );
+
   const updateAdminRestoredMode = useCallback(
     (next: AdminRestoredArchiveMode | null) => {
       isAdminRestoredViewRef.current = Boolean(next);
@@ -2035,16 +2080,47 @@ export default function App() {
     sheetsHydratedOnceRef.current = true;
     const closeGuard = dayCloseGuardRef.current;
     const liveDate = latestStateRef.current.date;
-    const archivedClosedSavedAtByDate = new Map<string, number>();
-    for (const h of latestStateRef.current.history || []) {
-      if (!h?.date || (liveDate && h.date >= liveDate)) continue;
-      const ms = h.savedAt ? Date.parse(h.savedAt) : 0;
-      const prevMs = archivedClosedSavedAtByDate.get(h.date) ?? 0;
-      archivedClosedSavedAtByDate.set(h.date, Number.isFinite(ms) && ms > prevMs ? ms : prevMs);
-    }
+    const priorArchivedPartyIds = collectPriorArchivedPartyRowIds(
+      latestStateRef.current.history || [],
+      liveDate,
+      latestStateRef.current.recycleBin || []
+    );
     const hasRealSheetSnapshotSinceClose = Boolean(
       closeGuard && sheetsSnapshotSeqRef.current > closeGuard.startedSheetsSeq
     );
+
+    const partiesNeedingArchivePurge = new Set<string>();
+    const filterUnarchivedPartyRows = (
+      sheet: CloudPartySheetDoc,
+      isSubSheet: boolean,
+      sid: SessionId,
+      rows: TicketEntryRow[] | undefined
+    ): { raw: TicketEntryRow[]; filtered: TicketEntryRow[] } => {
+      const cleaned = sanitizeSheetEntriesForCloud(rows || [], sheet.partyName);
+      if (priorArchivedPartyIds.size === 0) {
+        return { raw: cleaned, filtered: cleaned };
+      }
+      const prefix = isSubSheet ? `sub::${sheet.partyId}::` : `seller::${sheet.partyId}::`;
+      const filtered = cleaned.filter((r) => {
+        if (r.id.startsWith('admin::')) return true;
+        const rawId = r.id.startsWith(prefix) ? r.id.slice(prefix.length) : r.id;
+        const taggedId = `${prefix}${rawId}`;
+        const isArchivedGhost =
+          priorArchivedPartyIds.has(taggedId) ||
+          (rawId.length >= 12 && priorArchivedPartyIds.has(rawId));
+        if (isArchivedGhost) {
+          const delKey = `${sheet.partyId}::${sid}::${rawId}`;
+          if (isSubSheet) {
+            adminExplicitlyDeletedSubRowsRef.current.add(delKey);
+          } else {
+            adminExplicitlyDeletedSellerRowsRef.current.add(delKey);
+          }
+          return false;
+        }
+        return true;
+      });
+      return { raw: cleaned, filtered };
+    };
 
     const changedRemoteSheets: {
       sheet: CloudPartySheetDoc;
@@ -2053,38 +2129,51 @@ export default function App() {
       isSubSheet: boolean;
     }[] = [];
 
-    for (const sheet of cloudSheets) {
-      const isSubSheet = Boolean(sheet.parentMasterId);
+    for (const rawSheet of cloudSheets) {
+      const isSubSheet = Boolean(rawSheet.parentMasterId);
 
-      // STRICT CLOSED-DATE GUARD: Ignore a sheet whose date is strictly older than liveDate
-      // and was ALREADY archived — UNLESS its server updatedAt is strictly >30s newer than
-      // the archived snapshot's savedAt (delayed mobile client tagged a brand-new upload with old date).
-      const closedAtMs =
-        sheet.date && liveDate && sheet.date < liveDate
-          ? archivedClosedSavedAtByDate.get(sheet.date)
-          : undefined;
-      const sheetUpdatedMsForDate = getFirestoreTimestampMs(sheet.updatedAt);
-      const isDelayedLiveEntryOnArchivedDate = Boolean(
-        closedAtMs !== undefined && closedAtMs > 0 && sheetUpdatedMsForDate > closedAtMs + 30_000
-      );
-      if (closedAtMs !== undefined && !isDelayedLiveEntryOnArchivedDate) {
-        lastCloudSheetSigRef.current[sheet.partyId] = emptySig;
+      // STRICT DATE GUARD: Yesterday's Master/Seller/Sub-Seller sheet (`sheet.date < liveDate`)
+      // MUST NEVER merge onto today's live billing date — even if a stale phone auto-pushed it
+      // after a Firebase 1:30 PM quota reset!
+      if (rawSheet.date && liveDate && rawSheet.date < liveDate) {
+        lastCloudSheetSigRef.current[rawSheet.partyId] = emptySig;
         if (isSubSheet) {
           const rootMaster =
-            resolveTopLevelMasterParty(sheet.partyId, cloudParties) ||
-            cloudParties.find((p) => p.partyId === sheet.parentMasterId);
-          const effName = (rootMaster?.name || sheet.partyName).trim();
-          subSheetMergedSigRef.current[sheet.partyId] = `${effName.toUpperCase()}::${emptySig}`;
+            resolveTopLevelMasterParty(rawSheet.partyId, cloudParties) ||
+            cloudParties.find((p) => p.partyId === rawSheet.parentMasterId);
+          const effName = (rootMaster?.name || rawSheet.partyName).trim();
+          subSheetMergedSigRef.current[rawSheet.partyId] = `${effName.toUpperCase()}::${emptySig}`;
         }
         continue;
       }
 
+      const res1 = filterUnarchivedPartyRows(rawSheet, isSubSheet, '1PM', rawSheet.entries1PM);
+      const res6 = filterUnarchivedPartyRows(rawSheet, isSubSheet, '6PM', rawSheet.entries6PM);
+      const res8 = filterUnarchivedPartyRows(rawSheet, isSubSheet, '8PM', rawSheet.entries8PM);
+      const sheet: CloudPartySheetDoc = {
+        ...rawSheet,
+        entries1PM: res1.filtered,
+        entries6PM: res6.filtered,
+        entries8PM: res8.filtered,
+      };
+      if (
+        res1.filtered.length !== res1.raw.length ||
+        res6.filtered.length !== res6.raw.length ||
+        res8.filtered.length !== res8.raw.length
+      ) {
+        partiesNeedingArchivePurge.add(sheet.partyId);
+        adminPendingRemoteMutationPartiesRef.current.add(sheet.partyId);
+        try {
+          window.localStorage.removeItem(
+            `kk-seller-portal-boot-v1:${cloudSession.agencyId}:${sheet.partyId}`
+          );
+        } catch {
+          // ignore storage errors
+        }
+      }
+
       // Use order-independent canonical signature so partial changedSessions pushes NEVER echo back as false edits.
-      const sig = serializeFullSheetCanonical(
-        sanitizeSheetEntriesForCloud(sheet.entries1PM || [], sheet.partyName),
-        sanitizeSheetEntriesForCloud(sheet.entries6PM || [], sheet.partyName),
-        sanitizeSheetEntriesForCloud(sheet.entries8PM || [], sheet.partyName)
-      );
+      const sig = serializeFullSheetCanonical(res1.filtered, res6.filtered, res8.filtered);
 
       // Skip stale pre-Close-Day snapshots while Firestore onSnapshot catches up with cleared new-day sheets.
       if (closeGuard && closeGuard.pendingClearPartyIds.has(sheet.partyId)) {
@@ -2369,6 +2458,15 @@ export default function App() {
       };
     });
 
+    if (partiesNeedingArchivePurge.size > 0) {
+      const pids = Array.from(partiesNeedingArchivePurge);
+      window.setTimeout(() => {
+        for (const pid of pids) {
+          flushPartySheetSyncNowRef.current?.(pid);
+        }
+      }, 120);
+    }
+
     if (!isInitialHydration) {
       const names = changedRemoteSheets
         .map((item) =>
@@ -2389,6 +2487,7 @@ export default function App() {
     cloudSheets,
     isAdminRestoredView,
     closeDayDoneTick,
+    collectPriorArchivedPartyRowIds,
     setState,
     showToast,
   ]);
@@ -2772,6 +2871,120 @@ export default function App() {
     state.history,
     state.recycleBin,
     collectPriorArchivedAgentRowIds,
+    applyImmediateState,
+  ]);
+
+  // Self-heal guard for Seller / Master (`seller::`) & Sub-Seller (`sub::`) rows:
+  // If any closed-day rows leaked onto a newer live date (e.g. after a Firebase 1:30 PM quota reset)
+  // while already safely preserved inside a prior Archive snapshot (`h.date < state.date`),
+  // automatically scrub ONLY those stale archived ghost rows from today's live bill AND purge them from Firestore!
+  useEffect(() => {
+    if (!localIdbReady || isAdminRestoredView || dayCloseSyncingRef.current) return;
+    const live = latestStateRef.current;
+    if (!live.date) return;
+    const priorArchivedPartyIds = collectPriorArchivedPartyRowIds(
+      live.history || [],
+      live.date,
+      live.recycleBin || []
+    );
+    if (priorArchivedPartyIds.size === 0) return;
+
+    let removedCount = 0;
+    const scrubbedPartyIds = new Set<string>();
+    const cleanedEntries: Record<SessionId, TicketEntryRow[]> = {
+      '1PM': live.entries['1PM'],
+      '6PM': live.entries['6PM'],
+      '8PM': live.entries['8PM'],
+    };
+
+    const parsePartyRowId = (
+      id: string
+    ): { kind: 'seller' | 'sub'; partyId: string; rawId: string } | null => {
+      if (id.startsWith('seller::')) {
+        const rest = id.slice('seller::'.length);
+        const sep = rest.indexOf('::');
+        if (sep > 0) return { kind: 'seller', partyId: rest.slice(0, sep), rawId: rest.slice(sep + 2) };
+      } else if (id.startsWith('sub::')) {
+        const rest = id.slice('sub::'.length);
+        const sep = rest.indexOf('::');
+        if (sep > 0) return { kind: 'sub', partyId: rest.slice(0, sep), rawId: rest.slice(sep + 2) };
+      }
+      return null;
+    };
+
+    for (const sid of ['1PM', '6PM', '8PM'] as SessionId[]) {
+      const rows = live.entries[sid] || [];
+      const hasStale = rows.some((r) => {
+        if (!r?.id) return false;
+        const parsed = parsePartyRowId(r.id);
+        if (!parsed) return false;
+        return (
+          priorArchivedPartyIds.has(r.id) ||
+          (parsed.rawId.length >= 12 && priorArchivedPartyIds.has(parsed.rawId))
+        );
+      });
+      if (!hasStale) continue;
+      const resolved = computeResolvedNames(rows);
+      const kept: TicketEntryRow[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (isRowBlank(r)) continue;
+        const parsed = parsePartyRowId(r.id);
+        if (
+          parsed &&
+          (priorArchivedPartyIds.has(r.id) ||
+            (parsed.rawId.length >= 12 && priorArchivedPartyIds.has(parsed.rawId)))
+        ) {
+          removedCount += 1;
+          scrubbedPartyIds.add(parsed.partyId);
+          const delKey = `${parsed.partyId}::${sid}::${parsed.rawId}`;
+          if (parsed.kind === 'sub') {
+            adminExplicitlyDeletedSubRowsRef.current.add(delKey);
+          } else {
+            adminExplicitlyDeletedSellerRowsRef.current.add(delKey);
+          }
+          continue;
+        }
+        kept.push(r.name.trim() ? r : { ...r, name: resolved[i] });
+      }
+      cleanedEntries[sid] = normalizeRowsKeepOneTrailing(kept);
+    }
+
+    if (removedCount === 0) return;
+    for (const pid of scrubbedPartyIds) {
+      adminPendingRemoteMutationPartiesRef.current.add(pid);
+      if (cloudSession.kind === 'admin') {
+        try {
+          window.localStorage.removeItem(`kk-seller-portal-boot-v1:${cloudSession.agencyId}:${pid}`);
+        } catch {
+          // ignore storage errors
+        }
+      }
+    }
+    applyImmediateState(
+      {
+        ...live,
+        entries: cleanedEntries,
+      },
+      true
+    );
+    if (scrubbedPartyIds.size > 0) {
+      const idsToFlush = Array.from(scrubbedPartyIds);
+      window.setTimeout(() => {
+        for (const pid of idsToFlush) {
+          flushPartySheetSyncNowRef.current?.(pid);
+        }
+      }, 100);
+    }
+  }, [
+    localIdbReady,
+    isAdminRestoredView,
+    cloudSession,
+    state.date,
+    state.entries,
+    state.history,
+    state.recycleBin,
+    collectPriorArchivedPartyRowIds,
     applyImmediateState,
   ]);
 
@@ -4681,6 +4894,12 @@ export default function App() {
       }
     }
 
+    const priorArchivedPartyIdsForPush = collectPriorArchivedPartyRowIds(
+      currState.history || [],
+      currState.date,
+      currState.recycleBin || []
+    );
+
     const preserveRemoteSellerRowsUnlessDeleted = (
       partyId: string,
       partyName: string,
@@ -4702,9 +4921,16 @@ export default function App() {
       if (remSellerRows.length === 0) return localCleaned;
       const localIds = new Set(localCleaned.map((r) => r.id));
       const preserved: TicketEntryRow[] = [];
+      const sellerPrefix = `seller::${partyId}::`;
       for (const remRow of remSellerRows) {
         if (localIds.has(remRow.id)) continue;
         if (adminExplicitlyDeletedSellerRowsRef.current.has(`${partyId}::${sid}::${remRow.id}`)) {
+          continue;
+        }
+        if (
+          priorArchivedPartyIdsForPush.has(`${sellerPrefix}${remRow.id}`) ||
+          (remRow.id.length >= 12 && priorArchivedPartyIdsForPush.has(remRow.id))
+        ) {
           continue;
         }
         preserved.push(remRow);
@@ -4732,18 +4958,8 @@ export default function App() {
       if (!party) return;
 
       const remoteSheet = cloudSheetsRef.current.find((s) => s.partyId === party.partyId);
-      const archivedMatchForRemoteDate =
-        remoteSheet?.date && liveState.date && remoteSheet.date < liveState.date
-          ? (liveState.history || []).filter((h) => h.date === remoteSheet.date)
-          : [];
-      const archivedMaxSavedAtMs = archivedMatchForRemoteDate.reduce((maxMs, h) => {
-        const ms = h.savedAt ? Date.parse(h.savedAt) : 0;
-        return Number.isFinite(ms) && ms > maxMs ? ms : maxMs;
-      }, 0);
-      const remoteSheetUpdatedMs = remoteSheet ? getFirestoreTimestampMs(remoteSheet.updatedAt) : 0;
       const isRemoteClosedArchivedDate = Boolean(
-        archivedMatchForRemoteDate.length > 0 &&
-          !(archivedMaxSavedAtMs > 0 && remoteSheetUpdatedMs > archivedMaxSavedAtMs + 30_000)
+        remoteSheet?.date && liveState.date && remoteSheet.date < liveState.date
       );
       const remoteHasExistingRows = Boolean(
         remoteSheet &&
@@ -4943,36 +5159,10 @@ export default function App() {
       }
     };
 
-    flushPartySheetSyncNowRef.current = (targetPartyId?: string) => {
-      if (targetPartyId) {
-        pushSinglePartyNow(targetPartyId);
-        return;
-      }
-      for (const pid of Object.keys(partyPushTimersRef.current)) {
-        pushSinglePartyNow(pid);
-      }
-    };
-
-    const currArchivedClosedSavedAtByDate = new Map<string, number>();
-    for (const h of currState.history || []) {
-      if (!h?.date || (currState.date && h.date >= currState.date)) continue;
-      const ms = h.savedAt ? Date.parse(h.savedAt) : 0;
-      const prevMs = currArchivedClosedSavedAtByDate.get(h.date) ?? 0;
-      currArchivedClosedSavedAtByDate.set(
-        h.date,
-        Number.isFinite(ms) && ms > prevMs ? ms : prevMs
-      );
-    }
-
     for (const party of directParties) {
       const remoteSheet = cloudSheetsByPartyId.get(party.partyId);
-      const closedAtMs =
-        remoteSheet?.date && currState.date && remoteSheet.date < currState.date
-          ? currArchivedClosedSavedAtByDate.get(remoteSheet.date)
-          : undefined;
-      const remoteSheetUpdatedMs = remoteSheet ? getFirestoreTimestampMs(remoteSheet.updatedAt) : 0;
       const isRemoteClosedArchivedDate = Boolean(
-        closedAtMs !== undefined && !(closedAtMs > 0 && remoteSheetUpdatedMs > closedAtMs + 30_000)
+        remoteSheet?.date && currState.date && remoteSheet.date < currState.date
       );
 
       const sliced = grouped[party.partyId];
@@ -5167,10 +5357,14 @@ export default function App() {
       subSheetMergedSigRef.current[subParty.partyId] = `${effName.toUpperCase()}::${sig}`;
       inFlightSubPartyPushSigRef.current[subParty.partyId] = sig;
       delete subPartyLastQueuedSigRef.current[subParty.partyId];
+      const subPushDate =
+        remoteSheet.date && liveState.date && remoteSheet.date >= liveState.date
+          ? remoteSheet.date
+          : liveState.date;
       void pushAdminSheetRowsForParty(
         adminUid,
         subParty,
-        remoteSheet.date || liveState.date,
+        subPushDate,
         clean1,
         clean6,
         clean8,
@@ -5204,6 +5398,26 @@ export default function App() {
             delete inFlightSubPartyPushSigRef.current[subParty.partyId];
           }
         });
+    };
+
+    flushPartySheetSyncNowRef.current = (targetPartyId?: string) => {
+      if (targetPartyId) {
+        const isSub = cloudPartiesRef.current.some(
+          (p) => p.partyId === targetPartyId && Boolean(p.parentMasterId)
+        );
+        if (isSub) {
+          pushSingleSubPartyNow(targetPartyId);
+        } else {
+          pushSinglePartyNow(targetPartyId);
+        }
+        return;
+      }
+      for (const pid of Object.keys(partyPushTimersRef.current)) {
+        pushSinglePartyNow(pid);
+      }
+      for (const spid of Object.keys(subPartyPushTimersRef.current)) {
+        pushSingleSubPartyNow(spid);
+      }
     };
 
     for (const subParty of subParties) {
@@ -5290,6 +5504,7 @@ export default function App() {
     isAdminRestoredView,
     state.entries,
     state.date,
+    collectPriorArchivedPartyRowIds,
   ]);
 
   useEffect(() => {
