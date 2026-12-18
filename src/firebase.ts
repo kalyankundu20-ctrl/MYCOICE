@@ -949,10 +949,10 @@ export async function checkLiveFirestoreQuotaStatus(
   }
 
   try {
-    // Probe tiny ~300-byte adminConfig/private doc (strictly 1 Read Unit) instead of
-    // agencies/{agencyId} which carries multi-KB winning1PM/6PM/8PM pastes (up to 15 Read Units!).
+    // Probe tiny ~300-byte private/config doc (strictly 1 Read Unit, matched by firestore.rules)
+    // instead of agencies/{agencyId} which carries multi-KB winning1PM/6PM/8PM pastes (up to 15 Read Units!).
     const snap = await withNetworkTimeout(
-      getDocLite(docLite(dbLite, 'agencies', agencyId, 'adminConfig', 'private')),
+      getDocLite(docLite(dbLite, 'agencies', agencyId, 'private', 'config')),
       8000,
       'NETWORK_TIMEOUT'
     );

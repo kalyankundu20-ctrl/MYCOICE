@@ -520,22 +520,27 @@ export function SellerPortalApp({
   const isArchiveViewOpen = activeTab === 'Archive' || Boolean(restoredSnapshot);
   const agencyUpdatedAtMs = getFirestoreTimestampMs(agency?.updatedAt);
   const lastForegroundAgencyCheckRef = useRef<number>(0);
-  const lastForegroundArchiveBumpRef = useRef<number>(0);
+  const lastLiveAgencyAtRef = useRef<number>(0);
 
-  // Foreground resume sync for already-open tabs / Home Screen PWAs / old links:
-  // On mobile Safari & WhatsApp browsers, Firestore WebChannel sockets often pause in background.
-  // Checking once on visibility/pageshow/online (strictly throttled) keeps old links live forever
-  // without Admin ever needing to share a new link.
+  // Ultra-Low-Read foreground resume sync for already-open tabs / Home Screen PWAs / old links:
+  // Live subscribeSellerPortal already holds an active onSnapshot on agencies/{agencyId}, and
+  // the Archive tab auto-invalidates whenever agency.updatedAt changes on the server.
+  // Only run a stateless fallback fetchAgencyDocOnce if the app resumes after >=15 min AND
+  // live onSnapshot hasn't delivered an agency update in the last 10 min (saves 10K-25K+ Read Units/day
+  // across Seller/Master phones switching back and forth from WhatsApp).
   useEffect(() => {
     if (!uid || !agencyId || !partyId) return;
     const handleResumeSync = () => {
       if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
       if (isFirestoreQuotaCooldownActive()) return;
       const now = Date.now();
-      if (now - lastForegroundAgencyCheckRef.current >= 45_000) {
+      const liveAgencyStale =
+        lastLiveAgencyAtRef.current === 0 || now - lastLiveAgencyAtRef.current >= 10 * 60_000;
+      if (liveAgencyStale && now - lastForegroundAgencyCheckRef.current >= 15 * 60_000) {
         lastForegroundAgencyCheckRef.current = now;
         void fetchAgencyDocOnce(agencyId).then((freshAgency) => {
           if (freshAgency) {
+            lastLiveAgencyAtRef.current = Date.now();
             setAgency((prev) => {
               const prevTs = getFirestoreTimestampMs(prev?.updatedAt);
               const nextTs = getFirestoreTimestampMs(freshAgency.updatedAt);
@@ -556,10 +561,6 @@ export function SellerPortalApp({
           }
         });
       }
-      if (isArchiveViewOpen && now - lastForegroundArchiveBumpRef.current >= 20_000) {
-        lastForegroundArchiveBumpRef.current = now;
-        setArchiveRefreshNonce((n) => n + 1);
-      }
     };
 
     const onPageShow = (event: PageTransitionEvent) => {
@@ -573,7 +574,7 @@ export function SellerPortalApp({
       window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener('online', handleResumeSync);
     };
-  }, [uid, agencyId, partyId, isArchiveViewOpen]);
+  }, [uid, agencyId, partyId]);
 
   // Ultra-Low-Read Archive Sync (Strictly Current Day + Previous Day, No Recycle Bin):
   // 1. Cached archives from localStorage render immediately at 0ms & 0 Firestore reads.
@@ -1122,6 +1123,7 @@ export function SellerPortalApp({
     const unsub = subscribeSellerPortal(agencyId, partyId, {
       onAgency: (docData) => {
         receivedLiveAgency = true;
+        lastLiveAgencyAtRef.current = Date.now();
         handleAgencyDoc(docData);
       },
       onParty: (partyDoc) => {

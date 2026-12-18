@@ -468,7 +468,7 @@ export function SettingsDrawer({
                       </div>
                       {topReadSources.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-slate-200/70 dark:border-slate-800/80 text-[9px] font-semibold text-slate-500 dark:text-slate-400">
-                          <span>Kharch:</span>
+                          <span>Is phone par:</span>
                           {topReadSources.map(([src, units]) => (
                             <span
                               key={src}
@@ -478,6 +478,11 @@ export function SettingsDrawer({
                             </span>
                           ))}
                         </div>
+                      )}
+                      {readStatusIsBad && usage.readUnits < FIRESTORE_FREE_DAILY_READ_LIMIT && (
+                        <p className="text-[10px] leading-snug font-medium text-rose-700/90 dark:text-rose-200/90 pt-1">
+                          Is phone par sirf {usage.readUnits.toLocaleString()} reads record hue — baaki reads dusre Sellers / Masters / Share Admin phones aur server rules me kharch hue (50,000 limit sabhi phones par milkar lagti hai).
+                        </p>
                       )}
                     </div>
 
