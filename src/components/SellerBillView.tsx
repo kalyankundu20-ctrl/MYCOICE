@@ -723,20 +723,34 @@ export const SellerBillView = memo(function SellerBillView({
             {formatINR(totals.prize)}
           </div>
         </div>
-        <div className="kk-surface-card kk-kpi-fresh rounded-xl sm:rounded-2xl px-2.5 py-1 sm:px-4 sm:py-3 text-center">
-          <div className="text-[10px] sm:text-[11px] leading-tight font-semibold text-slate-500 dark:text-slate-300">Fresh Bill (=)</div>
-          <div
-            className={`mt-0 sm:mt-1 text-[16px] leading-tight sm:text-xl font-bold font-mono-tabular ${
-              totals.fresh > 0
-                ? 'text-emerald-700 dark:text-emerald-300'
-                : totals.fresh < 0
-                  ? 'text-rose-600 dark:text-rose-400'
-                  : 'text-slate-950 dark:text-white'
-            }`}
-          >
-            {formatINR(totals.fresh)}
-          </div>
-        </div>
+        {(() => {
+          const limitFresh = limitBillCalc.fresh;
+          const topFreshAfterLimit = round2(totals.fresh - limitFresh);
+          const hasLimitFresh = limitFresh !== 0;
+          return (
+            <div className="kk-surface-card kk-kpi-fresh rounded-xl sm:rounded-2xl px-2.5 py-1 sm:px-4 sm:py-3 text-center">
+              <div className="text-[10px] sm:text-[11px] leading-tight font-semibold text-slate-500 dark:text-slate-300">
+                {hasLimitFresh ? 'Fresh Bill (- Limit)' : 'Fresh Bill (=)'}
+              </div>
+              <div
+                className={`mt-0 sm:mt-1 text-[16px] leading-tight sm:text-xl font-bold font-mono-tabular ${
+                  topFreshAfterLimit > 0
+                    ? 'text-emerald-700 dark:text-emerald-300'
+                    : topFreshAfterLimit < 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-slate-950 dark:text-white'
+                }`}
+              >
+                {formatINR(topFreshAfterLimit)}
+              </div>
+              {hasLimitFresh && (
+                <div className="text-[9px] sm:text-[10px] leading-tight font-semibold font-mono-tabular text-slate-400 dark:text-slate-400 truncate">
+                  {formatINR(totals.fresh)} {limitFresh > 0 ? '-' : '+'} {formatINR(Math.abs(limitFresh))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
         <div className="col-span-2 lg:col-span-1 kk-brand-gradient kk-kpi-net text-white rounded-xl sm:rounded-2xl px-3 py-1.5 sm:px-5 sm:py-3.5 flex flex-col items-center justify-center text-center">
           <div className="text-[12px] sm:text-[14px] lg:text-xs leading-tight font-bold tracking-wide text-white/90 whitespace-nowrap">
             Net Payable Total
