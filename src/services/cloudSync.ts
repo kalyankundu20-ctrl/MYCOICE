@@ -6214,7 +6214,7 @@ export async function carryForwardSubSellerBalancesCloud(
 }
 
 const PUBLIC_ANNOUNCEMENT_CACHE_PREFIX = 'kk-public-announcement-cache:v1:';
-const MAX_ANNOUNCEMENT_IMAGE_CHARS = 160000;
+const MAX_ANNOUNCEMENT_IMAGE_CHARS = 680000;
 const ANNOUNCEMENT_IMAGE_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 
 function sanitizeAnnouncementKind(raw: unknown): CloudAnnouncementKind {
@@ -6223,7 +6223,7 @@ function sanitizeAnnouncementKind(raw: unknown): CloudAnnouncementKind {
 }
 
 export const MAX_ANNOUNCEMENT_PHOTOS = 6;
-const MAX_TOTAL_ANNOUNCEMENT_IMAGES_CHARS = 740_000;
+const MAX_TOTAL_ANNOUNCEMENT_IMAGES_CHARS = 860_000;
 
 export function sanitizeAnnouncementImageDataUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';

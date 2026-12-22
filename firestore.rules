@@ -444,7 +444,7 @@ service cloud.firestore {
         data.message is string && data.message.size() <= 1000 &&
         (!('imageDataUrl' in data) || (
           data.imageDataUrl is string &&
-          data.imageDataUrl.size() <= 160000 &&
+          data.imageDataUrl.size() <= 680000 &&
           (data.imageDataUrl == '' || data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'))
         )) &&
         (!('imageDataUrls' in data) || (
@@ -452,7 +452,7 @@ service cloud.firestore {
           data.imageDataUrls.size() <= 6 &&
           (data.imageDataUrls.size() == 0 || (
             data.imageDataUrls[0] is string &&
-            data.imageDataUrls[0].size() <= 160000 &&
+            data.imageDataUrls[0].size() <= 680000 &&
             data.imageDataUrls[0].matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
           ))
         )) &&

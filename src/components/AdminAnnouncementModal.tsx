@@ -98,11 +98,21 @@ const QUICK_TEMPLATES: Array<{
   },
 ];
 
-// High-clarity Retina HD target (stays safely inside Firestore 160,000-char rule limit
-// and 2-hour localStorage cache, so posters look razor-sharp without extra daily reads).
-const TARGET_IMAGE_DATA_URL_CHARS = 148000;
-const MULTI_PHOTO_TARGET_CHARS = 116000;
-const HARD_MAX_IMAGE_DATA_URL_CHARS = 156000;
+// True Retina HD poster budget (up to ~480 KB for a single poster, dynamically balanced for multi-photo sliders,
+// safely inside Firestore 680K/photo & 860K total doc limits so posters stay crystal clear like the original!).
+const SINGLE_PHOTO_TARGET_CHARS = 640_000;
+const TOTAL_PHOTOS_BUDGET_CHARS = 840_000;
+const HARD_MAX_IMAGE_DATA_URL_CHARS = 675_000;
+
+function computePerPhotoTargetChars(totalPhotosCount: number, remainingBudgetChars: number, remainingFiles: number): number {
+  let ideal = SINGLE_PHOTO_TARGET_CHARS;
+  if (totalPhotosCount === 2) ideal = 400_000;
+  else if (totalPhotosCount === 3) ideal = 268_000;
+  else if (totalPhotosCount === 4) ideal = 200_000;
+  else if (totalPhotosCount >= 5) ideal = 136_000;
+  const fairShare = Math.floor(Math.max(80_000, remainingBudgetChars) / Math.max(1, remainingFiles));
+  return Math.max(90_000, Math.min(ideal, fairShare, HARD_MAX_IMAGE_DATA_URL_CHARS));
+}
 
 let cachedWebPSupport: boolean | null = null;
 function supportsCanvasWebP(): boolean {
@@ -111,7 +121,7 @@ function supportsCanvasWebP(): boolean {
     const testCanvas = document.createElement('canvas');
     testCanvas.width = 2;
     testCanvas.height = 2;
-    cachedWebPSupport = testCanvas.toDataURL('image/webp', 0.85).startsWith('data:image/webp;base64,');
+    cachedWebPSupport = testCanvas.toDataURL('image/webp', 0.9).startsWith('data:image/webp;base64,');
   } catch {
     cachedWebPSupport = false;
   }
@@ -142,17 +152,65 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-async function compressAnnouncementPhoto(file: File, targetChars = TARGET_IMAGE_DATA_URL_CHARS): Promise<string> {
+/**
+ * Progressive multi-step downscaling keeps crisp gold text, fine borders, and details sharp
+ * instead of softening/aliasing when shrinking high-res 2K/4K phone posters on iOS Safari.
+ */
+function drawSharpResizedImage(
+  img: HTMLImageElement,
+  targetW: number,
+  targetH: number,
+  matteDarkBackground: boolean
+): HTMLCanvasElement {
+  let curW = img.naturalWidth || img.width;
+  let curH = img.naturalHeight || img.height;
+
+  // Step down by at most 50% per pass until within 2x of target size
+  let source: CanvasImageSource = img;
+  while (curW * 0.5 > targetW && curH * 0.5 > targetH) {
+    const nextW = Math.max(targetW, Math.round(curW * 0.5));
+    const nextH = Math.max(targetH, Math.round(curH * 0.5));
+    const stepCanvas = document.createElement('canvas');
+    stepCanvas.width = nextW;
+    stepCanvas.height = nextH;
+    const stepCtx = stepCanvas.getContext('2d');
+    if (!stepCtx) break;
+    stepCtx.imageSmoothingEnabled = true;
+    stepCtx.imageSmoothingQuality = 'high';
+    stepCtx.drawImage(source, 0, 0, nextW, nextH);
+    source = stepCanvas;
+    curW = nextW;
+    curH = nextH;
+  }
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = targetW;
+  outCanvas.height = targetH;
+  const outCtx = outCanvas.getContext('2d');
+  if (!outCtx) {
+    throw new Error('Browser photo compress support nahi kar raha.');
+  }
+  outCtx.imageSmoothingEnabled = true;
+  outCtx.imageSmoothingQuality = 'high';
+  if (matteDarkBackground) {
+    outCtx.fillStyle = '#020617';
+    outCtx.fillRect(0, 0, targetW, targetH);
+  }
+  outCtx.drawImage(source, 0, 0, targetW, targetH);
+  return outCanvas;
+}
+
+async function compressAnnouncementPhoto(file: File, targetChars = SINGLE_PHOTO_TARGET_CHARS): Promise<string> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Kripya sirf Image / Photo file chunein (JPG, PNG, WebP).');
   }
-  if (file.size > 20 * 1024 * 1024) {
-    throw new Error('Photo bahut bada hai (20 MB limit). Chhota photo chunein.');
+  if (file.size > 25 * 1024 * 1024) {
+    throw new Error('Photo bahut bada hai (25 MB limit). Chhota photo chunein.');
   }
 
   const rawDataUrl = await readFileAsDataUrl(file);
 
-  // If the uploaded poster is already sharp & within budget, keep it 100% untouched (zero re-compression blur!)
+  // If the uploaded poster is already within HD budget, keep 100% original pixels untouched (zero blur!)
   const directValid = sanitizeAnnouncementImageDataUrl(rawDataUrl);
   if (directValid && directValid.length <= targetChars) {
     return directValid;
@@ -166,43 +224,39 @@ async function compressAnnouncementPhoto(file: File, targetChars = TARGET_IMAGE_
   }
 
   const useWebP = supportsCanvasWebP();
+  const mime = useWebP ? 'image/webp' : 'image/jpeg';
+
+  // Prioritize ultra-crisp Retina resolution & high quality first; only gently step down if needed.
   const attempts: Array<{ maxSide: number; quality: number }> = [
+    { maxSide: 1920, quality: 0.94 },
+    { maxSide: 1800, quality: 0.92 },
+    { maxSide: 1600, quality: 0.92 },
+    { maxSide: 1600, quality: 0.88 },
     { maxSide: 1440, quality: 0.90 },
-    { maxSide: 1280, quality: 0.86 },
-    { maxSide: 1120, quality: 0.82 },
-    { maxSide: 960, quality: 0.78 },
-    { maxSide: 840, quality: 0.74 },
-    { maxSide: 720, quality: 0.68 },
-    { maxSide: 600, quality: 0.60 },
+    { maxSide: 1440, quality: 0.86 },
+    { maxSide: 1280, quality: 0.88 },
+    { maxSide: 1280, quality: 0.84 },
+    { maxSide: 1120, quality: 0.84 },
+    { maxSide: 1024, quality: 0.80 },
+    { maxSide: 900, quality: 0.76 },
+    { maxSide: 780, quality: 0.72 },
   ];
 
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Browser photo compress support nahi kar raha.');
-  }
-
+  let lastDrawnKey = '';
+  let cachedCanvas: HTMLCanvasElement | null = null;
   let bestDataUrl = '';
+
   for (const step of attempts) {
     const scale = Math.min(1, step.maxSide / Math.max(srcW, srcH));
     const targetW = Math.max(1, Math.round(srcW * scale));
     const targetH = Math.max(1, Math.round(srcH * scale));
-    canvas.width = targetW;
-    canvas.height = targetH;
-    ctx.clearRect(0, 0, targetW, targetH);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-
-    if (!useWebP) {
-      // Dark poster-friendly matte so transparent PNGs never get harsh white fringes in JPEG
-      ctx.fillStyle = '#020617';
-      ctx.fillRect(0, 0, targetW, targetH);
+    const dimKey = `${targetW}x${targetH}`;
+    if (!cachedCanvas || dimKey !== lastDrawnKey) {
+      cachedCanvas = drawSharpResizedImage(img, targetW, targetH, !useWebP);
+      lastDrawnKey = dimKey;
     }
-    ctx.drawImage(img, 0, 0, targetW, targetH);
 
-    const encoded = useWebP
-      ? canvas.toDataURL('image/webp', step.quality)
-      : canvas.toDataURL('image/jpeg', step.quality);
+    const encoded = cachedCanvas.toDataURL(mime, step.quality);
     bestDataUrl = encoded;
     if (encoded.length <= targetChars) {
       break;
@@ -319,13 +373,22 @@ export function AdminAnnouncementModal({
     try {
       const added: string[] = [];
       let failedCount = 0;
+      const existingChars = imageDataUrls.reduce((sum, u) => sum + u.length, 0);
+      let usedChars = existingChars;
       const projectedTotal = imageDataUrls.length + filesToProcess.length;
-      const perPhotoTarget =
-        projectedTotal >= 5 ? MULTI_PHOTO_TARGET_CHARS : TARGET_IMAGE_DATA_URL_CHARS;
-      for (const file of filesToProcess) {
+      for (let i = 0; i < filesToProcess.length; i++) {
+        const file = filesToProcess[i];
+        const remainingFiles = filesToProcess.length - i;
+        const remainingBudget = Math.max(90_000, TOTAL_PHOTOS_BUDGET_CHARS - usedChars);
+        const perPhotoTarget = computePerPhotoTargetChars(
+          projectedTotal,
+          remainingBudget,
+          remainingFiles
+        );
         try {
           const compressed = await compressAnnouncementPhoto(file, perPhotoTarget);
           added.push(compressed);
+          usedChars += compressed.length;
         } catch {
           failedCount++;
         }
