@@ -8398,7 +8398,9 @@ export function startQuotaUsageReporter(params: {
     const writeUnits = Math.max(0, Math.min(500000, Math.round(usage.writeUnits || 0)));
     const writeOps = Math.max(0, Math.min(500000, Math.round(usage.writeOps || 0)));
 
-    if (readUnits === 0 && writeUnits === 0) return;
+    // Allow the initial boot report (lastSentReads < 0) even when readUnits/writeUnits are 0
+    // (e.g. cached startup) so Admin immediately sees every active phone as Live (1 Write Unit once).
+    if (lastSentReads >= 0 && readUnits === 0 && writeUnits === 0) return;
 
     const readDelta = lastSentReads < 0 ? readUnits : Math.max(0, readUnits - lastSentReads);
     const writeDelta = lastSentWrites < 0 ? writeUnits : Math.max(0, writeUnits - lastSentWrites);
@@ -8451,16 +8453,16 @@ export function startQuotaUsageReporter(params: {
     }
     const readUnits = Math.round(usage.readUnits || 0);
     const writeUnits = Math.round(usage.writeUnits || 0);
-    if (readUnits === 0 && writeUnits === 0) return;
+    if (lastSentReads >= 0 && readUnits === 0 && writeUnits === 0) return;
 
     const readDelta = lastSentReads < 0 ? readUnits : Math.max(0, readUnits - lastSentReads);
     const writeDelta = lastSentWrites < 0 ? writeUnits : Math.max(0, writeUnits - lastSentWrites);
 
     // Ultra-frugal live reporting (<0.2% of daily quota across all phones combined):
-    // First boot report -> 6s; big spike (>=120R or >=50W) -> 12s; steady trickle (>=30R or >=15W) -> 45s.
+    // First boot report -> 5s; big spike (>=120R or >=50W) -> 12s; steady trickle (>=30R or >=15W) -> 45s.
     let targetDelayMs: number | null = null;
     if (lastSentReads < 0) {
-      targetDelayMs = 6000;
+      targetDelayMs = 5000;
     } else if (readDelta >= 120 || writeDelta >= 50) {
       targetDelayMs = Math.max(3000, 12000 - (Date.now() - lastSentAt));
     } else if (readDelta >= 30 || writeDelta >= 15) {
@@ -8478,10 +8480,23 @@ export function startQuotaUsageReporter(params: {
 
   const unsubUsage = subscribeFirestoreDailyUsage(scheduleFromUsage);
 
-  const handleHide = () => {
-    if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') return;
-    clearTimer();
-    void flushNow(true);
+  // Always schedule initial boot report so phones that load purely from local cache still appear Live
+  scheduleFromUsage(getFirestoreDailyUsage());
+
+  const handleVisibility = () => {
+    if (typeof document === 'undefined') return;
+    if (document.visibilityState === 'hidden') {
+      clearTimer();
+      void flushNow(true);
+    } else if (document.visibilityState === 'visible' && lastSentReads < 0) {
+      // Retry initial report when user returns after quota reset / reconnect
+      scheduleFromUsage(getFirestoreDailyUsage());
+    }
+  };
+  const handleOnline = () => {
+    if (lastSentReads < 0) {
+      scheduleFromUsage(getFirestoreDailyUsage());
+    }
   };
   const handlePageHide = () => {
     clearTimer();
@@ -8489,9 +8504,10 @@ export function startQuotaUsageReporter(params: {
   };
 
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', handleHide);
+    document.addEventListener('visibilitychange', handleVisibility);
   }
   if (typeof window !== 'undefined') {
+    window.addEventListener('online', handleOnline);
     window.addEventListener('pagehide', handlePageHide);
   }
 
@@ -8500,9 +8516,10 @@ export function startQuotaUsageReporter(params: {
     clearTimer();
     unsubUsage();
     if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', handleHide);
+      document.removeEventListener('visibilitychange', handleVisibility);
     }
     if (typeof window !== 'undefined') {
+      window.removeEventListener('online', handleOnline);
       window.removeEventListener('pagehide', handlePageHide);
     }
   };
@@ -8510,7 +8527,8 @@ export function startQuotaUsageReporter(params: {
 
 /**
  * Admin-only real-time listener for all active devices' daily quota usage reports.
- * Combines Admin + Masters + Sellers + Share Admin live in one place.
+ * Combines Admin + Masters + Sellers + Share Admin live in one place, with automatic
+ * recovery if Firestore temporarily rejects the stream during a quota-exhausted window.
  */
 export function subscribeAgencyQuotaUsage(
   ownerUid: string,
@@ -8521,42 +8539,84 @@ export function subscribeAgencyQuotaUsage(
     onReports([]);
     return () => {};
   }
-  const q = query(
-    collection(db, 'agencies', AGENCY_ID, 'quotaUsage'),
-    where('ownerUid', '==', cleanOwnerUid)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const { quotaDatePst } = getFirestoreQuotaResetInfo();
-      const reports: CloudQuotaUsageReport[] = [];
-      for (const d of snap.docs) {
-        const raw = d.data() as Record<string, unknown>;
-        if (!raw || raw.quotaDatePst !== quotaDatePst) continue;
-        const roleRaw = String(raw.role || 'client');
-        const role: CloudQuotaUsageReport['role'] =
-          roleRaw === 'admin' || roleRaw === 'master' || roleRaw === 'agent' ? roleRaw : 'client';
-        reports.push({
-          agencyId: String(raw.agencyId || AGENCY_ID),
-          uid: String(raw.uid || d.id),
-          ownerUid: String(raw.ownerUid || cleanOwnerUid),
-          role,
-          partyId: String(raw.partyId || ''),
-          label: String(raw.label || role.toUpperCase()),
-          quotaDatePst: String(raw.quotaDatePst || quotaDatePst),
-          readUnits: Math.max(0, Number(raw.readUnits) || 0),
-          readOps: Math.max(0, Number(raw.readOps) || 0),
-          writeUnits: Math.max(0, Number(raw.writeUnits) || 0),
-          writeOps: Math.max(0, Number(raw.writeOps) || 0),
-          updatedAtMs: parseTimestampMs(raw.updatedAt) || Date.now(),
-        });
-      }
-      onReports(reports);
-    },
-    () => {
-      // Non-blocking telemetry listener — never break Admin ledger if rules/network momentarily fail
+
+  let disposed = false;
+  let activeUnsub: Unsubscribe | null = null;
+  let retryTimer: number | null = null;
+
+  const clearRetry = () => {
+    if (retryTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
     }
-  );
+  };
+
+  const attach = () => {
+    if (disposed) return;
+    if (activeUnsub) {
+      activeUnsub();
+      activeUnsub = null;
+    }
+    const q = query(
+      collection(db, 'agencies', AGENCY_ID, 'quotaUsage'),
+      where('ownerUid', '==', cleanOwnerUid)
+    );
+    activeUnsub = onSnapshot(
+      q,
+      (snap) => {
+        if (disposed) return;
+        const { quotaDatePst } = getFirestoreQuotaResetInfo();
+        const reports: CloudQuotaUsageReport[] = [];
+        for (const d of snap.docs) {
+          const raw = d.data() as Record<string, unknown>;
+          if (!raw || raw.quotaDatePst !== quotaDatePst) continue;
+          const roleRaw = String(raw.role || 'client');
+          const role: CloudQuotaUsageReport['role'] =
+            roleRaw === 'admin' || roleRaw === 'master' || roleRaw === 'agent' ? roleRaw : 'client';
+          reports.push({
+            agencyId: String(raw.agencyId || AGENCY_ID),
+            uid: String(raw.uid || d.id),
+            ownerUid: String(raw.ownerUid || cleanOwnerUid),
+            role,
+            partyId: String(raw.partyId || ''),
+            label: String(raw.label || role.toUpperCase()),
+            quotaDatePst: String(raw.quotaDatePst || quotaDatePst),
+            readUnits: Math.max(0, Number(raw.readUnits) || 0),
+            readOps: Math.max(0, Number(raw.readOps) || 0),
+            writeUnits: Math.max(0, Number(raw.writeUnits) || 0),
+            writeOps: Math.max(0, Number(raw.writeOps) || 0),
+            updatedAtMs: parseTimestampMs(raw.updatedAt) || Date.now(),
+          });
+        }
+        onReports(reports);
+      },
+      (err) => {
+        if (disposed) return;
+        if (isFirestoreQuotaExceededError(err)) {
+          markFirestoreQuotaExceeded(5 * 60_000, detectFirestoreQuotaType(err));
+        }
+        // Automatically re-attach after cooldown/reset instead of staying permanently dead
+        clearRetry();
+        if (typeof window !== 'undefined') {
+          retryTimer = window.setTimeout(() => {
+            retryTimer = null;
+            attach();
+          }, 90_000);
+        }
+      }
+    );
+  };
+
+  attach();
+
+  return () => {
+    disposed = true;
+    clearRetry();
+    if (activeUnsub) {
+      activeUnsub();
+      activeUnsub = null;
+    }
+  };
 }
 
 export interface AgencyQuotaDeviceRow {

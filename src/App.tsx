@@ -1019,6 +1019,7 @@ export default function App() {
   const [cloudAgents, setCloudAgents] = useState<CloudAgentDoc[]>([]);
   const [cloudAgentSheets, setCloudAgentSheets] = useState<CloudAgentSheetDoc[]>([]);
   const [cloudQuotaReports, setCloudQuotaReports] = useState<CloudQuotaUsageReport[]>([]);
+  const [quotaRefreshNonce, setQuotaRefreshNonce] = useState(0);
   const [localDailyQuota, setLocalDailyQuota] = useState<FirestoreDailyUsage>(() =>
     getFirestoreDailyUsage()
   );
@@ -2069,7 +2070,7 @@ export default function App() {
       unsubRemote();
       stopReporter();
     };
-  }, [adminSubKind, adminSubOwnerUid, authUserUid]);
+  }, [adminSubKind, adminSubOwnerUid, authUserUid, quotaRefreshNonce]);
 
   // Refresh partyPrivate cache on demand when Admin opens the Seller IDs manager modal
   useEffect(() => {
@@ -10573,6 +10574,25 @@ export default function App() {
             cloudAgents.filter((a) => a.active !== false).length
           }
           quotaReports={cloudQuotaReports}
+          quotaDirectory={[
+            ...cloudParties
+              .filter((p) => p.active !== false && p.role !== 'admin')
+              .map((p) => ({
+                partyId: p.partyId,
+                uid: p.assignedUid || '',
+                role: (p.role === 'master' ? 'master' : 'client') as 'master' | 'client',
+                label: p.name || (p.role === 'master' ? 'Master' : 'Seller'),
+              })),
+            ...cloudAgents
+              .filter((a) => a.active !== false)
+              .map((a) => ({
+                partyId: a.agentId,
+                uid: a.assignedUid || '',
+                role: 'agent' as const,
+                label: a.name || 'Share Admin',
+              })),
+          ]}
+          onRefreshQuota={() => setQuotaRefreshNonce((n) => n + 1)}
           currentUid={authUser?.uid || ''}
           cloudError={cloudError}
         />

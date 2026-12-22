@@ -35,6 +35,13 @@ import { AgencyConfig, AppState, DaySnapshot } from '../types/ledger';
 import { AppSounds, setSoundEnabled } from '../utils/sound';
 import { APP_THEMES, applyDocumentTheme, AppThemeId, resolveThemeOption } from '../utils/theme';
 
+export interface QuotaDirectoryEntry {
+  partyId: string;
+  uid?: string;
+  role: 'master' | 'agent' | 'client';
+  label: string;
+}
+
 interface SettingsDrawerProps {
   isOpen: boolean;
   onClose: () => void;
@@ -46,6 +53,8 @@ interface SettingsDrawerProps {
   onOpenArchiveSheet?: () => void;
   activePhonesCount?: number;
   quotaReports?: CloudQuotaUsageReport[];
+  quotaDirectory?: QuotaDirectoryEntry[];
+  onRefreshQuota?: () => void;
   currentUid?: string;
   cloudError?: string;
 }
@@ -72,28 +81,6 @@ const ROLE_BADGE_META: Record<
   },
 };
 
-const READ_SOURCE_LABELS: Record<string, string> = {
-  sheets: 'Sheets',
-  agentSheets: 'Share Admin',
-  agentSync: 'Preview Sync',
-  archives: 'Archives',
-  vault: 'Cloud Load',
-  agency: 'Config/IDs',
-  other: 'Other',
-};
-
-const WRITE_SOURCE_LABELS: Record<string, string> = {
-  sheets: 'Sheets',
-  agentSheets: 'Share Admin',
-  agentSync: 'Preview Sync',
-  archives: 'Archives',
-  backup: 'Backup',
-  agency: 'Config/IDs',
-  config: 'Settings',
-  presence: 'Login',
-  other: 'Other',
-};
-
 function formatTimeAgoShort(ts: number | undefined, nowMs: number): string {
   if (!ts || ts <= 0) return 'Abhi koi activity nahi';
   const sec = Math.max(0, Math.floor((nowMs - ts) / 1000));
@@ -113,6 +100,8 @@ export function SettingsDrawer({
   onUpdateConfig,
   activePhonesCount = 0,
   quotaReports = [],
+  quotaDirectory = [],
+  onRefreshQuota,
   currentUid = '',
   cloudError = '',
 }: SettingsDrawerProps) {
@@ -432,62 +421,102 @@ export function SettingsDrawer({
                     </div>
                   </div>
 
-                  {/* Who Is Using How Much (Compact Per-ID List) */}
-                  <div className="rounded-lg bg-white/95 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-700/60 px-3 py-2 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
-                        Kon Kitna Use Kar Raha Hai
-                      </span>
-                      <span className="text-[10px] font-bold font-mono-tabular text-slate-500 dark:text-slate-400">
-                        {combined.reportingDeviceCount} / {Math.max(combined.reportingDeviceCount, activePhonesCount + 1)} live
-                      </span>
-                    </div>
-                    <div className="divide-y divide-slate-200/70 dark:divide-slate-800 max-h-44 overflow-y-auto">
-                      {combined.devices.map((dev) => {
-                        const roleMeta = ROLE_BADGE_META[dev.role];
-                        const devReadPct = Math.min(
-                          100,
-                          Math.round((dev.readUnits / FIRESTORE_FREE_DAILY_READ_LIMIT) * 100)
-                        );
-                        return (
-                          <div key={dev.uid} className="py-1.5 first:pt-0.5 last:pb-0.5 space-y-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate">
-                                  {dev.label}
+                  {/* Who Is Using How Much (All IDs: Live + Waiting) */}
+                  {(() => {
+                    const reportedUids = new Set(combined.devices.map((d) => d.uid));
+                    const reportedPartyIds = new Set(
+                      combined.devices.map((d) => d.partyId).filter(Boolean)
+                    );
+                    const waitingRows = quotaDirectory.filter(
+                      (entry) =>
+                        !(entry.uid && reportedUids.has(entry.uid)) &&
+                        !reportedPartyIds.has(entry.partyId)
+                    );
+                    const totalExpected = Math.max(
+                      combined.devices.length + waitingRows.length,
+                      activePhonesCount + 1
+                    );
+                    return (
+                      <div className="rounded-lg bg-white/95 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-700/60 px-3 py-2 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                            Kon Kitna Use Kar Raha Hai
+                          </span>
+                          <span className="text-[10px] font-bold font-mono-tabular text-slate-500 dark:text-slate-400">
+                            {combined.reportingDeviceCount} / {totalExpected} live
+                          </span>
+                        </div>
+                        <div className="divide-y divide-slate-200/70 dark:divide-slate-800 max-h-56 overflow-y-auto">
+                          {combined.devices.map((dev) => {
+                            const roleMeta = ROLE_BADGE_META[dev.role];
+                            const devReadPct = Math.min(
+                              100,
+                              Math.round((dev.readUnits / FIRESTORE_FREE_DAILY_READ_LIMIT) * 100)
+                            );
+                            return (
+                              <div key={dev.uid} className="py-1.5 first:pt-0.5 last:pb-0.5 space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate">
+                                      {dev.label}
+                                    </span>
+                                    <span
+                                      className={`px-1 py-0.5 rounded text-[8px] font-extrabold uppercase shrink-0 ${roleMeta.badgeClass}`}
+                                    >
+                                      {roleMeta.label}
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] font-bold font-mono-tabular text-slate-700 dark:text-slate-200 shrink-0">
+                                    R {dev.readUnits.toLocaleString()} · W {dev.writeUnits.toLocaleString()}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <div className="h-1 flex-1 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                                    <div
+                                      className={`h-full rounded-full ${
+                                        devReadPct >= 40
+                                          ? 'bg-rose-500'
+                                          : devReadPct >= 20
+                                            ? 'bg-amber-500'
+                                            : 'bg-emerald-500'
+                                      }`}
+                                      style={{ width: `${Math.max(dev.readUnits > 0 ? 3 : 0, devReadPct)}%` }}
+                                    />
+                                  </div>
+                                  <span className="text-[9px] font-semibold text-slate-400 dark:text-slate-500 font-mono-tabular shrink-0">
+                                    {formatTimeAgoShort(dev.updatedAtMs, nowTick)}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                          {waitingRows.map((entry) => {
+                            const roleMeta = ROLE_BADGE_META[entry.role];
+                            return (
+                              <div
+                                key={entry.partyId}
+                                className="py-1.5 last:pb-0.5 flex items-center justify-between gap-2 opacity-70"
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 truncate">
+                                    {entry.label}
+                                  </span>
+                                  <span
+                                    className={`px-1 py-0.5 rounded text-[8px] font-extrabold uppercase shrink-0 ${roleMeta.badgeClass}`}
+                                  >
+                                    {roleMeta.label}
+                                  </span>
+                                </div>
+                                <span className="text-[9px] font-semibold text-slate-400 dark:text-slate-500 shrink-0">
+                                  {readStatusIsBad ? 'Reset ke baad live hoga' : 'Refresh baaki'}
                                 </span>
-                                <span
-                                  className={`px-1 py-0.5 rounded text-[8px] font-extrabold uppercase shrink-0 ${roleMeta.badgeClass}`}
-                                >
-                                  {roleMeta.label}
-                                </span>
                               </div>
-                              <div className="text-[10px] font-bold font-mono-tabular text-slate-700 dark:text-slate-200 shrink-0">
-                                R {dev.readUnits.toLocaleString()} · W {dev.writeUnits.toLocaleString()}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <div className="h-1 flex-1 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
-                                <div
-                                  className={`h-full rounded-full ${
-                                    devReadPct >= 40
-                                      ? 'bg-rose-500'
-                                      : devReadPct >= 20
-                                        ? 'bg-amber-500'
-                                        : 'bg-emerald-500'
-                                  }`}
-                                  style={{ width: `${Math.max(dev.readUnits > 0 ? 3 : 0, devReadPct)}%` }}
-                                />
-                              </div>
-                              <span className="text-[9px] font-semibold text-slate-400 dark:text-slate-500 font-mono-tabular shrink-0">
-                                {formatTimeAgoShort(dev.updatedAtMs, nowTick)}
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Compact Action Row */}
                   <div className="flex items-center gap-2">
@@ -496,6 +525,7 @@ export function SettingsDrawer({
                       disabled={checkingLive}
                       onClick={() => {
                         AppSounds.tap();
+                        onRefreshQuota?.();
                         void runLiveQuotaCheck();
                       }}
                       className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-bold rounded-lg bg-slate-900 dark:bg-teal-600 text-white hover:bg-slate-800 dark:hover:bg-teal-500 transition-colors cursor-pointer disabled:opacity-60"
