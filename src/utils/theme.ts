@@ -20,80 +20,33 @@ export interface AppThemeOption {
 
 const STORAGE_KEY = 'kk-app-theme';
 
-export const APP_THEMES: AppThemeOption[] = [
-  {
-    id: 'aurora-live',
-    name: 'Neon Aurora Live',
-    tagline: 'Animated Particles',
-    isDark: true,
-    brand: '#0C1E3A',
-    brandMid: '#1E3A8A',
-    brandEnd: '#0D9488',
-    brandHover: '#0EA5E9',
-    canvas: '#060D1A',
-    surface: 'rgba(12, 24, 44, 0.72)',
-    tint: 'rgba(45, 212, 191, 0.18)',
-    tintBorder: 'rgba(52, 245, 197, 0.52)',
-    accentDot: '#2DD4BF',
-  },
-  {
-    id: 'navy',
-    name: 'Royal Navy',
-    tagline: 'Executive Blue',
-    brand: '#0B1E47',
-    brandMid: '#122E6B',
-    brandEnd: '#1B449C',
-    brandHover: '#1D4ED8',
-    canvas: '#F3F6FB',
-    tint: '#EEF4FF',
-    tintBorder: '#C7D7FE',
-    accentDot: '#60A5FA',
-  },
-  {
-    id: 'sapphire',
-    name: 'Ocean Sapphire',
-    tagline: 'Crisp Azure',
-    brand: '#0C4A6E',
-    brandMid: '#075985',
-    brandEnd: '#0284C7',
-    brandHover: '#0369A1',
-    canvas: '#F1F8FD',
-    tint: '#F0F9FF',
-    tintBorder: '#BAE6FD',
-    accentDot: '#38BDF8',
-  },
-];
+const ROYAL_NAVY_THEME: AppThemeOption = {
+  id: 'navy',
+  name: 'Royal Navy',
+  tagline: 'Executive Blue',
+  isDark: false,
+  brand: '#0B1E47',
+  brandMid: '#122E6B',
+  brandEnd: '#1B449C',
+  brandHover: '#1D4ED8',
+  canvas: '#F3F6FB',
+  tint: '#EEF4FF',
+  tintBorder: '#C7D7FE',
+  accentDot: '#60A5FA',
+};
 
-const THEME_MAP: Partial<Record<AppThemeId, AppThemeOption>> = APP_THEMES.reduce(
-  (acc, t) => {
-    acc[t.id] = t;
-    return acc;
-  },
-  {} as Partial<Record<AppThemeId, AppThemeOption>>
-);
+export const APP_THEMES: AppThemeOption[] = [ROYAL_NAVY_THEME];
 
-export function resolveThemeOption(themeId?: AppThemeId): AppThemeOption {
-  if (themeId && THEME_MAP[themeId]) {
-    return THEME_MAP[themeId]!;
-  }
-  if (themeId === 'cobalt') return THEME_MAP.navy!;
-  if (themeId === 'teal') return THEME_MAP.sapphire!;
-  return THEME_MAP['aurora-live']!;
+export function resolveThemeOption(_themeId?: AppThemeId): AppThemeOption {
+  return ROYAL_NAVY_THEME;
 }
 
 export function getStoredThemeId(): AppThemeId {
-  if (typeof window === 'undefined') return 'aurora-live';
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY) as AppThemeId | null;
-    if (raw) return resolveThemeOption(raw).id;
-  } catch {
-    // ignore storage errors
-  }
-  return 'aurora-live';
+  return ROYAL_NAVY_THEME.id;
 }
 
-export function applyDocumentTheme(themeId?: AppThemeId): AppThemeOption {
-  const theme = resolveThemeOption(themeId ?? getStoredThemeId());
+export function applyDocumentTheme(_themeId?: AppThemeId): AppThemeOption {
+  const theme = ROYAL_NAVY_THEME;
   if (typeof document !== 'undefined') {
     const root = document.documentElement;
     root.style.setProperty('--kk-brand', theme.brand);
@@ -105,20 +58,18 @@ export function applyDocumentTheme(themeId?: AppThemeId): AppThemeOption {
     root.style.setProperty('--kk-tint', theme.tint);
     root.style.setProperty('--kk-tint-border', theme.tintBorder);
     root.setAttribute('data-kk-theme', theme.id);
-    root.classList.toggle('dark', Boolean(theme.isDark));
+    root.classList.remove('dark');
 
     const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.content = theme.isDark ? theme.canvas : theme.brand;
+      metaTheme.content = theme.brand;
     }
   }
   if (typeof window !== 'undefined') {
-    if (themeId) {
-      try {
-        window.localStorage.setItem(STORAGE_KEY, theme.id);
-      } catch {
-        // ignore storage errors
-      }
+    try {
+      window.localStorage.setItem(STORAGE_KEY, theme.id);
+    } catch {
+      // ignore storage errors
     }
     window.dispatchEvent(new CustomEvent<AppThemeId>('kk-theme-change', { detail: theme.id }));
   }
@@ -126,27 +77,22 @@ export function applyDocumentTheme(themeId?: AppThemeId): AppThemeOption {
 }
 
 export function getActiveDocumentThemeId(): AppThemeId {
-  if (typeof document !== 'undefined') {
-    const attr = document.documentElement.getAttribute('data-kk-theme') as AppThemeId | null;
-    if (attr) return resolveThemeOption(attr).id;
-  }
-  return getStoredThemeId();
+  return ROYAL_NAVY_THEME.id;
 }
 
 export function subscribeThemeChange(listener: (themeId: AppThemeId) => void): () => void {
   if (typeof window === 'undefined') return () => {};
-  const handler = (event: Event) => {
-    const custom = event as CustomEvent<AppThemeId>;
-    listener(resolveThemeOption(custom.detail ?? getActiveDocumentThemeId()).id);
+  const handler = () => {
+    listener(ROYAL_NAVY_THEME.id);
   };
   window.addEventListener('kk-theme-change', handler);
   return () => window.removeEventListener('kk-theme-change', handler);
 }
 
-export function applyAppTheme(themeId: AppThemeId): AppThemeOption {
-  return applyDocumentTheme(themeId);
+export function applyAppTheme(_themeId: AppThemeId): AppThemeOption {
+  return applyDocumentTheme(ROYAL_NAVY_THEME.id);
 }
 
 export function initAppTheme() {
-  applyDocumentTheme(getStoredThemeId());
+  applyDocumentTheme(ROYAL_NAVY_THEME.id);
 }

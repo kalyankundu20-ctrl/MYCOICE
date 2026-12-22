@@ -13,7 +13,6 @@ import {
   Loader2,
   Lock,
   LogOut,
-  Palette,
   RefreshCw,
   RotateCcw,
   Send,
@@ -78,7 +77,7 @@ import {
 import { BillReceiptPayload, sendBillCardDirectToWhatsApp } from '../utils/billImageGenerator';
 import { AppSounds } from '../utils/sound';
 import { scheduleIdlePersistence } from '../utils/storage';
-import { APP_THEMES, applyDocumentTheme, AppThemeId, resolveThemeOption } from '../utils/theme';
+import { applyDocumentTheme } from '../utils/theme';
 import { AnnouncementBanner } from './AnnouncementBanner';
 import { getIstClockParts, getSellerSessionLockStatus, SessionLockStatus } from '../utils/sessionLock';
 import { ArchiveView } from './ArchiveView';
@@ -394,25 +393,17 @@ export function SellerPortalApp({
   sheetExistsRef.current = sheetExists;
   sheetHydratedRef.current = sheetHydrated;
 
-  const [themePickerOpen, setThemePickerOpen] = useState(false);
-  const [sellerThemeOverride, setSellerThemeOverride] = useState<AppThemeId | null>(() => {
-    if (adminPreviewMode) return null;
-    try {
-      const saved = window.localStorage.getItem(
-        `kk-seller-theme-override-${partyId}`
-      ) as AppThemeId | null;
-      return saved ? resolveThemeOption(saved).id : null;
-    } catch {
-      return null;
-    }
-  });
-
-  const adminDefaultTheme = resolveThemeOption(agency?.theme).id;
-  const activeSellerTheme = sellerThemeOverride ?? adminDefaultTheme;
-
+  // Permanently enforce Royal Navy theme for all Masters & Sellers (clear any old saved override)
   useEffect(() => {
-    applyDocumentTheme(activeSellerTheme);
-  }, [activeSellerTheme]);
+    applyDocumentTheme('navy');
+    if (!adminPreviewMode && partyId) {
+      try {
+        window.localStorage.removeItem(`kk-seller-theme-override-${partyId}`);
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [adminPreviewMode, partyId]);
 
   // Play "Welcome to KK Agency" greeting when any Master / Sub-Master / Client opens their app or link
   // (skipped in Admin Preview inside AI Studio / Admin dashboard).
@@ -423,43 +414,6 @@ export function SellerPortalApp({
     welcomePlayedForPartyRef.current = partyId;
     AppSounds.welcomeMaster({ fallbackToFirstGesture: true });
   }, [adminPreviewMode, partyId]);
-
-  useEffect(() => {
-    if (!adminPreviewMode) return;
-    return () => {
-      const fallback = agencyRef.current?.theme;
-      if (fallback) {
-        applyDocumentTheme(resolveThemeOption(fallback).id);
-      }
-    };
-  }, [adminPreviewMode]);
-
-  const handleSelectSellerTheme = (themeId: AppThemeId) => {
-    const resolved = resolveThemeOption(themeId).id;
-    setSellerThemeOverride(resolved);
-    applyDocumentTheme(resolved);
-    if (!adminPreviewMode) {
-      try {
-        window.localStorage.setItem(`kk-seller-theme-override-${partyId}`, resolved);
-      } catch {
-        // ignore storage errors
-      }
-    }
-    AppSounds.tap();
-  };
-
-  const handleResetToAdminTheme = () => {
-    setSellerThemeOverride(null);
-    applyDocumentTheme(adminDefaultTheme);
-    if (!adminPreviewMode) {
-      try {
-        window.localStorage.removeItem(`kk-seller-theme-override-${partyId}`);
-      } catch {
-        // ignore storage errors
-      }
-    }
-    AppSounds.tap();
-  };
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -3126,19 +3080,6 @@ export function SellerPortalApp({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              AppSounds.tap();
-              setThemePickerOpen(true);
-            }}
-            aria-label="Change App Theme"
-            title="Change Theme"
-            className="inline-flex items-center justify-center gap-1 h-9 px-2.5 text-xs font-bold text-white bg-white/14 hover:bg-white/24 border border-white/25 rounded-xl cursor-pointer transition-colors shadow-xs"
-          >
-            <Palette className="w-4 h-4 shrink-0" />
-            <span className="hidden sm:inline">Theme</span>
-          </button>
           {adminPreviewMode && onExitAdminPreview ? (
             <button
               type="button"
@@ -3851,127 +3792,6 @@ export function SellerPortalApp({
           billData={previewModal.billData}
           onClose={() => setPreviewModal((prev) => ({ ...prev, isOpen: false }))}
         />
-      )}
-
-      {themePickerOpen && (
-        <div
-          onClick={() => {
-            AppSounds.tap();
-            setThemePickerOpen(false);
-          }}
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-0 sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="seller-theme-modal-title"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white dark:bg-[#0B1528] text-slate-900 dark:text-slate-100 rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-teal-400/25 shadow-2xl overflow-hidden"
-          >
-            <div className="kk-brand-gradient text-white px-5 py-4 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-9 h-9 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
-                  <Palette className="w-4 h-4 text-white" />
-                </span>
-                <div className="min-w-0">
-                  <h2 id="seller-theme-modal-title" className="text-sm font-black truncate">
-                    App Theme
-                  </h2>
-                  <p className="text-[11px] text-indigo-100 truncate">
-                    Apni pasand ka theme chunein (aapke phone par save rahega)
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  AppSounds.tap();
-                  setThemePickerOpen(false);
-                }}
-                aria-label="Close theme picker"
-                className="p-1.5 rounded-xl hover:bg-white/15 transition-colors cursor-pointer shrink-0"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-4 sm:p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 bg-slate-50/70 dark:bg-[#070E1E]">
-              <div className="grid grid-cols-2 gap-2.5">
-                {APP_THEMES.map((theme) => {
-                  const isSelected = activeSellerTheme === theme.id;
-                  const isFeatured = theme.id === 'aurora-live';
-                  const isAdminDefault = adminDefaultTheme === theme.id;
-                  return (
-                    <button
-                      key={theme.id}
-                      type="button"
-                      onClick={() => handleSelectSellerTheme(theme.id)}
-                      className={`group relative text-left rounded-xl p-2.5 border transition-all cursor-pointer ${
-                        isFeatured ? 'col-span-2' : ''
-                      } ${
-                        isSelected
-                          ? 'border-[var(--kk-brand)] dark:border-teal-400 bg-[var(--kk-tint)] shadow-xs ring-1 ring-[var(--kk-brand)]/25 dark:ring-teal-400/35'
-                          : 'border-slate-200 dark:border-slate-700/75 bg-white dark:bg-[#0F1D36] hover:border-slate-300 dark:hover:border-slate-600'
-                      }`}
-                    >
-                      <div
-                        className="relative overflow-hidden h-9 rounded-lg mb-2 flex items-center justify-between px-2.5 shadow-inner border border-white/15"
-                        style={{
-                          backgroundImage:
-                            theme.id === 'aurora-live'
-                              ? 'radial-gradient(circle at 22% 72%, rgba(168,85,247,0.58) 0%, transparent 48%), radial-gradient(circle at 82% 24%, rgba(52,245,197,0.68) 0%, transparent 46%), linear-gradient(135deg, #061329 0%, #1D3B8A 48%, #0F766E 100%)'
-                              : `linear-gradient(135deg, ${theme.brand} 0%, ${theme.brandMid} 55%, ${theme.brandEnd} 100%)`,
-                        }}
-                      >
-                        <span className="flex items-center gap-1.5">
-                          <span
-                            className={`w-2.5 h-2.5 rounded-full ring-2 ring-white/30 ${
-                              theme.id === 'aurora-live' ? 'animate-pulse' : ''
-                            }`}
-                            style={{ backgroundColor: theme.accentDot }}
-                          />
-                          {theme.id === 'aurora-live' && (
-                            <span className="text-[9px] font-black tracking-wider uppercase text-teal-100">
-                              LIVE
-                            </span>
-                          )}
-                        </span>
-                        {isSelected && (
-                          <span className="w-5 h-5 rounded-full bg-white text-slate-900 flex items-center justify-center shadow-xs">
-                            <Check className="w-3 h-3 stroke-[3]" />
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-xs font-bold text-slate-900 dark:text-white leading-tight truncate">
-                          {theme.name}
-                        </span>
-                        {isAdminDefault && (
-                          <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-teal-200 shrink-0">
-                            Admin
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
-                        {theme.tagline}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {sellerThemeOverride && (
-                <button
-                  type="button"
-                  onClick={handleResetToAdminTheme}
-                  className="w-full py-2 px-3 rounded-xl text-xs font-bold text-slate-700 dark:text-teal-200 bg-white dark:bg-[#0F1D36] hover:bg-slate-100 dark:hover:bg-[#152544] border border-slate-200 dark:border-teal-400/30 cursor-pointer transition-colors"
-                >
-                  Reset to Admin Default Theme
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

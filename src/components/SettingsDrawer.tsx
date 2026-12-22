@@ -1,11 +1,9 @@
 import {
   AlertTriangle,
-  Check,
   CheckCircle2,
   Clock,
   Database,
   ExternalLink,
-  Palette,
   RefreshCw,
   Volume2,
   VolumeX,
@@ -33,7 +31,6 @@ import {
 } from '../services/cloudSync';
 import { AgencyConfig, AppState, DaySnapshot } from '../types/ledger';
 import { AppSounds, setSoundEnabled } from '../utils/sound';
-import { APP_THEMES, applyDocumentTheme, AppThemeId, resolveThemeOption } from '../utils/theme';
 
 export interface QuotaDirectoryEntry {
   partyId: string;
@@ -105,7 +102,6 @@ export function SettingsDrawer({
   currentUid = '',
   cloudError = '',
 }: SettingsDrawerProps) {
-  const activeTheme = resolveThemeOption(state.config.theme).id;
   const soundOn = state.config.soundEnabled !== false;
   const [usage, setUsage] = useState<FirestoreDailyUsage>(() => getFirestoreDailyUsage());
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
@@ -142,12 +138,6 @@ export function SettingsDrawer({
       window.clearInterval(timer);
     };
   }, [isOpen, runLiveQuotaCheck]);
-
-  const handleSelectTheme = (themeId: AppThemeId) => {
-    applyDocumentTheme(themeId);
-    onUpdateConfig({ theme: themeId, themeVersion: 4 });
-    AppSounds.tap();
-  };
 
   const handleToggleSound = () => {
     const next = !soundOn;
@@ -675,81 +665,6 @@ export function SettingsDrawer({
                       ))}
                     </div>
                   </div>
-                </div>
-              </section>
-
-              <hr className="border-slate-200 dark:border-slate-700/70" />
-
-              {/* App Theme Selector */}
-              <section className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <div className="w-7 h-7 rounded-lg bg-[var(--kk-tint)] border border-[var(--kk-tint-border)] text-[var(--kk-brand)] dark:text-teal-300 flex items-center justify-center">
-                      <Palette className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h3 className="text-xs font-bold text-slate-900 dark:text-white">App Theme</h3>
-                      <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                        Default theme for Admin &amp; Sellers (Sellers can switch themes too)
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  {APP_THEMES.map((theme) => {
-                    const isSelected = activeTheme === theme.id;
-                    const isFeatured = theme.id === 'aurora-live';
-                    return (
-                      <button
-                        key={theme.id}
-                        type="button"
-                        onClick={() => handleSelectTheme(theme.id)}
-                        className={`group relative text-left rounded-xl p-2.5 border transition-all cursor-pointer ${
-                          isFeatured ? 'col-span-2' : ''
-                        } ${
-                          isSelected
-                            ? 'border-[var(--kk-brand)] dark:border-teal-400 bg-[var(--kk-tint)] shadow-xs ring-1 ring-[var(--kk-brand)]/25 dark:ring-teal-400/35'
-                            : 'border-slate-200 dark:border-slate-700/75 bg-white dark:bg-slate-900/75 hover:border-slate-300 dark:hover:border-slate-600 hover:bg-slate-50/70 dark:hover:bg-slate-800/80'
-                        }`}
-                      >
-                        <div
-                          className="relative overflow-hidden h-9 rounded-lg mb-2 flex items-center justify-between px-2.5 shadow-inner border border-white/15"
-                          style={{
-                            backgroundImage:
-                              theme.id === 'aurora-live'
-                                ? 'radial-gradient(circle at 22% 72%, rgba(168,85,247,0.58) 0%, transparent 48%), radial-gradient(circle at 82% 24%, rgba(52,245,197,0.68) 0%, transparent 46%), linear-gradient(135deg, #061329 0%, #1D3B8A 48%, #0F766E 100%)'
-                                : `linear-gradient(135deg, ${theme.brand} 0%, ${theme.brandMid} 55%, ${theme.brandEnd} 100%)`,
-                          }}
-                        >
-                          <span className="flex items-center gap-1.5">
-                            <span
-                              className={`w-2.5 h-2.5 rounded-full ring-2 ring-white/30 ${
-                                theme.id === 'aurora-live' ? 'animate-pulse' : ''
-                              }`}
-                              style={{ backgroundColor: theme.accentDot }}
-                            />
-                            {theme.id === 'aurora-live' && (
-                              <span className="text-[9px] font-black tracking-wider uppercase text-teal-100">
-                                LIVE
-                              </span>
-                            )}
-                          </span>
-                          {isSelected && (
-                            <span className="w-5 h-5 rounded-full bg-white text-slate-900 flex items-center justify-center shadow-xs">
-                              <Check className="w-3 h-3 stroke-[3]" />
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-xs font-bold text-slate-900 dark:text-white leading-tight">
-                          {theme.name}
-                        </div>
-                        <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
-                          {theme.tagline}
-                        </div>
-                      </button>
-                    );
-                  })}
                 </div>
               </section>
 
