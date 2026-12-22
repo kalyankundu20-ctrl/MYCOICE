@@ -65,6 +65,7 @@ interface SellerIdManagerModalProps {
   onSyncAllSellersNow: () => Promise<boolean | void>;
   onEnableChainAll: () => Promise<void>;
   onTogglePartyChainRole: (party: CloudPartyDoc, nextRole: 'master' | 'client') => Promise<void>;
+  onTogglePartyActive?: (party: CloudPartyDoc, nextActive: boolean) => Promise<void>;
   onResetPartyKey: (party: CloudPartyDoc) => Promise<void>;
   onUpdatePartyCredentials: (
     party: CloudPartyDoc,
@@ -104,6 +105,7 @@ export function SellerIdManagerModal({
   onSyncAllSellersNow,
   onEnableChainAll,
   onTogglePartyChainRole,
+  onTogglePartyActive,
   onResetPartyKey,
   onUpdatePartyCredentials,
   onCreateSubSellerForMaster,
@@ -966,11 +968,16 @@ export function SellerIdManagerModal({
                           ? `Login ID: ${loginId}\nPassword: ${loginPass}\nLink: ${inviteLink}`
                           : party.accessKey;
                         const isClaimed = Boolean(party.assignedUid);
+                        const isPartyActive = party.active !== false;
 
                         return (
                           <div
                             key={seller.id}
-                            className="bg-white dark:bg-[#0F1D36] border border-slate-200/90 dark:border-slate-700/75 rounded-2xl p-3.5 space-y-3 shadow-xs transition-colors"
+                            className={`border rounded-2xl p-3.5 space-y-3 shadow-xs transition-colors ${
+                              isPartyActive
+                                ? 'bg-white dark:bg-[#0F1D36] border-slate-200/90 dark:border-slate-700/75'
+                                : 'bg-rose-50/25 dark:bg-[#191426] border-rose-200/90 dark:border-rose-500/35'
+                            }`}
                           >
                             <div className="flex flex-wrap items-start justify-between gap-2">
                               <div className="min-w-0">
@@ -981,7 +988,12 @@ export function SellerIdManagerModal({
                                   <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 text-[11px] font-bold font-mono-tabular text-slate-800 dark:text-slate-200">
                                     Rate {party.rate}
                                   </span>
-                                  {isClaimed ? (
+                                  {!isPartyActive ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-200 text-[10.5px] font-extrabold">
+                                      <Pause className="w-3 h-3" />
+                                      Paused
+                                    </span>
+                                  ) : isClaimed ? (
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-[10.5px] font-extrabold">
                                       <Smartphone className="w-3 h-3" />
                                       Phone Connected
@@ -1036,6 +1048,39 @@ export function SellerIdManagerModal({
                                   <Users className="w-3.5 h-3.5" />
                                   <span>{party.role === 'master' ? 'Chain ON' : 'Chain OFF'}</span>
                                 </button>
+
+                                {onTogglePartyActive && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={async () => {
+                                      AppSounds.tap();
+                                      setBusyPartyId(party.partyId);
+                                      try {
+                                        await onTogglePartyActive(party, !isPartyActive);
+                                      } finally {
+                                        setBusyPartyId('');
+                                      }
+                                    }}
+                                    title={
+                                      isPartyActive
+                                        ? 'Is Master/Seller ka access turant Pause karein'
+                                        : 'Is Master/Seller ka access dobara Resume karein'
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-xl border cursor-pointer transition-colors disabled:opacity-50 ${
+                                      isPartyActive
+                                        ? 'bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 border-amber-200 dark:border-amber-400/35 text-amber-800 dark:text-amber-200'
+                                        : 'bg-emerald-50 dark:bg-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/30 border-emerald-300 dark:border-emerald-400/40 text-emerald-800 dark:text-emerald-200'
+                                    }`}
+                                  >
+                                    {isPartyActive ? (
+                                      <Pause className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Play className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{isPartyActive ? 'Pause' : 'Resume'}</span>
+                                  </button>
+                                )}
 
                                 <button
                                   type="button"
@@ -1234,11 +1279,16 @@ export function SellerIdManagerModal({
                                       : sub.accessKey;
                                     const subKids = childrenByParentId[sub.partyId] || [];
                                     const subBusy = busyPartyId === sub.partyId;
+                                    const isSubActive = sub.active !== false;
 
                                     return (
                                       <div
                                         key={sub.partyId}
-                                        className="rounded-xl border p-2.5 space-y-2 bg-indigo-50/45 dark:bg-[#0D1A33] border-indigo-200/80 dark:border-teal-400/25"
+                                        className={`rounded-xl border p-2.5 space-y-2 ${
+                                          isSubActive
+                                            ? 'bg-indigo-50/45 dark:bg-[#0D1A33] border-indigo-200/80 dark:border-teal-400/25'
+                                            : 'bg-rose-50/35 dark:bg-[#1A1426] border-rose-200/90 dark:border-rose-500/35'
+                                        }`}
                                       >
                                         <div className="flex flex-wrap items-center justify-between gap-2">
                                           <div className="flex items-center gap-1.5 flex-wrap min-w-0">
@@ -1251,7 +1301,12 @@ export function SellerIdManagerModal({
                                             <span className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-bold font-mono-tabular text-slate-800 dark:text-slate-200">
                                               {sub.rate}
                                             </span>
-                                            {sub.assignedUid ? (
+                                            {!isSubActive ? (
+                                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-200 text-[10px] font-extrabold">
+                                                <Pause className="w-2.5 h-2.5" />
+                                                Paused
+                                              </span>
+                                            ) : sub.assignedUid ? (
                                               <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-[10px] font-extrabold">
                                                 Phone Live
                                               </span>
@@ -1291,6 +1346,39 @@ export function SellerIdManagerModal({
                                             >
                                               {sub.role === 'master' ? 'Chain ON' : 'Chain OFF'}
                                             </button>
+
+                                            {onTogglePartyActive && (
+                                              <button
+                                                type="button"
+                                                disabled={subBusy}
+                                                onClick={async () => {
+                                                  AppSounds.tap();
+                                                  setBusyPartyId(sub.partyId);
+                                                  try {
+                                                    await onTogglePartyActive(sub, !isSubActive);
+                                                  } finally {
+                                                    setBusyPartyId('');
+                                                  }
+                                                }}
+                                                title={
+                                                  isSubActive
+                                                    ? 'Is Sub-Master/Sub-Seller ka access Pause karein'
+                                                    : 'Is Sub-Master/Sub-Seller ka access Resume karein'
+                                                }
+                                                className={`inline-flex items-center gap-0.5 px-2 py-1 text-[10px] font-bold rounded-lg border cursor-pointer disabled:opacity-50 ${
+                                                  isSubActive
+                                                    ? 'bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 border-amber-200 dark:border-amber-400/35 text-amber-800 dark:text-amber-200'
+                                                    : 'bg-emerald-50 dark:bg-emerald-500/20 hover:bg-emerald-100 border-emerald-300 dark:border-emerald-400/40 text-emerald-800 dark:text-emerald-200'
+                                                }`}
+                                              >
+                                                {isSubActive ? (
+                                                  <Pause className="w-3 h-3" />
+                                                ) : (
+                                                  <Play className="w-3 h-3" />
+                                                )}
+                                                <span>{isSubActive ? 'Pause' : 'Resume'}</span>
+                                              </button>
+                                            )}
 
                                             {sub.role === 'master' && level < 5 && (
                                               <button

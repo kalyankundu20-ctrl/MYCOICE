@@ -1642,8 +1642,7 @@ export async function syncAllSellerPartiesBatch(
       existingParty.name !== cleanName ||
       existingParty.rate !== cleanRate ||
       existingParty.due !== cleanDue ||
-      existingParty.joma !== cleanJoma ||
-      existingParty.active === false;
+      existingParty.joma !== cleanJoma;
     const mobileChanged = (existingPriv?.mobile || '') !== cleanMobile;
     const needsCredBackfill =
       !existingPriv?.loginId ||
@@ -1803,7 +1802,7 @@ export async function syncAllSellerPartiesBatch(
             parentMasterUid: t.existingParty.parentMasterUid || '',
             ownerUid: t.existingParty.ownerUid,
             createdByUid: adminUid,
-            active: true,
+            active: t.existingParty.active !== false,
             createdAt: serverTimestampLite(),
             updatedAt: serverTimestampLite(),
           });
@@ -1812,7 +1811,6 @@ export async function syncAllSellerPartiesBatch(
             rate: t.cleanRate,
             due: t.cleanDue,
             joma: t.cleanJoma,
-            active: true,
             accessKey: t.accessKey,
             updatedAt: serverTimestampLite(),
           });
@@ -1846,16 +1844,11 @@ export async function syncAllSellerPartiesBatch(
               rate: t.cleanRate,
               due: t.cleanDue,
               joma: t.cleanJoma,
-              active: true,
               updatedAt: serverTimestampLite(),
             });
-            if (
-              (t.existingParty.name !== t.cleanName || t.existingParty.active === false) &&
-              t.existingParty.accessKey
-            ) {
+            if (t.existingParty.name !== t.cleanName && t.existingParty.accessKey) {
               batch.update(docLite(dbLite, 'partyInvites', t.existingParty.accessKey), {
                 partyName: t.cleanName,
-                active: true,
                 updatedAt: serverTimestampLite(),
               });
             }
@@ -2057,11 +2050,12 @@ export async function toggleSellerPartyActive(
   party: CloudPartyDoc,
   nextActive: boolean
 ): Promise<void> {
-  const path = `agencies/${AGENCY_ID}/parties/${party.partyId}`;
+  const agencyId = party.agencyId || AGENCY_ID;
+  const path = `agencies/${agencyId}/parties/${party.partyId}`;
   const activeUid = auth.currentUser?.uid || '';
   try {
     await withNetworkTimeout(
-      updateDocLite(docLite(dbLite, 'agencies', AGENCY_ID, 'parties', party.partyId), {
+      updateDocLite(docLite(dbLite, 'agencies', agencyId, 'parties', party.partyId), {
         active: nextActive,
         updatedAt: serverTimestampLite(),
       }),
@@ -2081,7 +2075,7 @@ export async function toggleSellerPartyActive(
   }
   if (party.assignedUid && party.assignedUid !== activeUid) {
     tasks.push(
-      safeUpdateCompanionDocLite(docLite(dbLite, 'agencies', AGENCY_ID, 'members', party.assignedUid), {
+      safeUpdateCompanionDocLite(docLite(dbLite, 'agencies', agencyId, 'members', party.assignedUid), {
         active: nextActive,
         updatedAt: serverTimestampLite(),
       })
@@ -2128,11 +2122,12 @@ export async function updatePartyLoginCredentials(
   const path = `agencies/${agencyId}/parties/${party.partyId}`;
   const batch = writeBatchLite(dbLite);
 
+  const keepActive = party.active !== false;
   if (existingInvite) {
     batch.update(docLite(dbLite, 'partyInvites', newKey), {
       partyName: party.name,
       role: party.role,
-      active: true,
+      active: keepActive,
       updatedAt: serverTimestampLite(),
     });
   } else {
@@ -2146,7 +2141,7 @@ export async function updatePartyLoginCredentials(
       parentMasterUid: party.parentMasterUid || '',
       ownerUid: party.ownerUid,
       createdByUid: activeActorUid,
-      active: true,
+      active: keepActive,
       createdAt: serverTimestampLite(),
       updatedAt: serverTimestampLite(),
     });
@@ -2155,7 +2150,6 @@ export async function updatePartyLoginCredentials(
   batch.update(docLite(dbLite, 'agencies', agencyId, 'parties', party.partyId), {
     accessKey: newKey,
     ...(unbindOldPhone ? { assignedUid: '' } : {}),
-    active: true,
     updatedAt: serverTimestampLite(),
   });
 

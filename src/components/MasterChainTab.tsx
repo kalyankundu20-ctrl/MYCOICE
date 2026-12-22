@@ -13,7 +13,9 @@ import {
   Link2,
   Loader2,
   Lock,
+  Pause,
   Pencil,
+  Play,
   Plus,
   Radio,
   RefreshCw,
@@ -38,6 +40,7 @@ import {
   deleteSubSellerParty,
   resetSubSellerAccessKey,
   toggleSellerChainRole,
+  toggleSellerPartyActive,
   updatePartyLoginCredentials,
   updateSubSellerParty,
 } from '../services/cloudSync';
@@ -1438,17 +1441,27 @@ export function MasterChainTab({
               }
             }
             const isEntriesOpen = expandedEntriesId === sub.partyId;
+            const isSubActive = sub.active !== false;
 
             return (
               <div
                 key={`chain-id-${sub.partyId}`}
-                className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-xs space-y-3"
+                className={`border rounded-2xl p-4 shadow-xs space-y-3 ${
+                  isSubActive
+                    ? 'bg-white border-slate-200/90'
+                    : 'bg-rose-50/25 border-rose-200/90'
+                }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-base font-black text-slate-950">{sub.name}</span>
-                      {isClaimed ? (
+                      {!isSubActive ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10.5px] font-extrabold">
+                          <Pause className="w-3 h-3" />
+                          Paused
+                        </span>
+                      ) : isClaimed ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10.5px] font-extrabold">
                           <Smartphone className="w-3 h-3" />
                           Phone Live
@@ -1500,6 +1513,40 @@ export function MasterChainTab({
                       >
                         <Users className="w-3.5 h-3.5" />
                         <span>{sub.role === 'master' ? 'Chain ON' : 'Chain OFF'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          AppSounds.tap();
+                          setBusyAction(`pause-${sub.partyId}`);
+                          try {
+                            await toggleSellerPartyActive(sub, !isSubActive);
+                          } catch (err) {
+                            setErrorMsg(
+                              formatCleanError(
+                                err,
+                                isSubActive ? 'ID Pause nahi ho saka' : 'ID Resume nahi ho saka'
+                              )
+                            );
+                          } finally {
+                            setBusyAction('');
+                          }
+                        }}
+                        title={
+                          isSubActive
+                            ? 'Is Sub-Master/Sub-Seller ka access Pause karein'
+                            : 'Is Sub-Master/Sub-Seller ka access Resume karein'
+                        }
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-xl border cursor-pointer disabled:opacity-50 ${
+                          isSubActive
+                            ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
+                            : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800'
+                        }`}
+                      >
+                        {isSubActive ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                        <span>{isSubActive ? 'Pause' : 'Resume'}</span>
                       </button>
 
                       <button

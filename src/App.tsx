@@ -4154,13 +4154,10 @@ export default function App() {
           )
         );
 
-        // 2. Parallel credential backfill + auto-reactivate for any Sub-Sellers
+        // 2. Parallel credential backfill for any Sub-Sellers (preserving manual Pause state)
         const existingSheetIds = new Set(cloudSheetsRef.current.map((s) => s.partyId));
         for (const subParty of cloudPartiesRef.current) {
           if (!subParty.parentMasterId) continue;
-          if (subParty.active === false) {
-            parallelTasks.push(toggleSellerPartyActive(subParty, true).catch(() => {}));
-          }
           const subPriv = privByPartyId.get(subParty.partyId);
           if (
             subPriv?.loginId &&
@@ -6407,6 +6404,20 @@ export default function App() {
       );
     } catch (err) {
       setCloudError(err instanceof Error ? err.message : 'Failed to update Chain role.');
+    }
+  };
+
+  const handleTogglePartyActive = async (party: CloudPartyDoc, nextActive: boolean) => {
+    setCloudError('');
+    try {
+      await toggleSellerPartyActive(party, nextActive);
+      showToast(
+        nextActive
+          ? `${party.name} ID Resume ho gaya`
+          : `${party.name} ID Pause ho gaya`
+      );
+    } catch (err) {
+      setCloudError(formatFirebaseAuthError(err));
     }
   };
 
@@ -10616,6 +10627,7 @@ export default function App() {
           onSyncAllSellersNow={() => syncAllSellersToCloud(true)}
           onEnableChainAll={handleEnableChainAll}
           onTogglePartyChainRole={handleTogglePartyChainRole}
+          onTogglePartyActive={handleTogglePartyActive}
           onResetPartyKey={handleResetPartyKey}
           onUpdatePartyCredentials={handleUpdatePartyCredentials}
           onCreateSubSellerForMaster={handleCreateSubSellerForMaster}
