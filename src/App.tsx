@@ -9937,6 +9937,21 @@ export default function App() {
     handleUpdateConfig({ soundEnabled: next });
   };
 
+  const combinedQuotaAlertPct = useMemo(() => {
+    if (cloudSession.kind !== 'admin') return 0;
+    if (
+      localDailyQuota.quotaExhausted ||
+      isFirestoreQuotaCooldownActive() ||
+      Boolean(cloudError && isFirestoreQuotaExceededError(cloudError))
+    ) {
+      return 100;
+    }
+    const agg = aggregateAgencyQuotaUsage(localDailyQuota, authUser?.uid || '', cloudQuotaReports);
+    const readPct = Math.round((agg.totalReadUnits / FIRESTORE_FREE_DAILY_READ_LIMIT) * 100);
+    const writePct = Math.round((agg.totalWriteUnits / FIRESTORE_FREE_DAILY_WRITE_LIMIT) * 100);
+    return Math.min(100, Math.max(readPct, writePct));
+  }, [cloudSession.kind, localDailyQuota, cloudError, authUser?.uid, cloudQuotaReports]);
+
   // Route 1A: Admin Previewing a Seller or Sub-Seller's Mobile App (with instant Back to Admin & NO time lock)
   if (cloudSession.kind === 'admin' && authUser && adminPreviewParty) {
     return (
@@ -10135,21 +10150,6 @@ export default function App() {
         Boolean(publicAnnouncement.imageDataUrl) ||
         (publicAnnouncement.imageDataUrls?.length || 0) > 0)
   );
-
-  const combinedQuotaAlertPct = useMemo(() => {
-    if (cloudSession.kind !== 'admin') return 0;
-    if (
-      localDailyQuota.quotaExhausted ||
-      isFirestoreQuotaCooldownActive() ||
-      Boolean(cloudError && isFirestoreQuotaExceededError(cloudError))
-    ) {
-      return 100;
-    }
-    const agg = aggregateAgencyQuotaUsage(localDailyQuota, authUser?.uid || '', cloudQuotaReports);
-    const readPct = Math.round((agg.totalReadUnits / FIRESTORE_FREE_DAILY_READ_LIMIT) * 100);
-    const writePct = Math.round((agg.totalWriteUnits / FIRESTORE_FREE_DAILY_WRITE_LIMIT) * 100);
-    return Math.min(100, Math.max(readPct, writePct));
-  }, [cloudSession.kind, localDailyQuota, cloudError, authUser?.uid, cloudQuotaReports]);
 
   return (
     <>
