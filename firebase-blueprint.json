@@ -506,6 +506,39 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "QuotaUsageReport": {
+      "title": "QuotaUsageReport",
+      "description": "Compact per-device daily Firestore read/write usage counter synced live from Admin, Master, Seller, and Share Admin devices so Admin sees combined agency quota usage in real time.",
+      "type": "object",
+      "properties": {
+        "agencyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["admin", "master", "client", "agent"] },
+        "partyId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "quotaDatePst": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "readUnits": { "type": "number" },
+        "readOps": { "type": "number" },
+        "writeUnits": { "type": "number" },
+        "writeOps": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "agencyId",
+        "uid",
+        "ownerUid",
+        "role",
+        "partyId",
+        "label",
+        "quotaDatePst",
+        "readUnits",
+        "readOps",
+        "writeUnits",
+        "writeOps",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -572,6 +605,10 @@
     "/agencies/{agencyId}/agentSync/{syncId}": {
       "schema": { "$ref": "#/entities/AgentSyncPreview" },
       "description": "Compact read-only packed preview of Admin and team entries for Entry Agents."
+    },
+    "/agencies/{agencyId}/quotaUsage/{reporterUid}": {
+      "schema": { "$ref": "#/entities/QuotaUsageReport" },
+      "description": "Per-device daily Firestore read/write telemetry aggregated live in Admin Settings."
     }
   }
 }

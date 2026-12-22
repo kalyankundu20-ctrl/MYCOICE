@@ -46,6 +46,7 @@ interface AppShellProps {
   onOpenAnnouncement?: () => void;
   announcementActive?: boolean;
   cloudConnected: boolean;
+  quotaAlertPct?: number;
   soundEnabled: boolean;
   onToggleSound: () => void;
   counts: {
@@ -87,6 +88,7 @@ export const AppShell = memo(function AppShell({
   onOpenAnnouncement,
   announcementActive = false,
   cloudConnected,
+  quotaAlertPct = 0,
   counts,
   children,
 }: AppShellProps) {
@@ -238,10 +240,23 @@ export const AppShell = memo(function AppShell({
               AppSounds.tap();
               onOpenSettings();
             }}
-            className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-semibold text-white bg-white/12 hover:bg-white/20 rounded-xl transition-colors duration-100 cursor-pointer"
+            className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm font-semibold text-white bg-white/12 hover:bg-white/20 rounded-xl transition-colors duration-100 cursor-pointer"
           >
-            <SlidersHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Agency Settings</span>
+            <span className="flex items-center gap-2.5 min-w-0">
+              <SlidersHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Agency Settings</span>
+            </span>
+            {quotaAlertPct >= 75 && (
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold font-mono-tabular shrink-0 ${
+                  quotaAlertPct >= 90
+                    ? 'bg-rose-500 text-white animate-pulse'
+                    : 'bg-amber-400 text-slate-950'
+                }`}
+              >
+                {quotaAlertPct >= 100 ? 'FULL' : `${quotaAlertPct}%`}
+              </span>
+            )}
           </button>
         </div>
       </aside>
@@ -380,11 +395,26 @@ export const AppShell = memo(function AppShell({
                   onOpenSettings();
                 }}
                 aria-label="Agency Settings"
-                title="Agency Settings"
-                className="inline-flex items-center justify-center gap-1.5 w-9 min-[390px]:w-9.5 sm:w-auto h-9 min-[390px]:h-9.5 sm:h-10 sm:px-3.5 text-xs sm:text-sm font-bold text-white bg-white/18 hover:bg-white/28 border border-white/30 rounded-xl transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+                title={
+                  quotaAlertPct >= 75
+                    ? `Firebase Daily Limit ${quotaAlertPct >= 100 ? 'Full' : `${quotaAlertPct}% used`}`
+                    : 'Agency Settings'
+                }
+                className="relative inline-flex items-center justify-center gap-1.5 w-9 min-[390px]:w-9.5 sm:w-auto h-9 min-[390px]:h-9.5 sm:h-10 sm:px-3.5 text-xs sm:text-sm font-bold text-white bg-white/18 hover:bg-white/28 border border-white/30 rounded-xl transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
               >
                 <SlidersHorizontal className="w-[16px] h-[16px] min-[390px]:w-[17px] min-[390px]:h-[17px] shrink-0" aria-hidden="true" />
                 <span className="hidden sm:inline">Settings</span>
+                {quotaAlertPct >= 75 && (
+                  <span
+                    className={`absolute -top-1 -right-1 px-1 min-w-[18px] h-[15px] rounded-md text-[8px] leading-[15px] font-extrabold font-mono-tabular text-center shadow-sm ${
+                      quotaAlertPct >= 90
+                        ? 'bg-rose-500 text-white animate-pulse'
+                        : 'bg-amber-400 text-slate-950'
+                    }`}
+                  >
+                    {quotaAlertPct >= 100 ? '!' : `${quotaAlertPct}%`}
+                  </span>
+                )}
               </button>
             </div>
           </div>

@@ -59,6 +59,7 @@ import {
   savePartyArchiveCloud,
   saveSellerOwnSheet,
   serializeSheetEntries,
+  startQuotaUsageReporter,
   subscribeMasterSubChain,
   subscribeSellerPortal,
   updatePartyArchiveDateCloud,
@@ -1216,6 +1217,22 @@ export function SellerPortalApp({
       unsub();
     };
   }, [agencyId, partyId, uid, portalRetryNonce]);
+
+  // Report live daily Firestore read/write usage from this Master/Seller phone to Admin's Live Meter
+  const partyOwnerUid = party?.ownerUid || '';
+  const partyRole = party?.role || '';
+  const partyLabel = party?.name || '';
+  useEffect(() => {
+    if (adminPreviewMode || !uid || !partyOwnerUid || !partyId) return;
+    return startQuotaUsageReporter({
+      agencyId,
+      uid,
+      ownerUid: partyOwnerUid,
+      role: partyRole === 'master' ? 'master' : 'client',
+      partyId,
+      label: partyLabel || (partyRole === 'master' ? 'MASTER' : 'SELLER'),
+    });
+  }, [adminPreviewMode, agencyId, uid, partyOwnerUid, partyId, partyRole, partyLabel]);
 
   // Subscribe to entire downline Chain (L2 + L3 + L4 + L5+) when this Seller has Master role
   const isMasterSeller = party?.role === 'master';

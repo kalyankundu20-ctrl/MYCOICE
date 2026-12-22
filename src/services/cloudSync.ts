@@ -32,17 +32,19 @@ import {
   dbLite,
   detectFirestoreQuotaType,
   estimateFirestoreDocBytes,
-  getActiveCloudAudienceCount,
+  getFirestoreDailyUsage,
+  getFirestoreQuotaResetInfo,
   handleFirestoreError,
   isFirestoreQuotaCooldownActive,
   isFirestoreQuotaExceededError,
   markFirestoreQuotaExceeded,
   OperationType,
-  recordFirestoreFanoutReads,
   recordFirestoreReadUnits,
   recordFirestoreWriteUnits,
   recoverFirestoreNetwork,
+  subscribeFirestoreDailyUsage,
   withNetworkTimeout,
+  type FirestoreDailyUsage,
 } from '../firebase';
 import {
   computeRowQtyAndRange,
@@ -1268,10 +1270,6 @@ export async function syncAdminAgencyState(state: AppState): Promise<void> {
       String(state.winningRaw['6PM'] || '').length +
       String(state.winningRaw['8PM'] || '').length;
     recordFirestoreWriteUnits(approxBytes, 1, 'agency');
-    const audience = getActiveCloudAudienceCount();
-    if (audience.total > 0) {
-      recordFirestoreFanoutReads(approxBytes, audience.total, 'agency', 1);
-    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -2006,12 +2004,6 @@ export async function pushAdminSheetRowsForParty(
     }
     const approxBytes = estimateSheetDocBytes(e1, e6, e8, 900);
     recordFirestoreWriteUnits(approxBytes, 1, 'sheets');
-    const activePartyListener = party.assignedUid ? 1 : 0;
-    const ancestorListeners = party.ancestorMasterIds?.length || (party.parentMasterId ? 1 : 0);
-    const listenerFanout = activePartyListener + ancestorListeners;
-    if (listenerFanout > 0) {
-      recordFirestoreFanoutReads(approxBytes, listenerFanout, 'sheets', 1);
-    }
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -2604,13 +2596,8 @@ export async function saveSellerOwnSheet(
     }
     const approxBytes = estimateSheetDocBytes(e1, e6, e8, 900);
     recordFirestoreWriteUnits(approxBytes, 1, 'sheets');
-    // Push delivered only to assigned Seller device + any parent/ancestor Master live listeners
-    const activePartyListener = party.assignedUid ? 1 : 0;
-    const ancestorListeners = party.ancestorMasterIds?.length || (party.parentMasterId ? 1 : 0);
-    const listenerFanout = activePartyListener + ancestorListeners;
-    if (listenerFanout > 0) {
-      recordFirestoreFanoutReads(approxBytes, listenerFanout, 'sheets', 1);
-    }
+    // Server security-rule check on Seller/Master save reads tiny member + party docs (~2 Read Units)
+    recordFirestoreReadUnits(4096, 2, 'sheets');
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -2632,8 +2619,10 @@ export function subscribeAdminParties(
   return onSnapshot(
     q,
     (snap) => {
-      const changed = snap.docChanges().length || snap.docs.length;
-      if (changed > 0) recordFirestoreReadUnits(changed * 900, changed, 'agency');
+      if (!snap.metadata.fromCache) {
+        const changed = snap.docChanges().length;
+        if (changed > 0) recordFirestoreReadUnits(changed * 900, changed, 'agency');
+      }
       onData(snap.docs.map((d) => d.data() as CloudPartyDoc));
     },
     (err) => {
@@ -2676,8 +2665,10 @@ export function subscribeAdminPartyPrivates(
   return onSnapshot(
     q,
     (snap) => {
-      const changed = snap.docChanges().length || snap.docs.length;
-      if (changed > 0) recordFirestoreReadUnits(changed * 750, changed, 'agency');
+      if (!snap.metadata.fromCache) {
+        const changed = snap.docChanges().length;
+        if (changed > 0) recordFirestoreReadUnits(changed * 750, changed, 'agency');
+      }
       onData(snap.docs.map((d) => d.data() as CloudPartyPrivateDoc));
     },
     (err) => {
@@ -2697,42 +2688,21 @@ export function subscribeAdminSheets(
     collection(db, 'agencies', AGENCY_ID, 'sheets'),
     where('ownerUid', '==', ownerUid)
   );
-  let initialDelivered = false;
   return onSnapshot(
     q,
     (snap) => {
       const sheets = snap.docs.map((d) => hydrateCloudSheetDoc(d.data() as CloudPartySheetDoc));
-      const changedDocs = snap.docChanges();
-      if (changedDocs.length > 0) {
-        const myUid = auth.currentUser?.uid || '';
-        let approxBytes = 0;
-        let remoteSellerWriteBytes = 0;
-        let remoteSellerWriteCount = 0;
-        for (const ch of changedDocs) {
-          const d = ch.doc.data() as Partial<CloudPartySheetDoc>;
-          const docBytes = estimateSheetDocBytes(d.entries1PM, d.entries6PM, d.entries8PM, 900);
-          approxBytes += docBytes;
-          // After initial snapshot hydration, when a Seller/Master phone saves their sheet live,
-          // also account for their write + security-rule reads + ancestor Master push in Admin's live meter
-          // (zero extra Firestore ops — piggybacks on the snapshot Admin already receives!).
-          if (initialDelivered && d.updatedByUid && myUid && d.updatedByUid !== myUid) {
-            remoteSellerWriteBytes += docBytes;
-            remoteSellerWriteCount += 1;
+      if (!snap.metadata.fromCache) {
+        const changedDocs = snap.docChanges();
+        if (changedDocs.length > 0) {
+          let approxBytes = 0;
+          for (const ch of changedDocs) {
+            const d = ch.doc.data() as Partial<CloudPartySheetDoc>;
+            approxBytes += estimateSheetDocBytes(d.entries1PM, d.entries6PM, d.entries8PM, 900);
           }
-        }
-        recordFirestoreReadUnits(approxBytes, changedDocs.length, 'sheets');
-        if (remoteSellerWriteCount > 0) {
-          recordFirestoreWriteUnits(remoteSellerWriteBytes, remoteSellerWriteCount, 'sheets');
-          // Security rule verification on seller save reads member + party + agency docs (~3 docs / ~12 KiB)
-          // plus live push back to Seller / Master phones (~1-2 listeners).
-          recordFirestoreReadUnits(
-            remoteSellerWriteCount * 12288 + remoteSellerWriteBytes,
-            remoteSellerWriteCount * 4,
-            'sheets'
-          );
+          recordFirestoreReadUnits(approxBytes, changedDocs.length, 'sheets');
         }
       }
-      initialDelivered = true;
       onData(sheets);
     },
     (err) => {
@@ -2831,9 +2801,10 @@ export function subscribeSellerPortal(
   const unsubAgency = onSnapshot(
     doc(db, 'agencies', agencyId),
     (snap) => {
-      if (snap.exists()) {
+      if (snap.exists() && !snap.metadata.fromCache) {
         recordFirestoreReadUnits(estimateFirestoreDocBytes(snap.data(), 512), 1, 'agency');
       }
+      if (!snap.exists() && snap.metadata.fromCache) return;
       callbacks.onAgency(snap.exists() ? (snap.data() as CloudAgencyDoc) : null);
     },
     (err) => {
@@ -2850,12 +2821,15 @@ export function subscribeSellerPortal(
     doc(db, 'agencies', agencyId, 'parties', partyId),
     (snap) => {
       if (!snap.exists()) {
+        if (snap.metadata.fromCache) return;
         callbacks.onParty(null);
         callbacks.onAccessRevoked('Yeh Seller account agency mein nahi mila.');
         return;
       }
       const p = snap.data() as CloudPartyDoc;
-      recordFirestoreReadUnits(900, 1, 'agency');
+      if (!snap.metadata.fromCache) {
+        recordFirestoreReadUnits(900, 1, 'agency');
+      }
       if (!p.active) {
         callbacks.onAccessRevoked('Admin ne aapka Seller ID pause kar diya hai.');
         return;
@@ -2877,13 +2851,15 @@ export function subscribeSellerPortal(
     (snap) => {
       if (snap.exists()) {
         const raw = snap.data() as Partial<CloudPartySheetDoc>;
-        recordFirestoreReadUnits(
-          estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900),
-          1,
-          'sheets'
-        );
+        if (!snap.metadata.fromCache) {
+          recordFirestoreReadUnits(
+            estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900),
+            1,
+            'sheets'
+          );
+        }
         callbacks.onSheet(hydrateCloudSheetDoc(raw as CloudPartySheetDoc));
-      } else {
+      } else if (!snap.metadata.fromCache) {
         callbacks.onSheet(null);
       }
     },
@@ -3883,14 +3859,16 @@ export function subscribeMasterSubChain(
         where('parentMasterId', '==', masterPartyId)
       ),
       (snap) => {
-        const changed = snap.docChanges();
-        if (changed.length > 0) {
-          let bytes = 0;
-          for (const ch of changed) {
-            const raw = ch.doc.data() as Partial<CloudPartySheetDoc>;
-            bytes += estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900);
+        if (!snap.metadata.fromCache) {
+          const changed = snap.docChanges();
+          if (changed.length > 0) {
+            let bytes = 0;
+            for (const ch of changed) {
+              const raw = ch.doc.data() as Partial<CloudPartySheetDoc>;
+              bytes += estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900);
+            }
+            recordFirestoreReadUnits(bytes, changed.length, 'sheets');
           }
-          recordFirestoreReadUnits(bytes, changed.length, 'sheets');
         }
         directSheetMap.clear();
         snap.docs.forEach((d) => {
@@ -3958,9 +3936,11 @@ export function subscribeMasterSubChain(
         where('ancestorMasterIds', 'array-contains', masterPartyId)
       ),
       (snap) => {
-        const changed = snap.docChanges();
-        if (changed.length > 0) {
-          recordFirestoreReadUnits(changed.length * 800, changed.length, 'agency');
+        if (!snap.metadata.fromCache) {
+          const changed = snap.docChanges();
+          if (changed.length > 0) {
+            recordFirestoreReadUnits(changed.length * 800, changed.length, 'agency');
+          }
         }
         deepPartyMap.clear();
         snap.docs.forEach((d) => {
@@ -3981,14 +3961,16 @@ export function subscribeMasterSubChain(
         where('ancestorMasterIds', 'array-contains', masterPartyId)
       ),
       (snap) => {
-        const changed = snap.docChanges();
-        if (changed.length > 0) {
-          let bytes = 0;
-          for (const ch of changed) {
-            const raw = ch.doc.data() as Partial<CloudPartySheetDoc>;
-            bytes += estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900);
+        if (!snap.metadata.fromCache) {
+          const changed = snap.docChanges();
+          if (changed.length > 0) {
+            let bytes = 0;
+            for (const ch of changed) {
+              const raw = ch.doc.data() as Partial<CloudPartySheetDoc>;
+              bytes += estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900);
+            }
+            recordFirestoreReadUnits(bytes, changed.length, 'sheets');
           }
-          recordFirestoreReadUnits(bytes, changed.length, 'sheets');
         }
         deepSheetMap.clear();
         snap.docs.forEach((d) => {
@@ -4039,9 +4021,11 @@ export function subscribeMasterSubChain(
       where('parentMasterId', '==', masterPartyId)
     ),
     (snap) => {
-      const changed = snap.docChanges();
-      if (changed.length > 0) {
-        recordFirestoreReadUnits(changed.length * 800, changed.length, 'agency');
+      if (!snap.metadata.fromCache) {
+        const changed = snap.docChanges();
+        if (changed.length > 0) {
+          recordFirestoreReadUnits(changed.length * 800, changed.length, 'agency');
+        }
       }
       directPartyMap.clear();
       snap.docs.forEach((d) => {
@@ -6387,7 +6371,9 @@ export function subscribePublicAnnouncement(
         updatedAtMs: parseTimestampMs(data.updatedAt) || Date.now(),
       };
       const imgBytes = imageDataUrls.reduce((acc, u) => acc + u.length, 0);
-      recordFirestoreReadUnits(imgBytes + parsed.title.length + parsed.message.length + 512, 1, 'agency');
+      if (!snap.metadata.fromCache) {
+        recordFirestoreReadUnits(imgBytes + parsed.title.length + parsed.message.length + 512, 1, 'agency');
+      }
       writeCachedPublicAnnouncement(cleanAgencyId, parsed);
       onAnnouncement(parsed);
     },
@@ -7807,8 +7793,10 @@ export function subscribeAdminAgents(
   return onSnapshot(
     q,
     (snap) => {
-      const changed = snap.docChanges().length || snap.docs.length;
-      if (changed > 0) recordFirestoreReadUnits(changed * 750, changed, 'agentSheets');
+      if (!snap.metadata.fromCache) {
+        const changed = snap.docChanges().length;
+        if (changed > 0) recordFirestoreReadUnits(changed * 750, changed, 'agentSheets');
+      }
       onData(snap.docs.map((d) => d.data() as CloudAgentDoc));
     },
     (err) => {
@@ -7828,38 +7816,21 @@ export function subscribeAdminAgentSheets(
     collection(db, 'agencies', AGENCY_ID, 'agentSheets'),
     where('ownerUid', '==', ownerUid)
   );
-  let initialDelivered = false;
   return onSnapshot(
     q,
     (snap) => {
       const sheets = snap.docs.map((d) => hydrateAgentSheetDoc(d.data() as CloudAgentSheetDoc));
-      const changedDocs = snap.docChanges();
-      if (changedDocs.length > 0) {
-        const myUid = auth.currentUser?.uid || '';
-        let approxBytes = 0;
-        let remoteWriteBytes = 0;
-        let remoteWriteCount = 0;
-        for (const ch of changedDocs) {
-          const d = ch.doc.data() as Partial<CloudAgentSheetDoc>;
-          const docBytes = estimateSheetDocBytes(d.entries1PM, d.entries6PM, d.entries8PM, 900);
-          approxBytes += docBytes;
-          if (initialDelivered && d.updatedByUid && myUid && d.updatedByUid !== myUid) {
-            remoteWriteBytes += docBytes;
-            remoteWriteCount += 1;
+      if (!snap.metadata.fromCache) {
+        const changedDocs = snap.docChanges();
+        if (changedDocs.length > 0) {
+          let approxBytes = 0;
+          for (const ch of changedDocs) {
+            const d = ch.doc.data() as Partial<CloudAgentSheetDoc>;
+            approxBytes += estimateSheetDocBytes(d.entries1PM, d.entries6PM, d.entries8PM, 900);
           }
-        }
-        recordFirestoreReadUnits(approxBytes, changedDocs.length, 'agentSheets');
-        if (remoteWriteCount > 0) {
-          recordFirestoreWriteUnits(remoteWriteBytes, remoteWriteCount, 'agentSheets');
-          // Security rule verification + agent listener push
-          recordFirestoreReadUnits(
-            remoteWriteCount * 8192 + remoteWriteBytes,
-            remoteWriteCount * 3,
-            'agentSheets'
-          );
+          recordFirestoreReadUnits(approxBytes, changedDocs.length, 'agentSheets');
         }
       }
-      initialDelivered = true;
       onData(sheets);
     },
     (err) => {
@@ -8004,7 +7975,6 @@ export async function pushAdminAgentSheetSyncCloud(
     }
     const approxBytes = estimateSheetDocBytes(e1, e6, e8, 900);
     recordFirestoreWriteUnits(approxBytes, 1, 'agentSheets');
-    recordFirestoreFanoutReads(approxBytes, 1, 'agentSheets', 1);
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -8136,9 +8106,10 @@ export function subscribeAgentPortal(
   const unsubAgency = onSnapshot(
     doc(db, 'agencies', agencyId),
     (snap) => {
-      if (snap.exists()) {
+      if (snap.exists() && !snap.metadata.fromCache) {
         recordFirestoreReadUnits(estimateFirestoreDocBytes(snap.data(), 512), 1, 'agency');
       }
+      if (!snap.exists() && snap.metadata.fromCache) return;
       callbacks.onAgency(snap.exists() ? (snap.data() as CloudAgencyDoc) : null);
     },
     (err) => {
@@ -8155,12 +8126,15 @@ export function subscribeAgentPortal(
     doc(db, 'agencies', agencyId, 'agents', agentId),
     (snap) => {
       if (!snap.exists()) {
+        if (snap.metadata.fromCache) return;
         callbacks.onAgent(null);
         callbacks.onAccessRevoked('Yeh Entry Agent link agency mein nahi mila.');
         return;
       }
       const a = snap.data() as CloudAgentDoc;
-      recordFirestoreReadUnits(750, 1, 'agentSheets');
+      if (!snap.metadata.fromCache) {
+        recordFirestoreReadUnits(750, 1, 'agentSheets');
+      }
       if (!a.active) {
         callbacks.onAccessRevoked('Admin ne aapka Entry Agent link abhi pause kiya hua hai.');
         return;
@@ -8182,13 +8156,15 @@ export function subscribeAgentPortal(
     (snap) => {
       if (snap.exists()) {
         const raw = snap.data() as Partial<CloudAgentSheetDoc>;
-        recordFirestoreReadUnits(
-          estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900),
-          1,
-          'agentSheets'
-        );
+        if (!snap.metadata.fromCache) {
+          recordFirestoreReadUnits(
+            estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900),
+            1,
+            'agentSheets'
+          );
+        }
         callbacks.onSheet(hydrateAgentSheetDoc(raw as CloudAgentSheetDoc));
-      } else {
+      } else if (!snap.metadata.fromCache) {
         callbacks.onSheet(null);
       }
     },
@@ -8346,10 +8322,365 @@ export async function saveAgentOwnSheet(
     }
     const approxBytes = estimateSheetDocBytes(e1, e6, e8, 900);
     recordFirestoreWriteUnits(approxBytes, 1, 'agentSheets');
+    // Server security-rule check on Share Admin save reads tiny member + agent docs (~2 Read Units)
+    recordFirestoreReadUnits(4096, 2, 'agentSheets');
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
 }
+
+export interface CloudQuotaUsageReport {
+  agencyId: string;
+  uid: string;
+  ownerUid: string;
+  role: 'admin' | 'master' | 'client' | 'agent';
+  partyId: string;
+  label: string;
+  quotaDatePst: string;
+  readUnits: number;
+  readOps: number;
+  writeUnits: number;
+  writeOps: number;
+  updatedAtMs: number;
+}
+
+/**
+ * Lightweight per-device daily Firestore quota reporter.
+ * Runs on Admin, Master, Seller, and Share Admin phones with smart delta-gating so Admin's
+ * Live Status meter shows TRUE combined agency usage across all devices in real time without
+ * burning extra quota (~250B single-doc stateless REST write, only when meaningful usage occurs).
+ */
+export function startQuotaUsageReporter(params: {
+  agencyId?: string;
+  uid: string;
+  ownerUid: string;
+  role: 'admin' | 'master' | 'client' | 'agent';
+  partyId?: string;
+  label: string;
+}): () => void {
+  const cleanAgencyId = sanitizeId(params.agencyId || AGENCY_ID, AGENCY_ID);
+  const cleanUid = sanitizeId(params.uid, '');
+  const cleanOwnerUid = sanitizeId(params.ownerUid, '');
+  const cleanPartyId = sanitizeId(params.partyId || '', '');
+  const cleanLabel = (params.label || params.role.toUpperCase()).trim().slice(0, 60) || 'USER';
+  if (!cleanUid || !cleanOwnerUid) return () => {};
+
+  let stopped = false;
+  let timerId: number | null = null;
+  let inFlight = false;
+  let lastQuotaDate = '';
+  let lastSentReads = -1;
+  let lastSentWrites = -1;
+  let lastSentAt = 0;
+
+  const clearTimer = () => {
+    if (timerId !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  const flushNow = async (force = false): Promise<void> => {
+    if (stopped || inFlight) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (isFirestoreQuotaCooldownActive()) return;
+    if (!auth.currentUser || auth.currentUser.uid !== cleanUid) return;
+
+    const usage = getFirestoreDailyUsage();
+    const { quotaDatePst } = getFirestoreQuotaResetInfo();
+    if (lastQuotaDate && lastQuotaDate !== quotaDatePst) {
+      lastSentReads = -1;
+      lastSentWrites = -1;
+    }
+
+    const readUnits = Math.max(0, Math.min(500000, Math.round(usage.readUnits || 0)));
+    const readOps = Math.max(0, Math.min(500000, Math.round(usage.readOps || 0)));
+    const writeUnits = Math.max(0, Math.min(500000, Math.round(usage.writeUnits || 0)));
+    const writeOps = Math.max(0, Math.min(500000, Math.round(usage.writeOps || 0)));
+
+    if (readUnits === 0 && writeUnits === 0) return;
+
+    const readDelta = lastSentReads < 0 ? readUnits : Math.max(0, readUnits - lastSentReads);
+    const writeDelta = lastSentWrites < 0 ? writeUnits : Math.max(0, writeUnits - lastSentWrites);
+    const minReadDelta = force ? 5 : 15;
+    const minWriteDelta = force ? 2 : 5;
+    if (lastSentReads >= 0 && readDelta < minReadDelta && writeDelta < minWriteDelta) {
+      return;
+    }
+
+    inFlight = true;
+    try {
+      const ref = docLite(dbLite, 'agencies', cleanAgencyId, 'quotaUsage', cleanUid);
+      await withNetworkTimeout(
+        setDocLite(ref, {
+          agencyId: cleanAgencyId,
+          uid: cleanUid,
+          ownerUid: cleanOwnerUid,
+          role: params.role,
+          partyId: cleanPartyId,
+          label: cleanLabel,
+          quotaDatePst,
+          readUnits,
+          readOps,
+          writeUnits,
+          writeOps,
+          updatedAt: serverTimestampLite(),
+        }),
+        8000
+      );
+      lastQuotaDate = quotaDatePst;
+      lastSentReads = readUnits;
+      lastSentWrites = writeUnits;
+      lastSentAt = Date.now();
+    } catch (err) {
+      if (isFirestoreQuotaExceededError(err)) {
+        markFirestoreQuotaExceeded(5 * 60_000, detectFirestoreQuotaType(err));
+      }
+      // Best-effort telemetry — never interrupt user ledger operations
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  const scheduleFromUsage = (usage: FirestoreDailyUsage) => {
+    if (stopped) return;
+    const { quotaDatePst } = getFirestoreQuotaResetInfo();
+    if (lastQuotaDate && lastQuotaDate !== quotaDatePst) {
+      lastSentReads = -1;
+      lastSentWrites = -1;
+    }
+    const readUnits = Math.round(usage.readUnits || 0);
+    const writeUnits = Math.round(usage.writeUnits || 0);
+    if (readUnits === 0 && writeUnits === 0) return;
+
+    const readDelta = lastSentReads < 0 ? readUnits : Math.max(0, readUnits - lastSentReads);
+    const writeDelta = lastSentWrites < 0 ? writeUnits : Math.max(0, writeUnits - lastSentWrites);
+
+    // Urgent spike (>= 80 reads or >= 30 writes) -> report within 6s so Admin sees spikes fast!
+    // First boot report -> report after 4s.
+    // Steady trickle (>= 15 reads or >= 5 writes) -> coalesce to 25s.
+    let targetDelayMs: number | null = null;
+    if (lastSentReads < 0) {
+      targetDelayMs = 4000;
+    } else if (readDelta >= 80 || writeDelta >= 30) {
+      targetDelayMs = Math.max(2000, 6000 - (Date.now() - lastSentAt));
+    } else if (readDelta >= 15 || writeDelta >= 5) {
+      targetDelayMs = Math.max(3000, 25000 - (Date.now() - lastSentAt));
+    }
+
+    if (targetDelayMs === null || timerId !== null) return;
+    if (typeof window !== 'undefined') {
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        void flushNow(false);
+      }, targetDelayMs);
+    }
+  };
+
+  const unsubUsage = subscribeFirestoreDailyUsage(scheduleFromUsage);
+
+  const handleHide = () => {
+    if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') return;
+    clearTimer();
+    void flushNow(true);
+  };
+  const handlePageHide = () => {
+    clearTimer();
+    void flushNow(true);
+  };
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleHide);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', handlePageHide);
+  }
+
+  return () => {
+    stopped = true;
+    clearTimer();
+    unsubUsage();
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleHide);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', handlePageHide);
+    }
+  };
+}
+
+/**
+ * Admin-only real-time listener for all active devices' daily quota usage reports.
+ * Combines Admin + Masters + Sellers + Share Admin live in one place.
+ */
+export function subscribeAgencyQuotaUsage(
+  ownerUid: string,
+  onReports: (reports: CloudQuotaUsageReport[]) => void
+): Unsubscribe {
+  const cleanOwnerUid = sanitizeId(ownerUid, '');
+  if (!cleanOwnerUid) {
+    onReports([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'agencies', AGENCY_ID, 'quotaUsage'),
+    where('ownerUid', '==', cleanOwnerUid)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const { quotaDatePst } = getFirestoreQuotaResetInfo();
+      const reports: CloudQuotaUsageReport[] = [];
+      for (const d of snap.docs) {
+        const raw = d.data() as Record<string, unknown>;
+        if (!raw || raw.quotaDatePst !== quotaDatePst) continue;
+        const roleRaw = String(raw.role || 'client');
+        const role: CloudQuotaUsageReport['role'] =
+          roleRaw === 'admin' || roleRaw === 'master' || roleRaw === 'agent' ? roleRaw : 'client';
+        reports.push({
+          agencyId: String(raw.agencyId || AGENCY_ID),
+          uid: String(raw.uid || d.id),
+          ownerUid: String(raw.ownerUid || cleanOwnerUid),
+          role,
+          partyId: String(raw.partyId || ''),
+          label: String(raw.label || role.toUpperCase()),
+          quotaDatePst: String(raw.quotaDatePst || quotaDatePst),
+          readUnits: Math.max(0, Number(raw.readUnits) || 0),
+          readOps: Math.max(0, Number(raw.readOps) || 0),
+          writeUnits: Math.max(0, Number(raw.writeUnits) || 0),
+          writeOps: Math.max(0, Number(raw.writeOps) || 0),
+          updatedAtMs: parseTimestampMs(raw.updatedAt) || Date.now(),
+        });
+      }
+      onReports(reports);
+    },
+    () => {
+      // Non-blocking telemetry listener — never break Admin ledger if rules/network momentarily fail
+    }
+  );
+}
+
+export interface AgencyQuotaDeviceRow {
+  uid: string;
+  role: 'admin' | 'master' | 'client' | 'agent';
+  label: string;
+  partyId: string;
+  isCurrentDevice: boolean;
+  readUnits: number;
+  readOps: number;
+  writeUnits: number;
+  writeOps: number;
+  updatedAtMs: number;
+}
+
+export interface AggregatedAgencyQuotaUsage {
+  totalReadUnits: number;
+  totalReadOps: number;
+  totalWriteUnits: number;
+  totalWriteOps: number;
+  localReadUnits: number;
+  localWriteUnits: number;
+  remoteReadUnits: number;
+  remoteWriteUnits: number;
+  reportingDeviceCount: number;
+  lastActivityAt: number;
+  byRole: Record<
+    'admin' | 'master' | 'client' | 'agent',
+    { readUnits: number; writeUnits: number; count: number }
+  >;
+  devices: AgencyQuotaDeviceRow[];
+}
+
+export function aggregateAgencyQuotaUsage(
+  localUsage: FirestoreDailyUsage,
+  currentUid: string,
+  remoteReports: CloudQuotaUsageReport[]
+): AggregatedAgencyQuotaUsage {
+  const { quotaDatePst } = getFirestoreQuotaResetInfo();
+  const todayReports = (remoteReports || []).filter((r) => r.quotaDatePst === quotaDatePst);
+  const selfRemote = currentUid ? todayReports.find((r) => r.uid === currentUid) : undefined;
+
+  const selfReadUnits = Math.max(localUsage.readUnits || 0, selfRemote?.readUnits || 0);
+  const selfReadOps = Math.max(localUsage.readOps || 0, selfRemote?.readOps || 0);
+  const selfWriteUnits = Math.max(localUsage.writeUnits || 0, selfRemote?.writeUnits || 0);
+  const selfWriteOps = Math.max(localUsage.writeOps || 0, selfRemote?.writeOps || 0);
+  const selfUpdatedAt = Math.max(localUsage.lastActivityAt || 0, selfRemote?.updatedAtMs || 0);
+
+  const devices: AgencyQuotaDeviceRow[] = [
+    {
+      uid: currentUid || 'local-admin',
+      role: 'admin',
+      label: 'Admin (Is Phone)',
+      partyId: 'admin',
+      isCurrentDevice: true,
+      readUnits: selfReadUnits,
+      readOps: selfReadOps,
+      writeUnits: selfWriteUnits,
+      writeOps: selfWriteOps,
+      updatedAtMs: selfUpdatedAt,
+    },
+  ];
+
+  let remoteReadUnits = 0;
+  let remoteWriteUnits = 0;
+  let totalReadOps = selfReadOps;
+  let totalWriteOps = selfWriteOps;
+  let lastActivityAt = selfUpdatedAt;
+
+  const byRole: AggregatedAgencyQuotaUsage['byRole'] = {
+    admin: { readUnits: selfReadUnits, writeUnits: selfWriteUnits, count: 1 },
+    master: { readUnits: 0, writeUnits: 0, count: 0 },
+    agent: { readUnits: 0, writeUnits: 0, count: 0 },
+    client: { readUnits: 0, writeUnits: 0, count: 0 },
+  };
+
+  for (const r of todayReports) {
+    if (currentUid && r.uid === currentUid) continue;
+    devices.push({
+      uid: r.uid,
+      role: r.role,
+      label: r.label || r.role.toUpperCase(),
+      partyId: r.partyId,
+      isCurrentDevice: false,
+      readUnits: r.readUnits,
+      readOps: r.readOps,
+      writeUnits: r.writeUnits,
+      writeOps: r.writeOps,
+      updatedAtMs: r.updatedAtMs,
+    });
+    remoteReadUnits += r.readUnits;
+    remoteWriteUnits += r.writeUnits;
+    totalReadOps += r.readOps;
+    totalWriteOps += r.writeOps;
+    if (r.updatedAtMs > lastActivityAt) lastActivityAt = r.updatedAtMs;
+    byRole[r.role].readUnits += r.readUnits;
+    byRole[r.role].writeUnits += r.writeUnits;
+    byRole[r.role].count += 1;
+  }
+
+  devices.sort((a, b) => {
+    if (b.readUnits !== a.readUnits) return b.readUnits - a.readUnits;
+    if (b.writeUnits !== a.writeUnits) return b.writeUnits - a.writeUnits;
+    return b.updatedAtMs - a.updatedAtMs;
+  });
+
+  return {
+    totalReadUnits: selfReadUnits + remoteReadUnits,
+    totalReadOps,
+    totalWriteUnits: selfWriteUnits + remoteWriteUnits,
+    totalWriteOps,
+    localReadUnits: selfReadUnits,
+    localWriteUnits: selfWriteUnits,
+    remoteReadUnits,
+    remoteWriteUnits,
+    reportingDeviceCount: devices.length,
+    lastActivityAt,
+    byRole,
+    devices,
+  };
+}
+
+
 
 
 

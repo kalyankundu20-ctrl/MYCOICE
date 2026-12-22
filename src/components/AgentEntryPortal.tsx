@@ -45,6 +45,7 @@ import {
   sanitizeSheetEntriesForCloud,
   saveAgentOwnSheet,
   serializeSheetEntries,
+  startQuotaUsageReporter,
   subscribeAgentPortal,
   unpackAgentPreviewString,
 } from '../services/cloudSync';
@@ -900,6 +901,21 @@ export function AgentEntryPortal({
       unsub();
     };
   }, [adminPreviewMode, agencyId, agentId, uid, portalRetryNonce]);
+
+  // Report live daily Firestore read/write usage from this Share Admin phone to Admin's Live Meter
+  const agentOwnerUid = agent?.ownerUid || '';
+  const agentLabel = agent?.name || '';
+  useEffect(() => {
+    if (adminPreviewMode || !uid || !agentOwnerUid || !agentId) return;
+    return startQuotaUsageReporter({
+      agencyId,
+      uid,
+      ownerUid: agentOwnerUid,
+      role: 'agent',
+      partyId: agentId,
+      label: agentLabel || 'SHARE ADMIN',
+    });
+  }, [adminPreviewMode, agencyId, uid, agentOwnerUid, agentId, agentLabel]);
 
   // Ultra-Low-Read On-Demand Team Preview Loader:
   // Only downloads `agentSync/preview` when Share Admin opens the Team Entries panel (or clicks Refresh),

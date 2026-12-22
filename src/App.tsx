@@ -23,17 +23,23 @@ import {
   auth,
   clearFirestoreQuotaCooldown,
   ensureAnonymousSellerAuth,
+  FIRESTORE_FREE_DAILY_READ_LIMIT,
+  FIRESTORE_FREE_DAILY_WRITE_LIMIT,
+  type FirestoreDailyUsage,
   formatFirebaseAuthError,
+  getFirestoreDailyUsage,
   googleProvider,
   isFirestoreQuotaCooldownActive,
   isFirestoreQuotaExceededError,
   popupRedirectResolver,
   recoverFirestoreNetwork,
   setActiveCloudAudienceCount,
+  subscribeFirestoreDailyUsage,
   withNetworkTimeout,
 } from './firebase';
 import {
   AGENCY_ID,
+  aggregateAgencyQuotaUsage,
   bootstrapAdminAgency,
   claimSellerAccessKey,
   CloudAgencyDoc,
@@ -44,6 +50,7 @@ import {
   CloudPartyPrivateDoc,
   CloudPartySheetDoc,
   CloudPublicAnnouncement,
+  CloudQuotaUsageReport,
   computeFullAncestorChainFromParties,
   createAgentAccountCloud,
   createOrSyncSellerParty,
@@ -87,10 +94,12 @@ import {
   serializeFullSheetCanonical,
   serializeSheetEntries,
   serializeSheetEntriesCanonical,
+  startQuotaUsageReporter,
   subscribeAdminAgents,
   subscribeAdminAgentSheets,
   subscribeAdminParties,
   subscribeAdminSheets,
+  subscribeAgencyQuotaUsage,
   syncAdminAgencyState,
   syncAdminAgencyTheme,
   syncAdminAgentPreviewCloud,
@@ -1009,6 +1018,10 @@ export default function App() {
   const [cloudSheets, setCloudSheets] = useState<CloudPartySheetDoc[]>([]);
   const [cloudAgents, setCloudAgents] = useState<CloudAgentDoc[]>([]);
   const [cloudAgentSheets, setCloudAgentSheets] = useState<CloudAgentSheetDoc[]>([]);
+  const [cloudQuotaReports, setCloudQuotaReports] = useState<CloudQuotaUsageReport[]>([]);
+  const [localDailyQuota, setLocalDailyQuota] = useState<FirestoreDailyUsage>(() =>
+    getFirestoreDailyUsage()
+  );
   const [cloudHydrated, setCloudHydrated] = useState(false);
   const [localIdbReady, setLocalIdbReady] = useState(false);
   const [adminVaultHydrated, setAdminVaultHydrated] = useState(false);
@@ -2034,6 +2047,29 @@ export default function App() {
       unsubAgentSheets();
     };
   }, [adminSubKind, adminSubOwnerUid, authUserUid, hasActiveCloudAgents]);
+
+  // Live combined multi-device quota monitor (Admin + Masters + Sellers + Share Admin)
+  useEffect(() => {
+    if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) {
+      setCloudQuotaReports([]);
+      return;
+    }
+    const unsubLocal = subscribeFirestoreDailyUsage(setLocalDailyQuota);
+    const unsubRemote = subscribeAgencyQuotaUsage(adminSubOwnerUid, setCloudQuotaReports);
+    const stopReporter = startQuotaUsageReporter({
+      agencyId: AGENCY_ID,
+      uid: authUserUid,
+      ownerUid: adminSubOwnerUid,
+      role: 'admin',
+      partyId: 'admin',
+      label: 'Admin',
+    });
+    return () => {
+      unsubLocal();
+      unsubRemote();
+      stopReporter();
+    };
+  }, [adminSubKind, adminSubOwnerUid, authUserUid]);
 
   // Refresh partyPrivate cache on demand when Admin opens the Seller IDs manager modal
   useEffect(() => {
@@ -10099,6 +10135,21 @@ export default function App() {
         (publicAnnouncement.imageDataUrls?.length || 0) > 0)
   );
 
+  const combinedQuotaAlertPct = useMemo(() => {
+    if (cloudSession.kind !== 'admin') return 0;
+    if (
+      localDailyQuota.quotaExhausted ||
+      isFirestoreQuotaCooldownActive() ||
+      Boolean(cloudError && isFirestoreQuotaExceededError(cloudError))
+    ) {
+      return 100;
+    }
+    const agg = aggregateAgencyQuotaUsage(localDailyQuota, authUser?.uid || '', cloudQuotaReports);
+    const readPct = Math.round((agg.totalReadUnits / FIRESTORE_FREE_DAILY_READ_LIMIT) * 100);
+    const writePct = Math.round((agg.totalWriteUnits / FIRESTORE_FREE_DAILY_WRITE_LIMIT) * 100);
+    return Math.min(100, Math.max(readPct, writePct));
+  }, [cloudSession.kind, localDailyQuota, cloudError, authUser?.uid, cloudQuotaReports]);
+
   return (
     <>
       <AppShell
@@ -10111,6 +10162,7 @@ export default function App() {
       onOpenAnnouncement={handleOpenAnnouncementModal}
       announcementActive={isAnnouncementLive}
       cloudConnected={cloudSession.kind === 'admin'}
+      quotaAlertPct={combinedQuotaAlertPct}
       soundEnabled={state.config.soundEnabled}
       onToggleSound={handleToggleSound}
       counts={shellCounts}
@@ -10520,6 +10572,8 @@ export default function App() {
             cloudParties.filter((p) => p.active !== false && p.role !== 'admin').length +
             cloudAgents.filter((a) => a.active !== false).length
           }
+          quotaReports={cloudQuotaReports}
+          currentUid={authUser?.uid || ''}
           cloudError={cloudError}
         />
       )}

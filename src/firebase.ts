@@ -20,6 +20,8 @@ import {
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   setLogLevel,
   type Firestore,
 } from 'firebase/firestore';
@@ -38,23 +40,37 @@ const FIRESTORE_DATABASE_ID =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
   'ai-studio-kkagencyledger-4009c142-a714-4d4b-9dd5-d98e312a9f6e';
 
-// Use memoryLocalCache() + experimentalAutoDetectLongPolling:
-// 1. Eliminates IndexedDB multi-tab owner-lease deadlocks on iOS Safari / Android PWA
-// 2. Uses fast WebChannel streaming by default and automatically falls back to long-polling
-//    only behind buffering proxies, avoiding premature forced long-poll drops ("code=unavailable").
-// (App-level IndexedDB in src/utils/storage.ts already handles 100% of offline local ledger caching.)
+// Use persistentLocalCache(multi-tab) + experimentalAutoDetectLongPolling:
+// 1. Persists Firestore watch resume tokens & cached docs in IndexedDB across page reloads,
+//    app switches, and iOS Safari background evictions — unchanged docs cost 0 Read Units!
+// 2. Shares a single active Watch stream across multiple open tabs on the same device.
+// 3. Falls back cleanly to memoryLocalCache() if IndexedDB is restricted (e.g. private mode).
+// 4. Critical one-shot reads/writes continue to use stateless dbLite so writes never queue behind cache.
 let firestoreInstance: Firestore;
 try {
   firestoreInstance = initializeFirestore(
     app,
     {
-      localCache: memoryLocalCache(),
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
       experimentalAutoDetectLongPolling: true,
     },
     FIRESTORE_DATABASE_ID
   );
 } catch {
-  firestoreInstance = getFirestore(app, FIRESTORE_DATABASE_ID);
+  try {
+    firestoreInstance = initializeFirestore(
+      app,
+      {
+        localCache: memoryLocalCache(),
+        experimentalAutoDetectLongPolling: true,
+      },
+      FIRESTORE_DATABASE_ID
+    );
+  } catch {
+    firestoreInstance = getFirestore(app, FIRESTORE_DATABASE_ID);
+  }
 }
 
 export const db = firestoreInstance;

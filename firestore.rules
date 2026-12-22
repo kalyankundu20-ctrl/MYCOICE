@@ -139,17 +139,30 @@ service cloud.firestore {
       return (ist.hours() * 60 + ist.minutes()) < cutoffMinutes;
     }
 
-    function isAgencyDateFutureIST(agencyId) {
+    function isIsoDateFutureIST(isoDate) {
       let ist = request.time + duration.value(330, 'm');
       let istDate = string(ist.year()) + '-' + pad2(ist.month()) + '-' + pad2(ist.day());
+      return isoDate is string && isoDate > istDate;
+    }
+
+    function isAgencyDateFutureIST(agencyId) {
       let agencyDate = get(/databases/$(database)/documents/agencies/$(agencyId)).data.date;
-      return agencyDate is string && agencyDate > istDate;
+      return isIsoDateFutureIST(agencyDate);
     }
 
     // Quota-optimized short-circuit: evaluates zero-read server IST clock FIRST and only
     // reads /agencies/{agencyId} (which carries multi-KB winning pastes) if past cutoff!
     function isSessionAllowedForAgency(agencyId, cutoffMinutes) {
       return isCurrentSessionOpenIST(cutoffMinutes) || isAgencyDateFutureIST(agencyId);
+    }
+
+    // Zero-read evening short-circuit for existing sheets whose date was already verified
+    // against /agencies/{agencyId}.date on create/rollover (avoids reading 40-60 KiB agency
+    // doc on every Seller/Master save between 8:00 PM Close Day and midnight IST).
+    function isSheetSessionAllowed(agencyId, existingDate, cutoffMinutes) {
+      return isCurrentSessionOpenIST(cutoffMinutes) ||
+        isIsoDateFutureIST(existingDate) ||
+        isAgencyDateFutureIST(agencyId);
     }
 
     // =========================================================================
@@ -555,6 +568,30 @@ service cloud.firestore {
         isValidId(data.updatedByUid) &&
         data.updatedByUid == request.auth.uid &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuotaUsageReport(data) {
+      return data.keys().hasAll([
+          'agencyId', 'uid', 'ownerUid', 'role', 'partyId', 'label',
+          'quotaDatePst', 'readUnits', 'readOps', 'writeUnits', 'writeOps', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'agencyId', 'uid', 'ownerUid', 'role', 'partyId', 'label',
+          'quotaDatePst', 'readUnits', 'readOps', 'writeUnits', 'writeOps', 'updatedAt'
+        ]) &&
+        isValidId(data.agencyId) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        isValidId(data.ownerUid) &&
+        isValidRole(data.role) &&
+        isValidOptionalId(data.partyId) &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 60 &&
+        isValidIsoDate(data.quotaDatePst) &&
+        data.readUnits is number && data.readUnits >= 0 && data.readUnits <= 500000 &&
+        data.readOps is number && data.readOps >= 0 && data.readOps <= 500000 &&
+        data.writeUnits is number && data.writeUnits >= 0 && data.writeUnits <= 500000 &&
+        data.writeOps is number && data.writeOps >= 0 && data.writeOps <= 500000 &&
         data.updatedAt is timestamp;
     }
 
@@ -1111,6 +1148,7 @@ service cloud.firestore {
               incoming().partyId == sheetId &&
               incoming().assignedUid == request.auth.uid &&
               incoming().ownerUid == get(/databases/$(database)/documents/agencies/$(agencyId)).data.ownerUid &&
+              incoming().date == get(/databases/$(database)/documents/agencies/$(agencyId)).data.date &&
               isPartyActive(agencyId, sheetId) &&
               get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(sheetId)).data.assignedUid == request.auth.uid &&
               (incoming().entries1PM.size() == 0 || isSessionAllowedForAgency(agencyId, 775)) &&
@@ -1122,6 +1160,7 @@ service cloud.firestore {
               incoming().partyId == sheetId &&
               incoming().parentMasterUid == request.auth.uid &&
               incoming().ownerUid == get(/databases/$(database)/documents/agencies/$(agencyId)).data.ownerUid &&
+              incoming().date == get(/databases/$(database)/documents/agencies/$(agencyId)).data.date &&
               exists(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(sheetId)) &&
               (
                 get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(sheetId)).data.parentMasterUid == request.auth.uid ||
@@ -1155,13 +1194,17 @@ service cloud.firestore {
               isActiveAgencyMember(agencyId) &&
               isPartyActive(agencyId, existing().partyId) &&
               get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(existing().partyId)).data.assignedUid == request.auth.uid &&
+              (
+                incoming().date == existing().date ||
+                incoming().date == get(/databases/$(database)/documents/agencies/$(agencyId)).data.date
+              ) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'assignedUid', 'date', 'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid', 'updatedAt'
               ]) &&
               (!incoming().diff(existing()).affectedKeys().hasAny(['assignedUid']) || incoming().assignedUid == request.auth.uid) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries1PM']) || isSessionAllowedForAgency(agencyId, 775)) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries6PM']) || isSessionAllowedForAgency(agencyId, 1075)) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries8PM']) || isSessionAllowedForAgency(agencyId, 1195))
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries1PM']) || isSheetSessionAllowed(agencyId, existing().date, 775)) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries6PM']) || isSheetSessionAllowed(agencyId, existing().date, 1075)) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries8PM']) || isSheetSessionAllowed(agencyId, existing().date, 1195))
             ) ||
             (
               // Action 3: Master editing their sub-client's entry sheet (enforces 12:55 / 5:55 / 7:55 IST cutoffs)
@@ -1170,12 +1213,16 @@ service cloud.firestore {
                 existing().parentMasterUid == request.auth.uid ||
                 existing().parentMasterId == getMemberDoc(agencyId).partyId
               ) &&
+              (
+                incoming().date == existing().date ||
+                incoming().date == get(/databases/$(database)/documents/agencies/$(agencyId)).data.date
+              ) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'partyName', 'assignedUid', 'date', 'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid', 'updatedAt'
               ]) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries1PM']) || isSessionAllowedForAgency(agencyId, 775)) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries6PM']) || isSessionAllowedForAgency(agencyId, 1075)) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries8PM']) || isSessionAllowedForAgency(agencyId, 1195))
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries1PM']) || isSheetSessionAllowed(agencyId, existing().date, 775)) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries6PM']) || isSheetSessionAllowed(agencyId, existing().date, 1075)) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries8PM']) || isSheetSessionAllowed(agencyId, existing().date, 1195))
             ) ||
             (
               // Action 4: Atomic claim binding sheet assignedUid when pre-existing sheet is claimed
@@ -1454,8 +1501,13 @@ service cloud.firestore {
               getMemberDoc(agencyId).partyId == agentId &&
               isAgentActive(agencyId, agentId) &&
               get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.assignedUid == request.auth.uid &&
-              (incoming().date == existing().date || incoming().date > existing().date) &&
-              incoming().date == get(/databases/$(database)/documents/agencies/$(agencyId)).data.date &&
+              (
+                incoming().date == existing().date ||
+                (
+                  incoming().date > existing().date &&
+                  incoming().date == get(/databases/$(database)/documents/agencies/$(agencyId)).data.date
+                )
+              ) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'assignedUid', 'date', 'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid', 'updatedAt'
               ]) &&
@@ -1503,6 +1555,52 @@ service cloud.firestore {
             'adminUids', 'date', 'packed1PM', 'packed6PM', 'packed8PM', 'updatedByUid', 'updatedAt'
           ]);
         allow delete: if isVerifiedUser() && isValidId(agencyId) && isValidId(syncId) &&
+          isAgencyAdmin(agencyId);
+      }
+
+      // 4l. /agencies/{agencyId}/quotaUsage/{reporterUid} (Live Multi-Device Daily Quota Telemetry)
+      match /quotaUsage/{reporterUid} {
+        allow get: if isSignedIn() && isValidId(agencyId) && isValidId(reporterUid) && (
+          reporterUid == request.auth.uid || isAgencyAdmin(agencyId)
+        );
+        allow list: if isVerifiedUser() && (
+          isBootstrapAdminEmail() ||
+          resource.data.ownerUid == request.auth.uid
+        );
+        allow create: if isSignedIn() && isValidId(agencyId) && isValidId(reporterUid) &&
+          reporterUid == request.auth.uid &&
+          isValidQuotaUsageReport(incoming()) &&
+          incoming().agencyId == agencyId &&
+          incoming().updatedAt == request.time &&
+          (
+            isAgencyAdmin(agencyId) ||
+            (
+              isActiveAgencyMember(agencyId) &&
+              incoming().ownerUid == getMemberDoc(agencyId).ownerUid &&
+              incoming().role == getMemberDoc(agencyId).role &&
+              incoming().partyId == getMemberDoc(agencyId).partyId
+            )
+          );
+        allow update: if isSignedIn() && isValidId(agencyId) && isValidId(reporterUid) &&
+          reporterUid == request.auth.uid &&
+          isValidQuotaUsageReport(incoming()) &&
+          incoming().agencyId == existing().agencyId &&
+          incoming().uid == existing().uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().updatedAt == request.time &&
+          (
+            isAgencyAdmin(agencyId) ||
+            (
+              isActiveAgencyMember(agencyId) &&
+              incoming().role == getMemberDoc(agencyId).role &&
+              incoming().partyId == getMemberDoc(agencyId).partyId
+            )
+          ) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'role', 'partyId', 'label', 'quotaDatePst',
+            'readUnits', 'readOps', 'writeUnits', 'writeOps', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser() && isValidId(agencyId) && isValidId(reporterUid) &&
           isAgencyAdmin(agencyId);
       }
     }

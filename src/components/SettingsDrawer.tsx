@@ -27,6 +27,10 @@ import {
   type LiveFirestoreQuotaProbe,
   subscribeFirestoreDailyUsage,
 } from '../firebase';
+import {
+  aggregateAgencyQuotaUsage,
+  type CloudQuotaUsageReport,
+} from '../services/cloudSync';
 import { AgencyConfig, AppState, DaySnapshot } from '../types/ledger';
 import { AppSounds, setSoundEnabled } from '../utils/sound';
 import { APP_THEMES, applyDocumentTheme, AppThemeId, resolveThemeOption } from '../utils/theme';
@@ -41,8 +45,32 @@ interface SettingsDrawerProps {
   onArchiveNow?: () => void;
   onOpenArchiveSheet?: () => void;
   activePhonesCount?: number;
+  quotaReports?: CloudQuotaUsageReport[];
+  currentUid?: string;
   cloudError?: string;
 }
+
+const ROLE_BADGE_META: Record<
+  'admin' | 'master' | 'agent' | 'client',
+  { label: string; badgeClass: string }
+> = {
+  admin: {
+    label: 'Admin',
+    badgeClass: 'bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300',
+  },
+  master: {
+    label: 'Master',
+    badgeClass: 'bg-teal-100 dark:bg-teal-950/80 text-teal-700 dark:text-teal-300',
+  },
+  agent: {
+    label: 'Share Admin',
+    badgeClass: 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300',
+  },
+  client: {
+    label: 'Seller',
+    badgeClass: 'bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300',
+  },
+};
 
 const READ_SOURCE_LABELS: Record<string, string> = {
   sheets: 'Sheets',
@@ -84,6 +112,8 @@ export function SettingsDrawer({
   onChangeBillingDate,
   onUpdateConfig,
   activePhonesCount = 0,
+  quotaReports = [],
+  currentUid = '',
   cloudError = '',
 }: SettingsDrawerProps) {
   const activeTheme = resolveThemeOption(state.config.theme).id;
@@ -173,12 +203,14 @@ export function SettingsDrawer({
     (state.entries['6PM']?.length || 0) +
     (state.entries['8PM']?.length || 0);
 
+  const combined = aggregateAgencyQuotaUsage(usage, currentUid, quotaReports);
+
   const readStatusIsBad = effectiveStatus === 'read-full' || effectiveStatus === 'quota-full';
   const writeHardFull = effectiveStatus === 'write-full' || effectiveStatus === 'quota-full';
 
   const displayReadUnits = readStatusIsBad
     ? FIRESTORE_FREE_DAILY_READ_LIMIT
-    : Math.min(FIRESTORE_FREE_DAILY_READ_LIMIT, Math.max(0, usage.readUnits));
+    : Math.min(FIRESTORE_FREE_DAILY_READ_LIMIT, Math.max(0, combined.totalReadUnits));
   const readRemaining = Math.max(0, FIRESTORE_FREE_DAILY_READ_LIMIT - displayReadUnits);
   const readPct = Math.min(
     100,
@@ -187,7 +219,7 @@ export function SettingsDrawer({
 
   const displayWriteUnits = writeHardFull
     ? FIRESTORE_FREE_DAILY_WRITE_LIMIT
-    : Math.min(FIRESTORE_FREE_DAILY_WRITE_LIMIT, Math.max(0, usage.writeUnits));
+    : Math.min(FIRESTORE_FREE_DAILY_WRITE_LIMIT, Math.max(0, combined.totalWriteUnits));
   const writeRemaining = Math.max(0, FIRESTORE_FREE_DAILY_WRITE_LIMIT - displayWriteUnits);
   const writePct = Math.min(
     100,
@@ -196,6 +228,7 @@ export function SettingsDrawer({
 
   const highUsageWarn = effectiveStatus === 'live' && (readPct >= 75 || writePct >= 75);
   const criticalUsageWarn = effectiveStatus === 'live' && (readPct >= 90 || writePct >= 90);
+  const combinedLastActivity = Math.max(usage.lastActivityAt || 0, combined.lastActivityAt || 0);
 
   let statusTone: 'safe' | 'warn' | 'full' | 'checking' = 'checking';
   let statusBadge = 'Checking...';
@@ -206,18 +239,18 @@ export function SettingsDrawer({
     if (criticalUsageWarn) {
       statusTone = 'warn';
       statusBadge = 'Limit High!';
-      statusTitle = 'Daily Limit 90% cross ho gaya — sambhal kar use karein';
-      statusSub = `Live update: ${formatTimeAgoShort(usage.lastActivityAt, nowTick)} · Reset ${resetInfo.nextResetIstLabel}`;
+      statusTitle = 'Sabhi Phones Milkar 90% Limit Cross Ho Gaya!';
+      statusSub = `Live update: ${formatTimeAgoShort(combinedLastActivity, nowTick)} · Reset ${resetInfo.nextResetIstLabel}`;
     } else if (highUsageWarn) {
       statusTone = 'warn';
       statusBadge = '75%+ Used';
-      statusTitle = 'Firebase Server Active · Daily limit 75%+ kharch ho gaya';
-      statusSub = `Live update: ${formatTimeAgoShort(usage.lastActivityAt, nowTick)} · Reset ${resetInfo.nextResetIstLabel}`;
+      statusTitle = 'Sabhi Phones Milkar 75%+ Daily Limit Kharch Ho Gaya';
+      statusSub = `Live update: ${formatTimeAgoShort(combinedLastActivity, nowTick)} · Reset ${resetInfo.nextResetIstLabel}`;
     } else {
       statusTone = 'safe';
       statusBadge = 'Live & Active';
-      statusTitle = 'Firebase Server Sahi Chal Raha Hai';
-      statusSub = `Live update: ${formatTimeAgoShort(usage.lastActivityAt, nowTick)} · Reset ${resetInfo.nextResetIstLabel}`;
+      statusTitle = 'Sabhi Phones Live Connected · Server Sahi Chal Raha Hai';
+      statusSub = `Live update: ${formatTimeAgoShort(combinedLastActivity, nowTick)} · Reset ${resetInfo.nextResetIstLabel}`;
     }
   } else if (effectiveStatus === 'read-full') {
     statusTone = 'full';
@@ -340,7 +373,7 @@ export function SettingsDrawer({
                         </span>
                       </h3>
                       <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                        Live Read/Write Meter · Free Quota (Admin Only)
+                        Admin + Masters + Share Admin + Sellers (Eksath Live)
                       </p>
                     </div>
                   </div>
@@ -461,14 +494,37 @@ export function SettingsDrawer({
                         />
                       </div>
                       <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                        <span>{usage.readOps.toLocaleString()} reads aaj</span>
+                        <span>
+                          {combined.totalReadOps.toLocaleString()} reads · {combined.reportingDeviceCount} phone{combined.reportingDeviceCount > 1 ? 's' : ''} live
+                        </span>
                         <span className="font-mono-tabular text-slate-700 dark:text-slate-300">
                           Baaki: {readRemaining.toLocaleString()}
                         </span>
                       </div>
+                      <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-slate-200/70 dark:border-slate-800/80 text-[9px] font-semibold text-slate-500 dark:text-slate-400">
+                        <span>Sabhi Eksath:</span>
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-mono-tabular">
+                          Admin {combined.byRole.admin.readUnits.toLocaleString()}
+                        </span>
+                        {(combined.byRole.master.count > 0 || combined.byRole.master.readUnits > 0) && (
+                          <span className="px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 font-mono-tabular">
+                            Masters {combined.byRole.master.readUnits.toLocaleString()}
+                          </span>
+                        )}
+                        {(combined.byRole.agent.count > 0 || combined.byRole.agent.readUnits > 0) && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 font-mono-tabular">
+                            Share Admin {combined.byRole.agent.readUnits.toLocaleString()}
+                          </span>
+                        )}
+                        {(combined.byRole.client.count > 0 || combined.byRole.client.readUnits > 0) && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono-tabular">
+                            Sellers {combined.byRole.client.readUnits.toLocaleString()}
+                          </span>
+                        )}
+                      </div>
                       {topReadSources.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-slate-200/70 dark:border-slate-800/80 text-[9px] font-semibold text-slate-500 dark:text-slate-400">
-                          <span>Is phone par:</span>
+                        <div className="flex flex-wrap items-center gap-1 text-[9px] font-semibold text-slate-500 dark:text-slate-400">
+                          <span>Admin phone:</span>
                           {topReadSources.map(([src, units]) => (
                             <span
                               key={src}
@@ -479,9 +535,9 @@ export function SettingsDrawer({
                           ))}
                         </div>
                       )}
-                      {readStatusIsBad && usage.readUnits < FIRESTORE_FREE_DAILY_READ_LIMIT && (
+                      {readStatusIsBad && combined.totalReadUnits < FIRESTORE_FREE_DAILY_READ_LIMIT && (
                         <p className="text-[10px] leading-snug font-medium text-rose-700/90 dark:text-rose-200/90 pt-1">
-                          Is phone par sirf {usage.readUnits.toLocaleString()} reads record hue — baaki reads dusre Sellers / Masters / Share Admin phones aur server rules me kharch hue (50,000 limit sabhi phones par milkar lagti hai).
+                          Live phones par {combined.totalReadUnits.toLocaleString()} reads record hue — baaki reads purane open tabs ya server rules me kharch hue (50,000 limit sabhi phones par milkar lagti hai).
                         </p>
                       )}
                     </div>
@@ -543,14 +599,35 @@ export function SettingsDrawer({
                         />
                       </div>
                       <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                        <span>{usage.writeOps.toLocaleString()} saves aaj</span>
+                        <span>{combined.totalWriteOps.toLocaleString()} saves aaj</span>
                         <span className="font-mono-tabular text-slate-700 dark:text-slate-300">
                           Baaki: {writeRemaining.toLocaleString()}
                         </span>
                       </div>
+                      <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-slate-200/70 dark:border-slate-800/80 text-[9px] font-semibold text-slate-500 dark:text-slate-400">
+                        <span>Sabhi Eksath:</span>
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-mono-tabular">
+                          Admin {combined.byRole.admin.writeUnits.toLocaleString()}
+                        </span>
+                        {(combined.byRole.master.count > 0 || combined.byRole.master.writeUnits > 0) && (
+                          <span className="px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 font-mono-tabular">
+                            Masters {combined.byRole.master.writeUnits.toLocaleString()}
+                          </span>
+                        )}
+                        {(combined.byRole.agent.count > 0 || combined.byRole.agent.writeUnits > 0) && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 font-mono-tabular">
+                            Share Admin {combined.byRole.agent.writeUnits.toLocaleString()}
+                          </span>
+                        )}
+                        {(combined.byRole.client.count > 0 || combined.byRole.client.writeUnits > 0) && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono-tabular">
+                            Sellers {combined.byRole.client.writeUnits.toLocaleString()}
+                          </span>
+                        )}
+                      </div>
                       {topWriteSources.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-slate-200/70 dark:border-slate-800/80 text-[9px] font-semibold text-slate-500 dark:text-slate-400">
-                          <span>Kharch:</span>
+                        <div className="flex flex-wrap items-center gap-1 text-[9px] font-semibold text-slate-500 dark:text-slate-400">
+                          <span>Admin phone:</span>
                           {topWriteSources.map(([src, units]) => (
                             <span
                               key={src}
@@ -560,6 +637,75 @@ export function SettingsDrawer({
                             </span>
                           ))}
                         </div>
+                      )}
+                    </div>
+
+                    {/* Live Per-Device Breakdown: Admin + Masters + Share Admin + Sellers */}
+                    <div className="rounded-lg bg-white/90 dark:bg-slate-950/65 border border-slate-200/80 dark:border-slate-700/60 px-3 py-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                          Sabhi Phones Live Usage (Eksath)
+                        </span>
+                        <span className="text-[10px] font-extrabold font-mono-tabular text-emerald-700 dark:text-emerald-300">
+                          {combined.reportingDeviceCount} / {Math.max(combined.reportingDeviceCount, activePhonesCount + 1)} live
+                        </span>
+                      </div>
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                        {combined.devices.map((dev) => {
+                          const roleMeta = ROLE_BADGE_META[dev.role];
+                          const devReadPct = Math.min(
+                            100,
+                            Math.round((dev.readUnits / FIRESTORE_FREE_DAILY_READ_LIMIT) * 100)
+                          );
+                          return (
+                            <div
+                              key={dev.uid}
+                              className="rounded-md bg-slate-50/90 dark:bg-slate-900/75 border border-slate-200/70 dark:border-slate-800 px-2 py-1.5 space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate">
+                                    {dev.label}
+                                  </span>
+                                  <span
+                                    className={`px-1 py-0.5 rounded text-[8px] font-extrabold uppercase tracking-wide shrink-0 ${roleMeta.badgeClass}`}
+                                  >
+                                    {roleMeta.label}
+                                  </span>
+                                </div>
+                                <span className="text-[9px] font-semibold text-slate-400 dark:text-slate-500 shrink-0">
+                                  {formatTimeAgoShort(dev.updatedAtMs, nowTick)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2 text-[10px] font-mono-tabular">
+                                <span className="font-bold text-slate-700 dark:text-slate-200">
+                                  Reads: {dev.readUnits.toLocaleString()}{' '}
+                                  <span className="text-slate-400 font-semibold">({devReadPct}%)</span>
+                                </span>
+                                <span className="font-semibold text-slate-500 dark:text-slate-400">
+                                  Writes: {dev.writeUnits.toLocaleString()}
+                                </span>
+                              </div>
+                              <div className="h-1 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-300 ${
+                                    devReadPct >= 40
+                                      ? 'bg-rose-500'
+                                      : devReadPct >= 20
+                                        ? 'bg-amber-500'
+                                        : 'bg-emerald-500'
+                                  }`}
+                                  style={{ width: `${Math.max(dev.readUnits > 0 ? 3 : 0, devReadPct)}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {combined.reportingDeviceCount <= 1 && activePhonesCount > 0 && (
+                        <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
+                          Masters, Share Admin aur Sellers jaise hi apna phone kholenge ya refresh karenge, unka live read/write meter yahan turant jud kar dikhne lagega.
+                        </p>
                       )}
                     </div>
                   </div>
@@ -618,7 +764,7 @@ export function SettingsDrawer({
                   </div>
 
                   <p className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
-                    Har read, save, archive load aur active Seller/Share Admin push par meter turant live update hota hai (1:30 PM IST reset ke baad). 75% par warning aur server limit full hone par turant alert dikhega.
+                    Admin, Masters, Share Admin aur Sellers sabhi phones ka read/write live eksath judta hai (1:30 PM IST par daily reset). 75% cross hote hi Settings icon par warning dikh jayegi taaki limit achanak full na ho.
                   </p>
                 </div>
               </section>
