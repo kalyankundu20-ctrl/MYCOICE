@@ -3703,7 +3703,7 @@ export default function App() {
           }
           setCloudError(err instanceof Error ? err.message : 'Agency sync error');
         });
-    }, 5000);
+    }, 10000);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -5310,14 +5310,14 @@ export default function App() {
       // explicitly edited or deleted a Master/Seller's remote row so Admin's change wins immediately!
       const hasAdminRemoteMutation = adminPendingRemoteMutationPartiesRef.current.has(party.partyId);
       const partyDebounceMs = hasAdminRemoteMutation
-        ? 1500
+        ? 2000
         : partyRowCount > 350
-          ? 100000
+          ? 120000
           : partyRowCount > 150
-            ? 70000
+            ? 90000
             : partyRowCount > 50
-              ? 45000
-              : 25000;
+              ? 60000
+              : 35000;
 
       partyPushTimersRef.current[party.partyId] = window.setTimeout(() => {
         pushSinglePartyNow(party.partyId);
@@ -5905,14 +5905,14 @@ export default function App() {
       const agentRowCount = sliced['1PM'].length + sliced['6PM'].length + sliced['8PM'].length;
       const agentDebounceMs =
         isRemoteOlderDate || hasPriorArchivedRemoteRows
-          ? 250
+          ? 300
           : hasAdminAgentMutation
-            ? 600
+            ? 1500
             : agentRowCount > 200
-              ? 45000
+              ? 65000
               : agentRowCount > 60
-                ? 28000
-                : 15000;
+                ? 45000
+                : 25000;
       agentPushTimersRef.current[agent.agentId] = window.setTimeout(() => {
         pushSingleAgentNow(agent.agentId);
       }, agentDebounceMs);

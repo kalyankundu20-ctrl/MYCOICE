@@ -647,16 +647,16 @@ export function SellerPortalApp({
       }
       const sameDate = !liveAgencyDateStr || lastSyncedDate === liveAgencyDateStr;
       // Compare exact Firestore server timestamp against last seen server timestamp (zero clock-skew!)
-      const agencyChangedOnServer =
-        agencyUpdatedAtMs > 0 && agencyUpdatedAtMs !== lastSeenAgencyTs;
-      const mutatedByAdminAfterFetch =
-        agencyChangedOnServer || adminMutationTs > lastFetchedAt;
+      // Immutable same-day archives do not change when Admin pastes winning numbers or updates theme;
+      // only re-fetch when billing date advances, Admin explicitly mutated archives, user taps Refresh,
+      // or cache is older than 4 hours (saves thousands of daily Archive Read Units across all phones!).
+      const mutatedByAdminAfterFetch = adminMutationTs > lastFetchedAt;
       const isFreshCache =
         archiveRefreshNonce === 0 &&
         !mutatedByAdminAfterFetch &&
         sameDate &&
         lastFetchedAt > 0 &&
-        Date.now() - lastFetchedAt < 10 * 60_000;
+        Date.now() - lastFetchedAt < 4 * 60 * 60_000;
       if (isFreshCache) {
         setArchiveCloudError('');
         return;
@@ -1513,22 +1513,22 @@ export function SellerPortalApp({
 
       setSyncState('saving');
 
-      // Coalesce rapid edits into 1 compact Firestore write (huge Enterprise quota savings on heavy sheets)
-      // while flushing bulk loads quickly (1.2s–3s) and instantaneously on minimize/pagehide.
+      // Ultra-Low-Quota Coalescing: batch rapid pastes & edits into 1 compact save
+      // (local boot cache saves instantaneously in 0ms; pagehide/unload still flushes immediately!).
       const totalFilledRows = clean1.length + clean6.length + clean8.length;
       const debounceMs = instantDiscrete
         ? totalFilledRows > 250
-          ? 3000
+          ? 12000
           : totalFilledRows > 100
-            ? 2000
-            : 1200
+            ? 8000
+            : 5000
         : totalFilledRows > 300
-          ? 45000
+          ? 60000
           : totalFilledRows > 150
-            ? 30000
+            ? 40000
             : totalFilledRows > 50
-              ? 18000
-              : 10000;
+              ? 25000
+              : 15000;
 
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
@@ -1569,7 +1569,7 @@ export function SellerPortalApp({
       }
       if (!dirtyLocalRef.current) return;
       if (isFirestoreQuotaCooldownActive()) return;
-      if (!forceCloudFlush && Date.now() - lastCloudSaveAtRef.current < 40000) return;
+      if (!forceCloudFlush && Date.now() - lastCloudSaveAtRef.current < 60000) return;
       if (pendingSaveTimerRef.current !== null) {
         window.clearTimeout(pendingSaveTimerRef.current);
         pendingSaveTimerRef.current = null;

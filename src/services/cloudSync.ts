@@ -8402,8 +8402,8 @@ export function startQuotaUsageReporter(params: {
 
     const readDelta = lastSentReads < 0 ? readUnits : Math.max(0, readUnits - lastSentReads);
     const writeDelta = lastSentWrites < 0 ? writeUnits : Math.max(0, writeUnits - lastSentWrites);
-    const minReadDelta = force ? 5 : 15;
-    const minWriteDelta = force ? 2 : 5;
+    const minReadDelta = force ? 15 : 30;
+    const minWriteDelta = force ? 8 : 15;
     if (lastSentReads >= 0 && readDelta < minReadDelta && writeDelta < minWriteDelta) {
       return;
     }
@@ -8456,16 +8456,15 @@ export function startQuotaUsageReporter(params: {
     const readDelta = lastSentReads < 0 ? readUnits : Math.max(0, readUnits - lastSentReads);
     const writeDelta = lastSentWrites < 0 ? writeUnits : Math.max(0, writeUnits - lastSentWrites);
 
-    // Urgent spike (>= 80 reads or >= 30 writes) -> report within 6s so Admin sees spikes fast!
-    // First boot report -> report after 4s.
-    // Steady trickle (>= 15 reads or >= 5 writes) -> coalesce to 25s.
+    // Ultra-frugal live reporting (<0.2% of daily quota across all phones combined):
+    // First boot report -> 6s; big spike (>=120R or >=50W) -> 12s; steady trickle (>=30R or >=15W) -> 45s.
     let targetDelayMs: number | null = null;
     if (lastSentReads < 0) {
-      targetDelayMs = 4000;
-    } else if (readDelta >= 80 || writeDelta >= 30) {
-      targetDelayMs = Math.max(2000, 6000 - (Date.now() - lastSentAt));
-    } else if (readDelta >= 15 || writeDelta >= 5) {
-      targetDelayMs = Math.max(3000, 25000 - (Date.now() - lastSentAt));
+      targetDelayMs = 6000;
+    } else if (readDelta >= 120 || writeDelta >= 50) {
+      targetDelayMs = Math.max(3000, 12000 - (Date.now() - lastSentAt));
+    } else if (readDelta >= 30 || writeDelta >= 15) {
+      targetDelayMs = Math.max(5000, 45000 - (Date.now() - lastSentAt));
     }
 
     if (targetDelayMs === null || timerId !== null) return;

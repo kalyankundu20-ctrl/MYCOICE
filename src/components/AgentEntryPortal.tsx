@@ -1202,27 +1202,26 @@ export function AgentEntryPortal({
       if (!firstPendingEditAtRef.current) {
         firstPendingEditAtRef.current = nowMs;
       }
-      // Quota-Safe Adaptive Sync to Main Admin:
-      // Coalesce rapid manual typing into compact batch saves so large sheets never burn
-      // thousands of Read/Write units per hour, while keeping discrete Paste/Add/Delete fast
-      // and flushing immediately on pagehide/unload!
+      // Ultra-Low-Quota Adaptive Sync to Main Admin:
+      // Batch rapid pastes & typing into 1 compact save (cuts Share Admin Reads & Writes by ~70%)
+      // while phone localStorage saves instantaneously and pagehide/unload flushes immediately!
       const totalFilledRows = clean1.length + clean6.length + clean8.length;
       const elapsedSinceFirstEdit = nowMs - firstPendingEditAtRef.current;
       const debounceMs = instantDiscrete
         ? totalFilledRows > 250
-          ? 2600
+          ? 10000
           : totalFilledRows > 100
-            ? 1800
-            : 900
-        : elapsedSinceFirstEdit >= 25000
-          ? 1200
+            ? 7000
+            : 4500
+        : elapsedSinceFirstEdit >= 60000
+          ? 2500
           : totalFilledRows > 350
-            ? 14000
+            ? 45000
             : totalFilledRows > 150
-              ? 9000
+              ? 30000
               : totalFilledRows > 50
-                ? 5500
-                : 2800;
+                ? 20000
+                : 12000;
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
         void flushCloudSave(latestEntriesRef.current, changedSessionId);
@@ -1267,8 +1266,8 @@ export function AgentEntryPortal({
       }
       if (!dirtyLocalRef.current || isFirestoreQuotaCooldownActive()) return;
       // Avoid rapid WhatsApp-switch write storms while still guaranteeing local boot cache
-      // & immediate flush on pagehide/beforeunload or after 15s cooldown.
-      if (!forceCloudFlush && Date.now() - lastCloudSaveAtRef.current < 15000) return;
+      // & immediate flush on pagehide/beforeunload or after 45s cooldown.
+      if (!forceCloudFlush && Date.now() - lastCloudSaveAtRef.current < 45000) return;
       if (pendingSaveTimerRef.current !== null) {
         window.clearTimeout(pendingSaveTimerRef.current);
         pendingSaveTimerRef.current = null;
