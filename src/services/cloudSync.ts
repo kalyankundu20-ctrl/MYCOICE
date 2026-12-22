@@ -8665,20 +8665,34 @@ export function aggregateAgencyQuotaUsage(
   const selfWriteOps = Math.max(localUsage.writeOps || 0, selfRemote?.writeOps || 0);
   const selfUpdatedAt = Math.max(localUsage.lastActivityAt || 0, selfRemote?.updatedAtMs || 0);
 
-  const devices: AgencyQuotaDeviceRow[] = [
-    {
-      uid: currentUid || 'local-admin',
-      role: 'admin',
-      label: 'Admin (Is Phone)',
-      partyId: 'admin',
-      isCurrentDevice: true,
-      readUnits: selfReadUnits,
-      readOps: selfReadOps,
-      writeUnits: selfWriteUnits,
-      writeOps: selfWriteOps,
-      updatedAtMs: selfUpdatedAt,
-    },
-  ];
+  const normalizeQuotaGroupKey = (
+    role: 'admin' | 'master' | 'client' | 'agent',
+    label: string,
+    partyId: string,
+    uid: string
+  ): string => {
+    if (role === 'admin') return 'admin';
+    const cleanName = (label || '').trim().replace(/\s+/g, ' ').toUpperCase();
+    if (cleanName) return `${role}:${cleanName}`;
+    if (partyId) return `${role}:id:${partyId}`;
+    return `${role}:uid:${uid}`;
+  };
+
+  const adminRow: AgencyQuotaDeviceRow = {
+    uid: currentUid || 'local-admin',
+    role: 'admin',
+    label: 'Admin (Is Phone)',
+    partyId: 'admin',
+    isCurrentDevice: true,
+    readUnits: selfReadUnits,
+    readOps: selfReadOps,
+    writeUnits: selfWriteUnits,
+    writeOps: selfWriteOps,
+    updatedAtMs: selfUpdatedAt,
+  };
+
+  const mergedMap = new Map<string, AgencyQuotaDeviceRow>();
+  mergedMap.set('admin', adminRow);
 
   let remoteReadUnits = 0;
   let remoteWriteUnits = 0;
@@ -8695,18 +8709,35 @@ export function aggregateAgencyQuotaUsage(
 
   for (const r of todayReports) {
     if (currentUid && r.uid === currentUid) continue;
-    devices.push({
-      uid: r.uid,
-      role: r.role,
-      label: r.label || r.role.toUpperCase(),
-      partyId: r.partyId,
-      isCurrentDevice: false,
-      readUnits: r.readUnits,
-      readOps: r.readOps,
-      writeUnits: r.writeUnits,
-      writeOps: r.writeOps,
-      updatedAtMs: r.updatedAtMs,
-    });
+    const cleanLabel = (r.label || r.role.toUpperCase()).trim() || r.role.toUpperCase();
+    const groupKey = normalizeQuotaGroupKey(r.role, cleanLabel, r.partyId, r.uid);
+    const existing = mergedMap.get(groupKey);
+    if (existing) {
+      existing.readUnits += r.readUnits;
+      existing.readOps += r.readOps;
+      existing.writeUnits += r.writeUnits;
+      existing.writeOps += r.writeOps;
+      if (r.updatedAtMs > existing.updatedAtMs) {
+        existing.updatedAtMs = r.updatedAtMs;
+        if (!existing.isCurrentDevice && cleanLabel) {
+          existing.label = cleanLabel;
+        }
+      }
+    } else {
+      mergedMap.set(groupKey, {
+        uid: r.uid,
+        role: r.role,
+        label: cleanLabel,
+        partyId: r.partyId,
+        isCurrentDevice: false,
+        readUnits: r.readUnits,
+        readOps: r.readOps,
+        writeUnits: r.writeUnits,
+        writeOps: r.writeOps,
+        updatedAtMs: r.updatedAtMs,
+      });
+      byRole[r.role].count += 1;
+    }
     remoteReadUnits += r.readUnits;
     remoteWriteUnits += r.writeUnits;
     totalReadOps += r.readOps;
@@ -8714,9 +8745,9 @@ export function aggregateAgencyQuotaUsage(
     if (r.updatedAtMs > lastActivityAt) lastActivityAt = r.updatedAtMs;
     byRole[r.role].readUnits += r.readUnits;
     byRole[r.role].writeUnits += r.writeUnits;
-    byRole[r.role].count += 1;
   }
 
+  const devices = Array.from(mergedMap.values());
   devices.sort((a, b) => {
     if (b.readUnits !== a.readUnits) return b.readUnits - a.readUnits;
     if (b.writeUnits !== a.writeUnits) return b.writeUnits - a.writeUnits;

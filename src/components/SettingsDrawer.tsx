@@ -421,20 +421,34 @@ export function SettingsDrawer({
                     </div>
                   </div>
 
-                  {/* Who Is Using How Much (All IDs: Live + Waiting) */}
+                  {/* Who Is Using How Much (All IDs: Live + Waiting, strictly one row per name) */}
                   {(() => {
+                    const normKey = (role: string, label: string) =>
+                      `${role}:${(label || '').trim().replace(/\s+/g, ' ').toUpperCase()}`;
                     const reportedUids = new Set(combined.devices.map((d) => d.uid));
                     const reportedPartyIds = new Set(
                       combined.devices.map((d) => d.partyId).filter(Boolean)
                     );
-                    const waitingRows = quotaDirectory.filter(
-                      (entry) =>
-                        !(entry.uid && reportedUids.has(entry.uid)) &&
-                        !reportedPartyIds.has(entry.partyId)
+                    const reportedNameKeys = new Set(
+                      combined.devices.map((d) => normKey(d.role, d.label))
                     );
+                    const seenWaitingKeys = new Set<string>();
+                    const waitingRows = quotaDirectory.filter((entry) => {
+                      const key = normKey(entry.role, entry.label);
+                      if (
+                        (entry.uid && reportedUids.has(entry.uid)) ||
+                        reportedPartyIds.has(entry.partyId) ||
+                        reportedNameKeys.has(key) ||
+                        seenWaitingKeys.has(key)
+                      ) {
+                        return false;
+                      }
+                      seenWaitingKeys.add(key);
+                      return true;
+                    });
                     const totalExpected = Math.max(
                       combined.devices.length + waitingRows.length,
-                      activePhonesCount + 1
+                      combined.reportingDeviceCount
                     );
                     return (
                       <div className="rounded-lg bg-white/95 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-700/60 px-3 py-2 space-y-1.5">
