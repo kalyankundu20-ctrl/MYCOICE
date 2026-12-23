@@ -3773,11 +3773,21 @@ export const SessionSheetView = memo(function SessionSheetView({
           </button>
 
           {/* One-tap Session Item Code Bar + All / Limit Filter */}
-          <div className="col-span-2 sm:col-span-5 sm:order-7 flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-700/55">
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
-              <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 shrink-0 mr-0.5 hidden min-[410px]:inline">
-                Quick Item:
-              </span>
+          <div
+            className={`col-span-2 sm:col-span-5 sm:order-7 flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-700/55 ${
+              hideLimitDispatch ? 'justify-between' : 'justify-center'
+            }`}
+          >
+            <div
+              className={`flex items-center overflow-x-auto no-scrollbar min-w-0 ${
+                hideLimitDispatch ? 'gap-1' : 'justify-center gap-2 sm:gap-2.5'
+              }`}
+            >
+              {hideLimitDispatch && (
+                <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 shrink-0 mr-0.5 hidden min-[410px]:inline">
+                  Quick Item:
+                </span>
+              )}
               {sessionItemOptions.slice(0, 6).map((opt) => {
                 const active = qItem.trim().toUpperCase() === opt;
                 return (
@@ -3789,7 +3799,11 @@ export const SessionSheetView = memo(function SessionSheetView({
                       setQItem(opt);
                       quickStartRef.current?.focus();
                     }}
-                    className={`shrink-0 px-2 py-1 text-[11px] font-bold font-mono-tabular rounded-lg border transition-colors cursor-pointer ${
+                    className={`shrink-0 font-extrabold font-mono-tabular border transition-colors cursor-pointer ${
+                      hideLimitDispatch
+                        ? 'px-2 py-1 text-[11px] rounded-lg'
+                        : 'px-3.5 sm:px-4 py-1.5 text-[13px] sm:text-sm rounded-xl min-w-[54px] sm:min-w-[62px] text-center'
+                    } ${
                       active
                         ? 'bg-[var(--kk-brand)] text-white border-[var(--kk-brand)] dark:bg-teal-500/25 dark:text-teal-200 dark:border-teal-400/60 shadow-xs'
                         : 'bg-slate-50 dark:bg-slate-950/60 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700/80 hover:bg-[var(--kk-tint)] hover:text-[var(--kk-brand)] hover:border-[var(--kk-tint-border)] dark:hover:bg-white/10 dark:hover:text-white'
