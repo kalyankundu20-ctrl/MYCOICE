@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowUpRight, Check, Copy, ExternalLink, Eye, EyeOff, FileText, Loader2, Plus, RotateCcw, Send, ShieldAlert, Table2, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Check, Copy, ExternalLink, Eye, EyeOff, FileText, Loader2, Plus, RotateCcw, Send, ShieldAlert, Trash2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -12,7 +12,6 @@ import {
 import {
   LimitBillState,
   LimitPrizeSessionGroup,
-  OverLimitBreakdownGroup,
   ParsedWinningNumber,
   Seller,
   SellerBillRow,
@@ -20,13 +19,10 @@ import {
   SessionId,
 } from '../types/ledger';
 import { BillReceiptPayload, sendBillCardDirectToWhatsApp } from '../utils/billImageGenerator';
-import { getSellerSessionLockStatus } from '../utils/sessionLock';
 import { AppSounds } from '../utils/sound';
 import {
   addManualLimitEntries,
   clearManualLimitEntries,
-  clearSentLimitRecord,
-  computeIncrementalGroupLimit,
   computeManualLimitPrizes,
   computeSentLimitPrizes,
   EMPTY_SENT_LIMIT_RECORD,
@@ -36,33 +32,11 @@ import {
   ManualLimitEntry,
   parseManualLimitText,
   removeManualLimitEntry,
-  saveSentLimitRecord,
   SENT_LIMIT_UPDATED_EVENT,
   SentLimitRecord,
   summarizeSentLimitForBill,
 } from '../utils/limitDispatchTracker';
 import { ActiveFormulaSession, FormulaNumberInput, SheetFormulaBar } from './FormulaNumberInput';
-
-/** Bill tab shows any single number whose combined total across all sellers exceeds 20 (> 20). */
-const BILL_COMBINED_LIMIT = 20;
-
-const SESSION_META: Record<SessionId, { label: string; badgeClass: string }> = {
-  '1PM': { label: '1PM Morning', badgeClass: 'bg-indigo-950 text-amber-300' },
-  '6PM': { label: '6PM Day', badgeClass: 'bg-sky-900 text-sky-100' },
-  '8PM': { label: '8PM Evening', badgeClass: 'bg-slate-900 text-emerald-300' },
-};
-
-function formatGroupLimitCode(prefix: string, grp: OverLimitBreakdownGroup): string {
-  if (grp.startNum === grp.endNum) {
-    return `${prefix}${grp.excessQtyPerNum}=${grp.startNum}`;
-  }
-  const rangeLabel =
-    grp.startNum.slice(0, 3) === grp.endNum.slice(0, 3)
-      ? `${grp.startNum}-${grp.endNum.slice(-2)}`
-      : `${grp.startNum}-${grp.endNum}`;
-  const lineSum = round2(grp.excessQtyPerNum * grp.count);
-  return `${prefix}${grp.excessQtyPerNum}=${rangeLabel}=${lineSum}`;
-}
 
 interface SellerBillViewProps {
   date: string;
@@ -110,18 +84,7 @@ export const SellerBillView = memo(function SellerBillView({
   agencyWhatsappNumber,
   onOpenSession,
 }: SellerBillViewProps) {
-  const [viewMode, setViewMode] = useState<'all' | 'limit'>('all');
-  const [limitSessionFilter, setLimitSessionFilter] = useState<'ALL' | SessionId>('ALL');
-  const [istClockNow, setIstClockNow] = useState<Date>(() => new Date());
   const [copiedLimitKey, setCopiedLimitKey] = useState<string | null>(null);
-
-  // Refresh IST clock every 15s so the Limit >20 button automatically switches 1PM -> 6PM -> 8PM at exact Master cutoff times
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setIstClockNow(new Date());
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, []);
   const [showRateMobile, setShowRateMobile] = useState(false);
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState('');
@@ -200,15 +163,6 @@ export const SellerBillView = memo(function SellerBillView({
 
   const visibleBills = bills;
 
-  // Per-session sent limit history for Bill tab `Limit >20` so new entries send separately
-  const [sentBillLimitBySession, setSentBillLimitBySession] = useState<
-    Record<SessionId, SentLimitRecord>
-  >(() => ({
-    '1PM': loadSentLimitRecord('bill_over20', date, '1PM'),
-    '6PM': loadSentLimitRecord('bill_over20', date, '6PM'),
-    '8PM': loadSentLimitRecord('bill_over20', date, '8PM'),
-  }));
-
   // Per-session sent sheet limit history (`1PM`, `6PM`, `8PM` Send Limit) for Limit Bill below Total
   const [sentSheetLimitBySession, setSentSheetLimitBySession] = useState<
     Record<SessionId, SentLimitRecord>
@@ -232,11 +186,6 @@ export const SellerBillView = memo(function SellerBillView({
 
   useEffect(() => {
     const reloadSentRecords = () => {
-      setSentBillLimitBySession({
-        '1PM': loadSentLimitRecord('bill_over20', date, '1PM'),
-        '6PM': loadSentLimitRecord('bill_over20', date, '6PM'),
-        '8PM': loadSentLimitRecord('bill_over20', date, '8PM'),
-      });
       setSentSheetLimitBySession({
         '1PM': loadSentLimitRecord('sheet', date, '1PM'),
         '6PM': loadSentLimitRecord('sheet', date, '6PM'),
@@ -470,135 +419,6 @@ export const SellerBillView = memo(function SellerBillView({
     agencyWhatsappNumber,
   ]);
 
-  const markBillSessionLimitSent = useCallback(
-    (sid: SessionId, nextRec: SentLimitRecord) => {
-      AppSounds.success();
-      saveSentLimitRecord('bill_over20', date, sid, nextRec);
-      window.setTimeout(() => {
-        setSentBillLimitBySession((prev) => ({ ...prev, [sid]: nextRec }));
-      }, 150);
-    },
-    [date]
-  );
-
-  const resetBillSessionLimitSent = useCallback(
-    (sid: SessionId) => {
-      AppSounds.tap();
-      clearSentLimitRecord('bill_over20', date, sid);
-      setSentBillLimitBySession((prev) => ({ ...prev, [sid]: EMPTY_SENT_LIMIT_RECORD }));
-    },
-    [date]
-  );
-
-  const overLimitSummary = useMemo(() => {
-    const order: SessionId[] = ['1PM', '6PM', '8PM'];
-    const sessions = order.map((sid) => {
-      const comp = sessionComputations?.[sid];
-      const prefix = comp?.prefix ?? (sid === '1PM' ? 'M' : sid === '6PM' ? 'D' : 'E');
-      // Include every single number whose combined total across all sellers is strictly > 20
-      const groups = (comp?.over20Groups ?? []).filter((g) => g.excessQtyPerNum > 0.001);
-      const numberCount = groups.reduce((acc, g) => acc + g.count, 0);
-
-      // Build exact sheet-style limit lines and total for all numbers exceeding 20 combined
-      const numsByExcess = new Map<number, number[]>();
-      for (const grp of groups) {
-        const key = round2(grp.excessQtyPerNum);
-        let arr = numsByExcess.get(key);
-        if (!arr) {
-          arr = [];
-          numsByExcess.set(key, arr);
-        }
-        for (let n = grp.startInt; n <= grp.endInt; n++) {
-          arr.push(n);
-        }
-      }
-
-      const sortedExcessKeys = Array.from(numsByExcess.keys()).sort((a, b) => a - b);
-      const formattedLines: string[] = [];
-      let filteredTotal = 0;
-      for (const limVal of sortedExcessKeys) {
-        const nums = (numsByExcess.get(limVal) || []).sort((a, b) => a - b);
-        if (nums.length === 0) continue;
-        const info = formatLimitGroup(limVal, nums, prefix);
-        formattedLines.push(info.text);
-        filteredTotal += info.lineTotal;
-      }
-      filteredTotal = round2(filteredTotal);
-
-      const waLines = [...formattedLines];
-      if (filteredTotal > 0) {
-        waLines.push(`Total ${filteredTotal}`);
-      }
-      const waMessage = waLines.join('\n');
-      const fallbackLimitWaPhone =
-        normalizePhone(agencyWhatsappNumber || '') || DEFAULT_LIMIT_WHATSAPP;
-      const waBase =
-        comp?.waBaseUrl ||
-        (comp?.waUrl ? comp.waUrl.split('?')[0] : '') ||
-        `https://wa.me/${fallbackLimitWaPhone}`;
-      const waUrl =
-        filteredTotal > 0 && waBase
-          ? `${waBase}?text=${encodeURIComponent(waMessage)}`
-          : '';
-
-      const incremental = computeIncrementalGroupLimit(
-        groups,
-        waBase,
-        prefix,
-        sentBillLimitBySession[sid] || EMPTY_SENT_LIMIT_RECORD
-      );
-
-      return {
-        sessionId: sid,
-        prefix,
-        overLimitTotal: filteredTotal,
-        groups,
-        numberCount,
-        waMessage,
-        waUrl,
-        incremental,
-      };
-    });
-    const activeSessions = sessions.filter((s) => s.overLimitTotal > 0);
-    const grandTotal = round2(activeSessions.reduce((acc, s) => acc + s.overLimitTotal, 0));
-    const totalNumbers = activeSessions.reduce((acc, s) => acc + s.numberCount, 0);
-    const combinedCopyText =
-      activeSessions.length === 1
-        ? activeSessions[0].waMessage
-        : activeSessions
-            .map((s) => `${s.sessionId} (${s.prefix})\n${s.waMessage}`)
-            .join('\n\n');
-    return {
-      sessions,
-      activeSessions,
-      grandTotal,
-      totalNumbers,
-      combinedCopyText,
-    };
-  }, [sessionComputations, sentBillLimitBySession, agencyWhatsappNumber]);
-
-  // Follow exact Master IST cutoff times (1PM: 12:55 PM, 6PM: 5:55 PM, 8PM: 7:55 PM)
-  // so All Cols button shows the current active session's Limit >20 live count
-  const activeCutoffLimitSession = useMemo(() => {
-    const s1 = getSellerSessionLockStatus('1PM', date, istClockNow);
-    const activeSid: SessionId = !s1.isLocked
-      ? '1PM'
-      : !getSellerSessionLockStatus('6PM', date, istClockNow).isLocked
-        ? '6PM'
-        : '8PM';
-    return (
-      overLimitSummary.sessions.find((s) => s.sessionId === activeSid) || {
-        sessionId: activeSid,
-        prefix: activeSid === '1PM' ? 'M' : activeSid === '6PM' ? 'D' : 'E',
-        overLimitTotal: 0,
-        groups: [],
-        numberCount: 0,
-        waMessage: '',
-        waUrl: '',
-      }
-    );
-  }, [date, istClockNow, overLimitSummary.sessions]);
-
   const handleCopyLimitText = useCallback(async (key: string, text: string) => {
     if (!text) return;
     try {
@@ -783,76 +603,7 @@ export const SellerBillView = memo(function SellerBillView({
       </section>
 
       {/* Toolbar */}
-      <div className="shrink-0 kk-surface-card rounded-xl sm:rounded-2xl p-1 sm:px-3 sm:py-2.5 space-y-1 sm:space-y-0 sm:flex sm:items-center sm:justify-between sm:gap-2.5">
-        {/* Segmented View Switcher: All Cols | Limit >20 */}
-        <div
-          className={`grid ${
-            sessionComputations ? 'grid-cols-2' : 'grid-cols-1'
-          } sm:inline-flex items-center gap-1 p-0.5 sm:p-1 bg-slate-100 dark:bg-slate-950/55 border border-slate-200/90 dark:border-slate-700/60 rounded-xl w-full sm:w-auto`}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              AppSounds.tap();
-              setViewMode('all');
-            }}
-            className={`inline-flex items-center justify-center gap-1.5 h-[27px] sm:h-8 px-3 text-xs font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap ${
-              viewMode === 'all'
-                ? 'bg-white text-[var(--kk-brand)] shadow-xs dark:bg-white/14 dark:text-white dark:border dark:border-white/18'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
-            }`}
-          >
-            <Table2 className="w-3.5 h-3.5 shrink-0" />
-            <span>All Cols</span>
-          </button>
-
-          {sessionComputations && (
-            <button
-              type="button"
-              onClick={() => {
-                AppSounds.tap();
-                setLimitSessionFilter('ALL');
-                setViewMode('limit');
-              }}
-              className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 h-[27px] sm:h-8 px-2 sm:px-3 text-[11px] sm:text-xs font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap ${
-                viewMode === 'limit'
-                  ? 'bg-rose-600 text-white shadow-xs'
-                  : activeCutoffLimitSession.overLimitTotal > 0
-                    ? 'text-rose-700 hover:text-rose-900 bg-rose-50/90 dark:text-rose-300 dark:bg-rose-500/14 dark:hover:bg-rose-500/22'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-rose-300/90 dark:hover:text-rose-200'
-              }`}
-            >
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              {viewMode === 'all' ? (
-                <>
-                  <span className="px-1 py-0.5 rounded bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10px] leading-none font-extrabold font-mono-tabular">
-                    {activeCutoffLimitSession.sessionId}
-                  </span>
-                  <span>Limit &gt;{BILL_COMBINED_LIMIT}</span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded-md text-[10px] leading-none font-mono-tabular font-extrabold ${
-                      activeCutoffLimitSession.overLimitTotal > 0
-                        ? 'bg-rose-600 text-white'
-                        : 'bg-slate-200 text-slate-700 dark:bg-white/15 dark:text-slate-200'
-                    }`}
-                  >
-                    {formatINR(activeCutoffLimitSession.overLimitTotal)}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span>Limit &gt;{BILL_COMBINED_LIMIT}</span>
-                  {overLimitSummary.grandTotal > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-md text-[10px] leading-none font-mono-tabular font-extrabold bg-white/20 text-white">
-                      {formatINR(overLimitSummary.grandTotal)}
-                    </span>
-                  )}
-                </>
-              )}
-            </button>
-          )}
-        </div>
-
+      <div className="shrink-0 kk-surface-card rounded-xl sm:rounded-2xl p-1 sm:px-3 sm:py-2 sm:flex sm:items-center sm:justify-end sm:gap-2.5">
         {/* Action Buttons: Rate & Mob | Add Seller | Close Day */}
         {!hideRollover && confirmRollover ? (
           <div className="flex items-center justify-between gap-2 bg-amber-50 dark:bg-amber-950/75 border border-amber-300 dark:border-amber-400/45 rounded-xl px-3 py-1.5 w-full sm:w-auto">
@@ -1009,9 +760,8 @@ export const SellerBillView = memo(function SellerBillView({
         </form>
       )}
 
-      {/* ALL COLUMNS MODE — Screen 1 fits NAME→FRESH edge-to-edge on mobile, swipe for 1PM→TOTAL */}
-      {viewMode === 'all' ? (
-        <div
+      {/* ALL COLUMNS TABLE — Screen 1 fits NAME→FRESH edge-to-edge on mobile, swipe for 1PM→TOTAL */}
+      <div
           className={`kk-surface-card rounded-2xl overflow-hidden ${
             visibleBills.length >= 1 && visibleBills.length <= 12
               ? 'flex-1 flex flex-col sm:flex-none'
@@ -1412,10 +1162,9 @@ export const SellerBillView = memo(function SellerBillView({
             </table>
           </div>
         </div>
-      ) : null}
 
       {/* LIMIT BILL SECTION — Directly below TOTAL row on Bill tab */}
-      {viewMode === 'all' && !hideRollover && onUpdateLimitBill && (
+      {!hideRollover && onUpdateLimitBill && (
         <section
           aria-label="Limit Bill"
           className="shrink-0 kk-surface-card rounded-2xl overflow-hidden border border-indigo-200/80 dark:border-cyan-400/25 shadow-xs mt-1"
@@ -1857,387 +1606,6 @@ export const SellerBillView = memo(function SellerBillView({
         </section>
       )}
 
-      {/* SEPARATE OVER-LIMIT (combined across all sellers > 20 per number) SECTION — Shown ONLY in Limit >20 tab */}
-      {sessionComputations && viewMode === 'limit' && (
-        <section
-          aria-label={`Combined limit above ${BILL_COMBINED_LIMIT}`}
-          className="bg-white dark:bg-slate-900/92 border border-rose-200 dark:border-rose-500/35 rounded-2xl overflow-hidden shadow-xs"
-        >
-          <div className="bg-rose-700 text-white px-3.5 sm:px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-7 h-7 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-4 h-4 text-amber-200" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-sm font-extrabold tracking-tight">
-                    Limit &gt;{BILL_COMBINED_LIMIT} (All Sellers Combined)
-                  </h2>
-                  {overLimitSummary.grandTotal > 0 && (
-                    <span className="px-2 py-0.5 rounded-lg bg-white text-rose-700 text-[11px] font-mono-tabular font-extrabold">
-                      Total {formatINR(overLimitSummary.grandTotal)}
-                    </span>
-                  )}
-                </div>
-                <p className="text-[11px] text-rose-100 font-medium">
-                  {overLimitSummary.grandTotal > 0
-                    ? `${overLimitSummary.totalNumbers} number${overLimitSummary.totalNumbers === 1 ? '' : 's'} crossed ${BILL_COMBINED_LIMIT} across all sellers · ${overLimitSummary.activeSessions.map((s) => s.sessionId).join(' · ')}`
-                    : `Sab seller milake kisi bhi number par ${BILL_COMBINED_LIMIT} ke upar qty nahi hai`}
-                </p>
-              </div>
-            </div>
-
-            {overLimitSummary.grandTotal > 0 && (
-              <button
-                type="button"
-                onClick={() => handleCopyLimitText('ALL', overLimitSummary.combinedCopyText)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-white/15 hover:bg-white/25 text-white border border-white/20 rounded-xl cursor-pointer transition-colors"
-              >
-                {copiedLimitKey === 'ALL' ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-200" />
-                    <span>Copied All</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copy All</span>
-                  </>
-                )}
-              </button>
-            )}
-          </div>
-
-          <div className="p-3 sm:p-3.5 space-y-3">
-            {/* Always show 1PM / 6PM / 8PM / All session selector buttons inside Limit >10 */}
-            <div className="grid grid-cols-4 sm:flex sm:flex-wrap items-center gap-1.5">
-              {overLimitSummary.sessions.map((sess) => {
-                const isActive = limitSessionFilter === sess.sessionId;
-                return (
-                  <button
-                    key={sess.sessionId}
-                    type="button"
-                    onClick={() => {
-                      AppSounds.tap();
-                      setLimitSessionFilter(sess.sessionId);
-                    }}
-                    className={`inline-flex items-center justify-center gap-0.5 sm:gap-1 px-1 sm:px-3 py-1.5 text-[11px] sm:text-xs font-extrabold rounded-xl border cursor-pointer transition-colors whitespace-nowrap ${
-                      isActive
-                        ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                        : sess.overLimitTotal > 0
-                          ? 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100 dark:bg-rose-500/14 dark:text-rose-200 dark:border-rose-500/35 dark:hover:bg-rose-500/22'
-                          : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    <span>{sess.sessionId}</span>
-                    <span className="font-mono-tabular text-[10px] sm:text-[11px] opacity-90">
-                      ({formatINR(sess.overLimitTotal)})
-                    </span>
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                onClick={() => {
-                  AppSounds.tap();
-                  setLimitSessionFilter('ALL');
-                }}
-                className={`inline-flex items-center justify-center gap-0.5 sm:gap-1 px-1 sm:px-3 py-1.5 text-[11px] sm:text-xs font-extrabold rounded-xl border cursor-pointer transition-colors whitespace-nowrap ${
-                  limitSessionFilter === 'ALL'
-                    ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 dark:hover:bg-slate-700'
-                }`}
-              >
-                <span>All</span>
-                <span className="font-mono-tabular text-[10px] sm:text-[11px] opacity-90">
-                  ({formatINR(overLimitSummary.grandTotal)})
-                </span>
-              </button>
-            </div>
-
-            {(() => {
-              const displayedSessions =
-                limitSessionFilter === 'ALL'
-                  ? overLimitSummary.activeSessions
-                  : overLimitSummary.activeSessions.filter(
-                      (sess) => sess.sessionId === limitSessionFilter
-                    );
-
-              if (displayedSessions.length === 0) {
-                return (
-                  <div className="px-4 py-8 text-center">
-                    <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/35 text-emerald-800 dark:text-emerald-200 text-xs font-bold">
-                      <Check className="w-4 h-4" />
-                      <span>
-                        {limitSessionFilter === 'ALL'
-                          ? `Sab seller milake ${BILL_COMBINED_LIMIT} ke upar koi number nahi hai`
-                          : `${limitSessionFilter} me sab seller milake ${BILL_COMBINED_LIMIT} ke upar koi number nahi hai`}
-                      </span>
-                    </div>
-                  </div>
-                );
-              }
-
-              return displayedSessions.map((sess) => {
-                  const meta = SESSION_META[sess.sessionId];
-                  const copyKey = `SESS-${sess.sessionId}`;
-                  return (
-                    <div
-                      key={sess.sessionId}
-                      className="border border-rose-200/90 rounded-2xl overflow-hidden bg-white"
-                    >
-                      {/* Session Header Bar */}
-                      <div className="px-3 py-2.5 bg-rose-50/80 border-b border-rose-200/80 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span
-                            className={`px-2 py-0.5 rounded-lg text-[11px] font-extrabold font-mono-tabular ${meta.badgeClass}`}
-                          >
-                            {sess.sessionId} · {sess.prefix}
-                          </span>
-                          <span className="text-xs font-extrabold text-rose-900 font-mono-tabular">
-                            Total {formatINR(sess.overLimitTotal)}
-                          </span>
-                          <span className="text-[11px] font-semibold text-slate-600">
-                            ({sess.numberCount} {sess.numberCount === 1 ? 'no' : 'nos'})
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleCopyLimitText(
-                                copyKey,
-                                sess.incremental.hasSentHistory && sess.incremental.newTotal > 0
-                                  ? sess.incremental.waMessage
-                                  : sess.waMessage
-                              )
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer transition-colors"
-                          >
-                            {copiedLimitKey === copyKey ? (
-                              <>
-                                <Check className="w-3 h-3 text-emerald-700" />
-                                <span className="text-emerald-700">Copied</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3 h-3" />
-                                <span>
-                                  {sess.incremental.hasSentHistory && sess.incremental.newTotal > 0
-                                    ? `Copy New (${formatINR(sess.incremental.newTotal)})`
-                                    : 'Copy'}
-                                </span>
-                              </>
-                            )}
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              AppSounds.tap();
-                              const isNewOnly =
-                                sess.incremental.hasSentHistory && sess.incremental.newTotal > 0;
-                              onPreviewMessage(
-                                `${sess.sessionId} Limit >${BILL_COMBINED_LIMIT}${isNewOnly ? ' (New Only)' : ''}`,
-                                isNewOnly
-                                  ? `New ${formatINR(sess.incremental.newTotal)} (Sent ${formatINR(sess.incremental.alreadySentTotal)})`
-                                  : `Total ${formatINR(sess.overLimitTotal)} (combined above ${BILL_COMBINED_LIMIT})`,
-                                isNewOnly ? sess.incremental.waMessage : sess.waMessage,
-                                isNewOnly ? sess.incremental.waUrl : sess.waUrl
-                              );
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer transition-colors"
-                          >
-                            <Eye className="w-3 h-3" />
-                            <span>Preview</span>
-                          </button>
-
-                          {sess.incremental.newTotal > 0 && sess.incremental.waUrl ? (
-                            <a
-                              href={sess.incremental.waUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={() =>
-                                markBillSessionLimitSent(sess.sessionId, sess.incremental.nextRecord)
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
-                            >
-                              <Send className="w-3 h-3" />
-                              <span>
-                                {sess.incremental.hasSentHistory
-                                  ? `Send new (${formatINR(sess.incremental.newTotal)})`
-                                  : 'Send limit'}
-                              </span>
-                            </a>
-                          ) : sess.incremental.hasSentHistory ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg">
-                              <Check className="w-3 h-3" />
-                              <span>Sent ({formatINR(sess.incremental.alreadySentTotal)})</span>
-                            </span>
-                          ) : null}
-
-                          {sess.incremental.hasSentHistory && (
-                            <button
-                              type="button"
-                              onClick={() => resetBillSessionLimitSent(sess.sessionId)}
-                              title="Reset sent history to resend full limit"
-                              className="inline-flex items-center gap-0.5 px-2 py-1 text-[10.5px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg cursor-pointer transition-colors"
-                            >
-                              <RotateCcw className="w-3 h-3" />
-                              <span>Reset</span>
-                            </button>
-                          )}
-
-                          {onOpenSession && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenSession(sess.sessionId)}
-                              className="inline-flex items-center gap-0.5 px-2 py-1 text-[11px] font-bold text-[var(--kk-brand)] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer transition-colors"
-                              title={`Open ${sess.sessionId} sheet`}
-                            >
-                              <span>Sheet</span>
-                              <ArrowUpRight className="w-3 h-3" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Over-Limit Rows Table */}
-                      <div className="overflow-x-auto ledger-scroll">
-                        <table className="w-full border-collapse text-xs">
-                          <thead>
-                            <tr className="bg-slate-900 text-slate-100 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider">
-                              <th className="px-2.5 py-2 text-center border-r border-white/10 whitespace-nowrap">
-                                LIMIT CODE
-                              </th>
-                              <th className="px-2.5 py-2 text-center border-r border-white/10 whitespace-nowrap">
-                                NUMBER
-                              </th>
-                              <th className="px-2 py-2 text-center border-r border-white/10 whitespace-nowrap">
-                                QTY
-                              </th>
-                              <th className="px-2 py-2 text-center border-r border-white/10 whitespace-nowrap">
-                                OVER
-                              </th>
-                              <th className="px-2.5 py-2 text-center whitespace-nowrap">
-                                SELLER
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-rose-100">
-                            {sess.groups.map((grp) => {
-                              const limitCode = formatGroupLimitCode(sess.prefix, grp);
-                              const totalExcess = round2(grp.excessQtyPerNum * grp.count);
-                              return (
-                                <tr
-                                  key={grp.id}
-                                  className="hover:bg-rose-50/50 transition-colors"
-                                >
-                                  <td className="px-2.5 py-2 text-center border-r border-slate-100 whitespace-nowrap">
-                                    <span className="inline-block px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-800 font-mono-tabular font-extrabold text-xs">
-                                      {limitCode}
-                                    </span>
-                                  </td>
-                                  <td className="px-2.5 py-2 text-center font-mono-tabular font-bold text-slate-900 border-r border-slate-100 whitespace-nowrap">
-                                    {grp.startNum === grp.endNum ? (
-                                      grp.startNum
-                                    ) : (
-                                      <span>
-                                        {grp.startNum}–{grp.endNum}{' '}
-                                        <span className="text-[10px] text-slate-500">
-                                          ({grp.count})
-                                        </span>
-                                      </span>
-                                    )}
-                                  </td>
-                                  <td className="px-2 py-2 text-center font-mono-tabular font-bold text-slate-900 border-r border-slate-100 whitespace-nowrap">
-                                    {grp.totalQtyPerNum}
-                                    <span className="text-[10px] font-semibold text-slate-400">
-                                      /{BILL_COMBINED_LIMIT}
-                                    </span>
-                                  </td>
-                                  <td className="px-2 py-2 text-center font-mono-tabular font-extrabold text-rose-700 border-r border-slate-100 whitespace-nowrap">
-                                    +{totalExcess}
-                                  </td>
-                                  <td className="px-2.5 py-2 text-center">
-                                    <div className="flex flex-wrap items-center justify-center gap-1">
-                                      {grp.sellers.map((s) => (
-                                        <span
-                                          key={`${grp.id}-${s.sellerName}`}
-                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-900 whitespace-nowrap"
-                                        >
-                                          <span>{s.sellerName}</span>
-                                          <span className="font-mono-tabular text-rose-700">
-                                            ({s.qty})
-                                          </span>
-                                        </span>
-                                      ))}
-                                    </div>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                          <tfoot>
-                            <tr className="bg-rose-50/70 border-t border-rose-200 text-rose-950 font-bold">
-                              <td colSpan={3} className="px-2.5 py-2 text-center text-xs">
-                                {sess.sessionId} Over-Limit Total
-                              </td>
-                              <td className="px-2 py-2 text-center font-mono-tabular text-xs font-extrabold text-rose-700 whitespace-nowrap">
-                                Total {formatINR(sess.overLimitTotal)}
-                              </td>
-                              <td className="px-2.5 py-2 text-center whitespace-nowrap">
-                                <div className="inline-flex items-center gap-1.5">
-                                  {sess.incremental.newTotal > 0 && sess.incremental.waUrl ? (
-                                    <a
-                                      href={sess.incremental.waUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      onClick={() =>
-                                        markBillSessionLimitSent(
-                                          sess.sessionId,
-                                          sess.incremental.nextRecord
-                                        )
-                                      }
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
-                                    >
-                                      <Send className="w-3 h-3" />
-                                      <span>
-                                        {sess.incremental.hasSentHistory
-                                          ? `Send new (${formatINR(sess.incremental.newTotal)})`
-                                          : 'Send limit'}
-                                      </span>
-                                    </a>
-                                  ) : sess.incremental.hasSentHistory ? (
-                                    <span className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg">
-                                      <Check className="w-3 h-3" />
-                                      <span>Sent ({formatINR(sess.incremental.alreadySentTotal)})</span>
-                                    </span>
-                                  ) : null}
-                                  {sess.incremental.hasSentHistory && (
-                                    <button
-                                      type="button"
-                                      onClick={() => resetBillSessionLimitSent(sess.sessionId)}
-                                      title="Reset sent history"
-                                      className="px-1.5 py-1 text-[10.5px] font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
-                                    >
-                                      Reset
-                                    </button>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                          </tfoot>
-                        </table>
-                      </div>
-                    </div>
-                  );
-                });
-            })()}
-          </div>
-        </section>
-      )}
       {/* Two-Step Double Permission Modal for Deleting a Seller */}
       <AnimatePresence>
         {deleteConfirm && (

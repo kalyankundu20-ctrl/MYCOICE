@@ -57,6 +57,7 @@ import {
   saveSentLimitRecord,
   SentLimitRecord,
 } from '../utils/limitDispatchTracker';
+import { SessionLimitOver20Panel } from './SessionLimitOver20Panel';
 
 type EditableColKey = 'name' | 'item' | 'start' | 'end' | 'qtyOverride';
 const EDITABLE_COLS: EditableColKey[] = [
@@ -730,6 +731,7 @@ interface SessionSheetViewProps {
   lockNotice?: ReactNode;
   teamExistingRows?: TeamPreviewEntryLike[];
   highlightMasterPortalRows?: boolean;
+  agencyWhatsappNumber?: string;
 }
 
 const SESSION_ACCENT: Record<
@@ -775,12 +777,14 @@ export const SessionSheetView = memo(function SessionSheetView({
   onQuickAddEntry,
   onBulkAddEntries,
   onClearSession,
+  onPreviewMessage,
   lockedPartyName,
   hideLimitDispatch = false,
   readOnly = false,
   lockNotice,
   teamExistingRows,
   highlightMasterPortalRows = false,
+  agencyWhatsappNumber,
 }: SessionSheetViewProps) {
   // Fit-to-screen table view so ALL columns stay visible cleanly
   const viewMode = 'table' as 'table' | 'cards';
@@ -3873,6 +3877,16 @@ export const SessionSheetView = memo(function SessionSheetView({
           <option key={opt} value={opt} />
         ))}
       </datalist>
+
+      {!hideLimitDispatch && (
+        <SessionLimitOver20Panel
+          sessionId={sessionId}
+          date={date}
+          computation={computation}
+          agencyWhatsappNumber={agencyWhatsappNumber}
+          onPreviewMessage={onPreviewMessage}
+        />
+      )}
 
       {pasteFeedback && (
         <div className="bg-emerald-50 dark:bg-emerald-500/18 border border-emerald-200 dark:border-emerald-400/40 text-emerald-900 dark:text-emerald-200 rounded-2xl px-3.5 py-2 text-xs font-bold flex items-center justify-between shadow-xs">
