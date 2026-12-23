@@ -38,6 +38,7 @@ import {
   formatINR,
   formatSessionRowsForCopy,
   getRangeEndInt,
+  normalizeSessionItem,
   pad5,
   parsePastedTicketText,
   round2,
@@ -159,6 +160,7 @@ interface FastCellInputProps {
   placeholder?: string;
   className: string;
   transform?: (raw: string) => string;
+  normalizeOnBlur?: (raw: string) => string;
   shouldImmediateFlush?: (nextVal: string, prevVal: string) => boolean;
   onCommit: (nextVal: string, prevVal: string) => void;
   onFocus: () => void;
@@ -178,6 +180,7 @@ const FastCellInput = memo(function FastCellInput({
   placeholder,
   className,
   transform,
+  normalizeOnBlur,
   shouldImmediateFlush,
   onCommit,
   onFocus,
@@ -254,6 +257,13 @@ const FastCellInput = memo(function FastCellInput({
       }}
       onBlur={() => {
         focusedRef.current = false;
+        if (normalizeOnBlur) {
+          const normalized = normalizeOnBlur(localValue);
+          if (normalized !== localValue) {
+            setLocalValue(normalized);
+            pendingRef.current = { next: normalized, prev: localValue };
+          }
+        }
         flushNow();
       }}
       onChange={(e) => {
@@ -484,10 +494,17 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
             value={row.item}
             placeholder={sessionDefaultItem}
             transform={toUpperTransform}
+            normalizeOnBlur={(raw) =>
+              normalizeSessionItem(raw, sessionDefaultItem.replace(/[^A-Z]/gi, '') || 'M', false)
+            }
             onFocus={() => onCellFocus(visibleIdx, 1)}
             onCommit={(nextVal) =>
               onUpdateRow(row.id, {
-                item: nextVal,
+                item: normalizeSessionItem(
+                  nextVal,
+                  sessionDefaultItem.replace(/[^A-Z]/gi, '') || 'M',
+                  false
+                ),
                 qtyOverride: '',
                 rangeOverride: '',
               })
@@ -1012,7 +1029,7 @@ export const SessionSheetView = memo(function SessionSheetView({
   const quickEntryPreview = useMemo(() => {
     const startTrim = qStart.trim();
     if (!startTrim) return null;
-    const effectiveItem = qItem.trim().toUpperCase() || sessionDefaultItem;
+    const effectiveItem = normalizeSessionItem(qItem, sessionPrefix, true);
     const calc = computeRowQtyAndRange({
       id: '__quick_preview__',
       name: qName,
@@ -1031,7 +1048,7 @@ export const SessionSheetView = memo(function SessionSheetView({
       startLabel: calc.startNumInt !== null ? pad5(calc.startNumInt) : startTrim,
       endLabel: calc.rangeEndInt !== null ? pad5(calc.rangeEndInt) : null,
     };
-  }, [qName, qItem, qStart, qEnd, sessionDefaultItem]);
+  }, [qName, qItem, qStart, qEnd, sessionPrefix]);
 
   useEffect(() => {
     let dragRaf: number | null = null;
@@ -1303,10 +1320,11 @@ export const SessionSheetView = memo(function SessionSheetView({
     () =>
       parsePastedTicketText(pasteText, {
         defaultName: qName,
-        defaultItem: qItem,
+        defaultItem: normalizeSessionItem(qItem, sessionPrefix, true),
         knownNames: availableNames,
+        forcePrefix: sessionPrefix,
       }),
-    [pasteText, qName, qItem, availableNames]
+    [pasteText, qName, qItem, availableNames, sessionPrefix]
   );
 
   const parsedPasteTotalQty = useMemo(
@@ -1461,10 +1479,14 @@ export const SessionSheetView = memo(function SessionSheetView({
     e.preventDefault();
     if (readOnly) return;
     if (!qStart.trim()) return;
+    const normalizedItem = normalizeSessionItem(qItem, sessionPrefix, true);
+    if (normalizedItem !== qItem) {
+      setQItem(normalizedItem);
+    }
     AppSounds.add();
     onQuickAddEntry({
       name: qName,
-      item: qItem.trim().toUpperCase() || sessionDefaultItem,
+      item: normalizedItem,
       start: qStart.trim(),
       end: qEnd.trim(),
       qtyOverride: '',
@@ -1492,11 +1514,15 @@ export const SessionSheetView = memo(function SessionSheetView({
 
   const commitParsedEntriesWithDupGuard = useCallback(
     (
-      entries: Array<Omit<TicketEntryRow, 'id'>>,
+      rawEntries: Array<Omit<TicketEntryRow, 'id'>>,
       targetRowId?: string,
       fromBulkBox = false
     ) => {
-      if (entries.length === 0) return;
+      if (rawEntries.length === 0) return;
+      const entries = rawEntries.map((entry) => ({
+        ...entry,
+        item: normalizeSessionItem(entry.item, sessionPrefix, true),
+      }));
       const uniqueEntries: Array<Omit<TicketEntryRow, 'id'>> = [];
       const duplicateEntries: Array<Omit<TicketEntryRow, 'id'>> = [];
       for (let i = 0; i < entries.length; i++) {
@@ -1540,7 +1566,7 @@ export const SessionSheetView = memo(function SessionSheetView({
         sampleLabel,
       });
     },
-    [existingTicketDupKeys, onBulkAddEntries, sumEntriesQty, showPasteNotice]
+    [existingTicketDupKeys, onBulkAddEntries, sumEntriesQty, showPasteNotice, sessionPrefix]
   );
 
   const handleApplyBulkPaste = () => {
@@ -3156,7 +3182,7 @@ export const SessionSheetView = memo(function SessionSheetView({
             if (key === 'name') {
               patch.name = rawVal.toUpperCase();
             } else if (key === 'item') {
-              patch.item = rawVal.toUpperCase();
+              patch.item = normalizeSessionItem(rawVal, sessionPrefix, false);
               patch.qtyOverride = '';
               patch.rangeOverride = '';
             } else if (key === 'start') {
@@ -3174,7 +3200,7 @@ export const SessionSheetView = memo(function SessionSheetView({
           patches.push({ rowId: targetRow.id, patch });
         }
       } else if (selectedRowIds.size > 0) {
-        const cleanItem = rawVal.toUpperCase();
+        const cleanItem = normalizeSessionItem(rawVal, sessionPrefix, false);
         for (const rowId of selectedRowIds) {
           patches.push({
             rowId,
@@ -3199,6 +3225,7 @@ export const SessionSheetView = memo(function SessionSheetView({
       selectedRowIds,
       onBatchPatchRows,
       showPasteNotice,
+      sessionPrefix,
     ]
   );
 
@@ -3286,7 +3313,7 @@ export const SessionSheetView = memo(function SessionSheetView({
               if (colKey === 'name') {
                 patch.name = val.toUpperCase();
               } else if (colKey === 'item') {
-                patch.item = val.toUpperCase();
+                patch.item = normalizeSessionItem(val, sessionPrefix, false);
                 patch.qtyOverride = '';
                 patch.rangeOverride = '';
               } else if (colKey === 'start') {
@@ -3339,8 +3366,9 @@ export const SessionSheetView = memo(function SessionSheetView({
 
         const parsed = parsePastedTicketText(clip, {
           defaultName: qName,
-          defaultItem: qItem,
+          defaultItem: normalizeSessionItem(qItem, sessionPrefix, true),
           knownNames: availableNames,
+          forcePrefix: sessionPrefix,
         });
         if (parsed.length > 0) {
           const targetId =
@@ -3380,14 +3408,16 @@ export const SessionSheetView = memo(function SessionSheetView({
       trimmed.includes('=') ||
       /^[A-Za-z]{1,2}\d{6,8}/.test(trimmed) ||
       /\s/.test(trimmed) ||
-      /^\d{5}[-–/]\d{1,5}$/.test(trimmed);
+      /^\d{5}[-–/]\d{1,5}$/.test(trimmed) ||
+      /^\d{1,3}[-–/]\d{5}$/.test(trimmed);
 
     if (!isStructuredOrBulk) return;
 
     const parsed = parsePastedTicketText(trimmed, {
       defaultName: targetRowId ? '' : qName,
-      defaultItem: qItem,
+      defaultItem: normalizeSessionItem(qItem, sessionPrefix, true),
       knownNames: availableNames,
+      forcePrefix: sessionPrefix,
     });
     if (parsed.length === 0) return;
 
@@ -3699,6 +3729,7 @@ export const SessionSheetView = memo(function SessionSheetView({
               aria-label="Quick entry item"
               value={qItem}
               onChange={(e) => setQItem(e.target.value.toUpperCase())}
+              onBlur={() => setQItem((curr) => normalizeSessionItem(curr, sessionPrefix, true))}
               placeholder={sessionDefaultItem}
               className="w-full h-9 sm:h-9 px-2 text-base sm:text-xs font-bold font-mono-tabular uppercase text-slate-950 dark:text-teal-200 bg-slate-50 dark:bg-slate-950/75 border border-slate-200 dark:border-slate-700/80 rounded-xl focus:bg-white dark:focus:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-[var(--kk-brand)] dark:focus:ring-teal-400/70"
             />
@@ -4976,6 +5007,17 @@ export const SessionSheetView = memo(function SessionSheetView({
                             rangeOverride: '',
                           })
                         }
+                        onBlur={(e) => {
+                          if (readOnly) return;
+                          const normalized = normalizeSessionItem(e.target.value, sessionPrefix, false);
+                          if (normalized !== row.item) {
+                            onUpdateRow(row.id, {
+                              item: normalized,
+                              qtyOverride: '',
+                              rangeOverride: '',
+                            });
+                          }
+                        }}
                         onPaste={(e) => handleSmartCellPaste(e, row.id)}
                         className="ios-compact-input-md w-full px-1.5 py-1.5 text-sm font-bold font-mono-tabular uppercase text-center text-slate-950 dark:text-teal-200 bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700/70 rounded-xl focus:border-[var(--kk-brand)] dark:focus:border-teal-400 focus:outline-none disabled:opacity-90"
                       />

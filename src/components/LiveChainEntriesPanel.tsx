@@ -1,6 +1,6 @@
 import { Check, ChevronDown, ChevronUp, Eye, Pencil, Radio, Trash2, Users, X } from 'lucide-react';
 import { memo, useEffect, useMemo, useState } from 'react';
-import { computeRowQtyAndRange, formatINR } from '../engine/calculations';
+import { computeRowQtyAndRange, formatINR, normalizeSessionItem } from '../engine/calculations';
 import { CloudPartyDoc, CloudPartySheetDoc } from '../services/cloudSync';
 import { AgencyConfig, SessionId, TicketEntryRow } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
@@ -215,9 +215,10 @@ export const LiveChainEntriesPanel = memo(function LiveChainEntriesPanel({
 
   const commitEditRow = (row: ChainRowDisplay) => {
     if (!onEditChainRow) return;
+    const sessionPrefix = sessionId === '1PM' ? 'M' : sessionId === '6PM' ? 'D' : 'E';
     AppSounds.success();
     onEditChainRow(row.partyId, sessionId, row.rawRowId, {
-      item: editItem.trim(),
+      item: normalizeSessionItem(editItem, sessionPrefix, false),
       start: editStart.trim(),
       end: editEnd.trim(),
       qtyOverride: editQtyOverride.trim(),

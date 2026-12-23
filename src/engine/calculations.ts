@@ -70,6 +70,34 @@ export function parseItemMultiplier(itemStr: string): number {
 }
 
 /**
+ * Normalizes any item code to the active session prefix (1PM -> M, 6PM -> D, 8PM -> E).
+ * Examples (prefix = 'M'): "5" -> "M5", "10" -> "M10", "D15" -> "M15", "E20" -> "M20", "S5" -> "M5".
+ */
+export function normalizeSessionItem(
+  rawItem: string,
+  sessionPrefix: string,
+  fallbackToDefault = false
+): string {
+  const prefix =
+    String(sessionPrefix || 'M')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z]/g, '') || 'M';
+  const cleaned = String(rawItem || '').trim().toUpperCase();
+  if (!cleaned) {
+    return fallbackToDefault ? `${prefix}5` : '';
+  }
+  const digits = cleaned.replace(/[^0-9]/g, '');
+  if (digits) {
+    const num = parseInt(digits, 10);
+    if (Number.isFinite(num) && num > 0) {
+      return `${prefix}${num}`;
+    }
+  }
+  return fallbackToDefault ? `${prefix}5` : cleaned;
+}
+
+/**
  * Computes rangeEndInt using suffix-length shorthand matching Google Sheets:
  * - If customRange > 0: startNumInt + customRange - 1
  * - Else if endNumStr has 1..4 digits (e.g. "7", "29", "557", "2239"): replaces the last N digits
@@ -1521,10 +1549,15 @@ export function parsePastedTicketText(
     defaultName?: string;
     defaultItem?: string;
     knownNames?: string[];
+    forcePrefix?: string;
   }
 ): ParsedTicketEntry[] {
-  const defaultItem = (options?.defaultItem || 'M5').trim().toUpperCase() || 'M5';
-  const defaultPrefix = defaultItem.replace(/[^A-Z]/gi, '').toUpperCase() || 'M';
+  const rawDefaultItem = (options?.defaultItem || 'M5').trim().toUpperCase() || 'M5';
+  const defaultPrefix =
+    (options?.forcePrefix || '').trim().toUpperCase().replace(/[^A-Z]/g, '') ||
+    rawDefaultItem.replace(/[^A-Z]/gi, '').toUpperCase() ||
+    'M';
+  const defaultItem = normalizeSessionItem(rawDefaultItem, defaultPrefix, true);
   const knownNamesSet = new Set(
     (options?.knownNames || []).map((n) => n.trim().toUpperCase()).filter(Boolean)
   );
@@ -1574,7 +1607,7 @@ export function parsePastedTicketText(
           !looksLikeDigits0
         ) {
           const rowName = c0Upper.replace(/^↳\s*/, '');
-          const rowItem = (slice[1] || defaultItem).toUpperCase();
+          const rowItem = normalizeSessionItem(slice[1] || defaultItem, defaultPrefix, true);
           const rowStart = (slice[2] || '').replace(/\D/g, '').slice(0, 5);
           const rowEnd = (slice[3] || '').replace(/\D/g, '').slice(0, 5);
           const rowQty = (slice[4] || '').replace(/[^\d.]/g, '');
@@ -1618,8 +1651,9 @@ export function parsePastedTicketText(
       line = cells.filter(Boolean).join(' ');
     }
 
-    // Normalize parentheses around multiplier like E(10) -> E10
+    // Normalize parentheses/dashes/colons around multiplier like E(10) -> E10, M-5 -> M5, D:10 -> D10
     line = line.replace(/([A-Za-z])\s*\((\d+)\)/g, '$1$2');
+    line = line.replace(/\b([A-Za-z]{1,2})\s*[-:]\s*(\d{1,3})(?=\s|[=]|$)/g, '$1$2');
 
     // Check if the whole line is a Seller Name header (e.g. "SUDEB" or "MY CHOICE")
     const lineUpper = line.toUpperCase();
@@ -1632,11 +1666,11 @@ export function parsePastedTicketText(
       continue;
     }
 
-    // Check limit dispatch syntax: e.g. M5=54321-25=25 or E10=62213
+    // Check limit dispatch syntax: e.g. M5=54321-25=25, E10=62213, D5=62213, or 5=62213
     if (line.includes('=')) {
       const eqParts = line.split('=').map((p) => p.trim()).filter(Boolean);
-      if (eqParts.length >= 2 && /^[A-Za-z]+\d{1,3}$/.test(eqParts[0])) {
-        const eqItem = eqParts[0].toUpperCase();
+      if (eqParts.length >= 2 && /^[A-Za-z]*\d{1,3}$/.test(eqParts[0])) {
+        const eqItem = normalizeSessionItem(eqParts[0], defaultPrefix, true);
         const numParts = eqParts[1].split(/[-–/\s]+/).map((p) => p.replace(/\D/g, '')).filter(Boolean);
         if (numParts.length >= 1 && numParts[0].length === 5) {
           results.push({
@@ -1656,6 +1690,16 @@ export function parsePastedTicketText(
     // Tokenize by spaces, tabs, commas
     let tokens = line.split(/[\s,;|]+/).filter(Boolean);
     if (tokens.length === 0) continue;
+
+    // Merge split prefix + multiplier tokens like "M 5 62213" or "D 10 62213-15"
+    if (
+      tokens.length >= 3 &&
+      /^[A-Za-z]{1,2}$/.test(tokens[0]) &&
+      /^\d{1,3}$/.test(tokens[1]) &&
+      /^\d{3,5}(?:[-–/]\d{1,5})?$/.test(tokens[2])
+    ) {
+      tokens = [`${tokens[0]}${tokens[1]}`, ...tokens.slice(2)];
+    }
 
     // Check if leading token(s) form a known seller name or word name
     let explicitRowName = '';
@@ -1678,19 +1722,32 @@ export function parsePastedTicketText(
       }
     }
 
+    // Merge split prefix + multiplier after stripping seller name (e.g. "SUDEB M 5 62213")
+    if (
+      tokens.length >= 3 &&
+      /^[A-Za-z]{1,2}$/.test(tokens[0]) &&
+      /^\d{1,3}$/.test(tokens[1]) &&
+      /^\d{3,5}(?:[-–/]\d{1,5})?$/.test(tokens[2])
+    ) {
+      tokens = [`${tokens[0]}${tokens[1]}`, ...tokens.slice(2)];
+    }
+
     if (tokens.length === 0) continue;
 
     let item = '';
     let start = '';
     let end = '';
 
-    // Expand dash-joined start-end like "64005-007" into separate tokens (ignoring lone "-")
+    // Expand dash-joined start-end like "64005-007" or multiplier-start like "5-64005" into separate tokens (ignoring lone "-")
     const expandedTokens: string[] = [];
     for (const tok of tokens) {
       if (/^[-–—]+$/.test(tok)) continue;
       if (/^\d{5}[-–/]\d{1,5}$/.test(tok)) {
         const [s, e] = tok.split(/[-–/]/);
         expandedTokens.push(s, e);
+      } else if (/^\d{1,3}[-–/]\d{5}$/.test(tok)) {
+        const [m, s] = tok.split(/[-–/]/);
+        expandedTokens.push(m, s);
       } else if (/^[A-Za-z]+\d{6,8}[-–/]\d{1,5}$/.test(tok)) {
         const [firstPart, e] = tok.split(/[-–/]/);
         expandedTokens.push(firstPart, e);
@@ -1705,27 +1762,26 @@ export function parsePastedTicketText(
     // Case A: Concatenated Item + 5-digit Start (e.g. E1062213, E2083823, E564005, S1054321)
     const concatMatch = tok0.match(/^([A-Za-z]{1,2})(\d{6,8})$/);
     if (concatMatch) {
-      const prefixLetters = concatMatch[1].toUpperCase();
       const digits = concatMatch[2];
       const mult = digits.slice(0, -5);
       start = digits.slice(-5);
-      item = `${prefixLetters}${mult}`;
+      item = normalizeSessionItem(mult, defaultPrefix, true);
       if (expandedTokens[1] && /^\d{1,5}$/.test(expandedTokens[1])) {
         end = expandedTokens[1];
       }
     } else {
-      // Case B: Separate Item token (e.g. "M5", "M10", "D15", "E20")
+      // Case B: Separate Item token (e.g. "M5", "M10", "D15", "E20", "S5", or standalone "5", "10", "15", "20")
       let numIdx = 0;
       if (/^[A-Za-z]{1,2}\d{1,3}$/.test(tok0)) {
-        item = tok0.toUpperCase();
+        item = normalizeSessionItem(tok0, defaultPrefix, true);
         numIdx = 1;
       } else if (
         /^\d{1,3}$/.test(tok0) &&
         expandedTokens[1] &&
         /^\d{5}$/.test(expandedTokens[1])
       ) {
-        // Standalone multiplier before 5-digit number, e.g. "10 62213"
-        item = `${defaultPrefix}${tok0}`;
+        // Standalone multiplier before 5-digit number, e.g. "5 62213" or "10 62213"
+        item = normalizeSessionItem(tok0, defaultPrefix, true);
         numIdx = 1;
       }
 
@@ -1753,7 +1809,7 @@ export function parsePastedTicketText(
       const rowName = explicitRowName || (!hasAssignedFirstRowName ? activeName : '');
       results.push({
         name: rowName,
-        item: item || defaultItem,
+        item: normalizeSessionItem(item || defaultItem, defaultPrefix, true),
         start,
         end,
         qtyOverride: '',
