@@ -3801,41 +3801,43 @@ export const SessionSheetView = memo(function SessionSheetView({
               })}
             </div>
 
-            <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 dark:bg-slate-950/65 border border-slate-200 dark:border-slate-700/70 rounded-xl shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  AppSounds.tap();
-                  setStatusFilter('all');
-                }}
-                className={`h-7 px-2 text-[11px] font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap ${
-                  statusFilter === 'all'
-                    ? 'bg-white text-[var(--kk-brand)] dark:bg-white/15 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                All
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  AppSounds.tap();
-                  setStatusFilter('overlimit');
-                }}
-                className={`h-7 px-2 text-[11px] font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap ${
-                  statusFilter === 'overlimit'
-                    ? 'bg-white text-red-700 dark:bg-rose-500/25 dark:text-rose-200 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                Limit ({overLimitRowCount})
-              </button>
-            </div>
+            {hideLimitDispatch && (
+              <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 dark:bg-slate-950/65 border border-slate-200 dark:border-slate-700/70 rounded-xl shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    setStatusFilter('all');
+                  }}
+                  className={`h-7 px-2 text-[11px] font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap ${
+                    statusFilter === 'all'
+                      ? 'bg-white text-[var(--kk-brand)] dark:bg-white/15 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    setStatusFilter('overlimit');
+                  }}
+                  className={`h-7 px-2 text-[11px] font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap ${
+                    statusFilter === 'overlimit'
+                      ? 'bg-white text-red-700 dark:bg-rose-500/25 dark:text-rose-200 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Limit ({overLimitRowCount})
+                </button>
+              </div>
+            )}
           </div>
         </div>
         )}
 
-        {readOnly && (
+        {readOnly && hideLimitDispatch && (
           <div className="px-3 py-2 border-t border-slate-100 dark:border-slate-700/55 flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-300">Filter Rows:</span>
             <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 dark:bg-slate-950/65 border border-slate-200 dark:border-slate-700/70 rounded-xl shrink-0">
