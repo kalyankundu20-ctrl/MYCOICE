@@ -10392,7 +10392,7 @@ export default function App() {
       counts={shellCounts}
     >
       {isAnnouncementLive && (
-        <div className="mb-3">
+        <div className="mb-2 sm:mb-3 shrink-0">
           <AnnouncementBanner
             announcement={publicAnnouncement}
             variant="admin"
@@ -10414,7 +10414,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -8, scale: 0.98 }}
             transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-            className="mb-3 bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-400/40 text-emerald-950 dark:text-emerald-100 rounded-2xl px-3.5 py-2.5 text-xs font-bold flex items-center justify-between gap-2 shadow-xs"
+            className="mb-3 shrink-0 bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-400/40 text-emerald-950 dark:text-emerald-100 rounded-2xl px-3.5 py-2.5 text-xs font-bold flex items-center justify-between gap-2 shadow-xs"
           >
             <span>{archiveNotice}</span>
             <button
@@ -10432,7 +10432,7 @@ export default function App() {
       </AnimatePresence>
 
       {adminRestoredMode && (
-        <div className="mb-3 bg-indigo-50 dark:bg-[#0F1E38]/95 border border-indigo-200 dark:border-teal-400/35 text-indigo-950 dark:text-slate-100 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+        <div className="mb-3 shrink-0 bg-indigo-50 dark:bg-[#0F1E38]/95 border border-indigo-200 dark:border-teal-400/35 text-indigo-950 dark:text-slate-100 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
           <div className="flex items-center gap-2 text-xs min-w-0">
             <Archive className="w-4 h-4 text-indigo-700 dark:text-teal-300 shrink-0" />
             <div className="leading-snug">

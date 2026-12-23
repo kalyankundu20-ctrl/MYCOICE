@@ -499,7 +499,9 @@ export const SellerBillView = memo(function SellerBillView({
   };
 
   return (
-    <div className="flex-1 flex flex-col gap-1.5 sm:gap-3">
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Screen 1: Summary + Toolbar + Bill Table ending cleanly at TOTAL row */}
+      <div className="min-h-full shrink-0 flex flex-col gap-1.5 sm:gap-3 pb-1.5 sm:pb-4">
       <AnimatePresence>
         {waCardToast && (
           <motion.div
@@ -1162,12 +1164,14 @@ export const SellerBillView = memo(function SellerBillView({
             </table>
           </div>
         </div>
+      </div>
 
-      {/* LIMIT BILL SECTION — Directly below TOTAL row on Bill tab */}
+      {/* LIMIT BILL SECTION — Below Screen 1 fold (scroll down past TOTAL row to view) */}
       {!hideRollover && onUpdateLimitBill && (
+        <div className="shrink-0 pt-2.5 pb-6 lg:pb-8">
         <section
           aria-label="Limit Bill"
-          className="shrink-0 kk-surface-card rounded-2xl overflow-hidden border border-indigo-200/80 dark:border-cyan-400/25 shadow-xs mt-1"
+          className="kk-surface-card rounded-2xl overflow-hidden border border-indigo-200/80 dark:border-cyan-400/25 shadow-xs"
         >
           {/* Header */}
           <div className="kk-table-head px-3 sm:px-4 py-2 sm:py-2.5 flex flex-wrap items-center justify-between gap-2 text-white">
@@ -1604,6 +1608,7 @@ export const SellerBillView = memo(function SellerBillView({
             </div>
           </div>
         </section>
+        </div>
       )}
 
       {/* Two-Step Double Permission Modal for Deleting a Seller */}

@@ -429,7 +429,7 @@ export const AppShell = memo(function AppShell({
           <div
             className={`px-2 sm:px-5 sm:pt-4 max-w-[1440px] w-full mx-auto ${
               activeTab === 'Seller Bill'
-                ? 'min-h-full flex flex-col pt-1.5 pb-1.5 lg:pb-8'
+                ? 'h-full flex flex-col pt-1.5'
                 : activeTab === '1PM' || activeTab === '6PM' || activeTab === '8PM'
                   ? 'pt-2 pb-20 lg:pb-8'
                   : 'pt-2 pb-28 lg:pb-8'
