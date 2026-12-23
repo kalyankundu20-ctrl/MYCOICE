@@ -216,12 +216,12 @@ export const SessionLimitOver20Panel = memo(function SessionLimitOver20Panel({
               className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-extrabold font-mono-tabular rounded-xl border transition-colors cursor-pointer whitespace-nowrap ${
                 isOverLimitFilterActive
                   ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                  : overLimitRowCount > 0
+                  : computation.overLimitTotal > 0
                     ? 'bg-white dark:bg-slate-800/90 text-rose-700 dark:text-rose-200 border-rose-300 dark:border-rose-500/45 hover:bg-rose-50 dark:hover:bg-rose-950/60'
                     : 'bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
               }`}
             >
-              <span>Limit ({overLimitRowCount})</span>
+              <span>Limit ({formatINR(computation.overLimitTotal)})</span>
             </button>
           )}
 

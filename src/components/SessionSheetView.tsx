@@ -3843,7 +3843,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                       : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
-                  Limit ({overLimitRowCount})
+                  Limit ({formatINR(computation.overLimitTotal)})
                 </button>
               </div>
             )}
@@ -3881,7 +3881,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Limit ({overLimitRowCount})
+                Limit ({formatINR(computation.overLimitTotal)})
               </button>
             </div>
           </div>
