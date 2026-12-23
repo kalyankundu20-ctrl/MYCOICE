@@ -1,5 +1,5 @@
-import { AlertTriangle, Check, ChevronDown, ChevronUp, Copy, Eye, RotateCcw, Send } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Check, ChevronDown, ChevronUp, Copy, Eye } from 'lucide-react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import {
   DEFAULT_LIMIT_WHATSAPP,
   formatINR,
@@ -12,15 +12,6 @@ import {
   SessionComputation,
   SessionId,
 } from '../types/ledger';
-import {
-  clearSentLimitRecord,
-  computeIncrementalGroupLimit,
-  EMPTY_SENT_LIMIT_RECORD,
-  loadSentLimitRecord,
-  saveSentLimitRecord,
-  SENT_LIMIT_UPDATED_EVENT,
-  SentLimitRecord,
-} from '../utils/limitDispatchTracker';
 import { AppSounds } from '../utils/sound';
 
 const COMBINED_LIMIT_THRESHOLD = 20;
@@ -53,42 +44,12 @@ interface SessionLimitOver20PanelProps {
 
 export const SessionLimitOver20Panel = memo(function SessionLimitOver20Panel({
   sessionId,
-  date,
   computation,
   agencyWhatsappNumber,
   onPreviewMessage,
 }: SessionLimitOver20PanelProps) {
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [sentRecord, setSentRecord] = useState<SentLimitRecord>(() =>
-    loadSentLimitRecord('bill_over20', date, sessionId)
-  );
-
-  useEffect(() => {
-    const reload = () => setSentRecord(loadSentLimitRecord('bill_over20', date, sessionId));
-    reload();
-    window.addEventListener(SENT_LIMIT_UPDATED_EVENT, reload);
-    window.addEventListener('storage', reload);
-    return () => {
-      window.removeEventListener(SENT_LIMIT_UPDATED_EVENT, reload);
-      window.removeEventListener('storage', reload);
-    };
-  }, [date, sessionId]);
-
-  const markSent = useCallback(
-    (nextRec: SentLimitRecord) => {
-      AppSounds.success();
-      saveSentLimitRecord('bill_over20', date, sessionId, nextRec);
-      window.setTimeout(() => setSentRecord(nextRec), 150);
-    },
-    [date, sessionId]
-  );
-
-  const resetSent = useCallback(() => {
-    AppSounds.tap();
-    clearSentLimitRecord('bill_over20', date, sessionId);
-    setSentRecord(EMPTY_SENT_LIMIT_RECORD);
-  }, [date, sessionId]);
 
   const summary = useMemo(() => {
     const prefix = computation.prefix || (sessionId === '1PM' ? 'M' : sessionId === '6PM' ? 'D' : 'E');
@@ -136,13 +97,6 @@ export const SessionLimitOver20Panel = memo(function SessionLimitOver20Panel({
         ? `${waBase}?text=${encodeURIComponent(waMessage)}`
         : '';
 
-    const incremental = computeIncrementalGroupLimit(
-      groups,
-      waBase,
-      prefix,
-      sentRecord || EMPTY_SENT_LIMIT_RECORD
-    );
-
     return {
       prefix,
       overLimitTotal: filteredTotal,
@@ -150,9 +104,8 @@ export const SessionLimitOver20Panel = memo(function SessionLimitOver20Panel({
       numberCount,
       waMessage,
       waUrl,
-      incremental,
     };
-  }, [computation, sessionId, sentRecord, agencyWhatsappNumber]);
+  }, [computation, sessionId, agencyWhatsappNumber]);
 
   const handleCopy = useCallback(async (text: string) => {
     if (!text) return;
@@ -240,31 +193,6 @@ export const SessionLimitOver20Panel = memo(function SessionLimitOver20Panel({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {hasOver20 && summary.incremental.newTotal > 0 && summary.incremental.waUrl && (
-            <a
-              href={summary.incremental.waUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => {
-                e.stopPropagation();
-                markSent(summary.incremental.nextRecord);
-              }}
-              className="inline-flex items-center gap-1 px-2 py-1 text-[10.5px] font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <Send className="w-3 h-3" />
-              <span>
-                {summary.incremental.hasSentHistory
-                  ? `Send new (${formatINR(summary.incremental.newTotal)})`
-                  : 'Send limit'}
-              </span>
-            </a>
-          )}
-          {hasOver20 && summary.incremental.newTotal === 0 && summary.incremental.hasSentHistory && (
-            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[10.5px] font-extrabold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/35 rounded-lg whitespace-nowrap">
-              <Check className="w-3 h-3" />
-              <span>Sent</span>
-            </span>
-          )}
           {expanded ? (
             <ChevronUp className="w-4 h-4 text-slate-500 dark:text-slate-300 shrink-0" />
           ) : (
@@ -296,13 +224,7 @@ export const SessionLimitOver20Panel = memo(function SessionLimitOver20Panel({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() =>
-                      void handleCopy(
-                        summary.incremental.hasSentHistory && summary.incremental.newTotal > 0
-                          ? summary.incremental.waMessage
-                          : summary.waMessage
-                      )
-                    }
+                    onClick={() => void handleCopy(summary.waMessage)}
                     className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-lg cursor-pointer transition-colors"
                   >
                     {copied ? (
@@ -313,11 +235,7 @@ export const SessionLimitOver20Panel = memo(function SessionLimitOver20Panel({
                     ) : (
                       <>
                         <Copy className="w-3 h-3" />
-                        <span>
-                          {summary.incremental.hasSentHistory && summary.incremental.newTotal > 0
-                            ? `Copy New (${formatINR(summary.incremental.newTotal)})`
-                            : 'Copy'}
-                        </span>
+                        <span>Copy</span>
                       </>
                     )}
                   </button>
@@ -326,15 +244,11 @@ export const SessionLimitOver20Panel = memo(function SessionLimitOver20Panel({
                     type="button"
                     onClick={() => {
                       AppSounds.tap();
-                      const isNewOnly =
-                        summary.incremental.hasSentHistory && summary.incremental.newTotal > 0;
                       onPreviewMessage(
-                        `${sessionId} Limit >${COMBINED_LIMIT_THRESHOLD}${isNewOnly ? ' (New Only)' : ''}`,
-                        isNewOnly
-                          ? `New ${formatINR(summary.incremental.newTotal)} (Sent ${formatINR(summary.incremental.alreadySentTotal)})`
-                          : `Total ${formatINR(summary.overLimitTotal)} (combined above ${COMBINED_LIMIT_THRESHOLD})`,
-                        isNewOnly ? summary.incremental.waMessage : summary.waMessage,
-                        isNewOnly ? summary.incremental.waUrl : summary.waUrl
+                        `${sessionId} Limit >${COMBINED_LIMIT_THRESHOLD}`,
+                        `Total ${formatINR(summary.overLimitTotal)} (combined above ${COMBINED_LIMIT_THRESHOLD})`,
+                        summary.waMessage,
+                        summary.waUrl
                       );
                     }}
                     className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-lg cursor-pointer transition-colors"
@@ -342,40 +256,6 @@ export const SessionLimitOver20Panel = memo(function SessionLimitOver20Panel({
                     <Eye className="w-3 h-3" />
                     <span>Preview</span>
                   </button>
-
-                  {summary.incremental.newTotal > 0 && summary.incremental.waUrl ? (
-                    <a
-                      href={summary.incremental.waUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => markSent(summary.incremental.nextRecord)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
-                    >
-                      <Send className="w-3 h-3" />
-                      <span>
-                        {summary.incremental.hasSentHistory
-                          ? `Send new (${formatINR(summary.incremental.newTotal)})`
-                          : 'Send limit'}
-                      </span>
-                    </a>
-                  ) : summary.incremental.hasSentHistory ? (
-                    <span className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/35 rounded-lg">
-                      <Check className="w-3 h-3" />
-                      <span>Sent ({formatINR(summary.incremental.alreadySentTotal)})</span>
-                    </span>
-                  ) : null}
-
-                  {summary.incremental.hasSentHistory && (
-                    <button
-                      type="button"
-                      onClick={resetSent}
-                      title="Reset sent history to resend full limit"
-                      className="inline-flex items-center gap-0.5 px-2 py-1 text-[10.5px] font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-lg cursor-pointer transition-colors"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>Reset</span>
-                    </button>
-                  )}
                 </div>
               </div>
 
