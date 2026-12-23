@@ -2790,7 +2790,8 @@ export function subscribeSellerPortal(
     onParty: (party: CloudPartyDoc | null) => void;
     onSheet: (sheet: CloudPartySheetDoc | null) => void;
     onAccessRevoked: (reason: string) => void;
-  }
+  },
+  options?: { allowInactive?: boolean }
 ): () => void {
   const unsubAgency = onSnapshot(
     doc(db, 'agencies', agencyId),
@@ -2824,7 +2825,7 @@ export function subscribeSellerPortal(
       if (!snap.metadata.fromCache) {
         recordFirestoreReadUnits(900, 1, 'agency');
       }
-      if (!p.active) {
+      if (!p.active && !options?.allowInactive) {
         callbacks.onAccessRevoked('Admin ne aapka Seller ID pause kar diya hai.');
         return;
       }
@@ -3099,7 +3100,7 @@ export async function createSubSellerParty(
     accessKey = await computeCredentialAccessKey(loginId, loginPassword);
   }
 
-  const activeMasterUid = auth.currentUser?.uid || masterUid;
+  const activeMasterUid = masterParty.assignedUid || auth.currentUser?.uid || masterUid;
   const safeAdminUids =
     masterParty.adminUids && masterParty.adminUids.length > 0
       ? masterParty.adminUids.slice(0, 10)
@@ -8095,7 +8096,8 @@ export function subscribeAgentPortal(
     onSheet: (sheet: CloudAgentSheetDoc | null) => void;
     onPreview?: (preview: CloudAgentSyncPreviewDoc | null) => void;
     onAccessRevoked: (reason: string) => void;
-  }
+  },
+  options?: { allowInactive?: boolean }
 ): () => void {
   const unsubAgency = onSnapshot(
     doc(db, 'agencies', agencyId),
@@ -8129,7 +8131,7 @@ export function subscribeAgentPortal(
       if (!snap.metadata.fromCache) {
         recordFirestoreReadUnits(750, 1, 'agentSheets');
       }
-      if (!a.active) {
+      if (!a.active && !options?.allowInactive) {
         callbacks.onAccessRevoked('Admin ne aapka Entry Agent link abhi pause kiya hua hai.');
         return;
       }

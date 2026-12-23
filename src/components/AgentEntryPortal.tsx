@@ -311,6 +311,8 @@ export function AgentEntryPortal({
   const lastSerializedRef = useRef('');
   const prevRemoteSigRef = useRef('');
   const prevRemoteDateRef = useRef('');
+  const recentSelfSavedSigsRef = useRef<Set<string>>(new Set());
+  const localDeletedRowIdsRef = useRef<Map<string, number>>(new Map());
   const lastRemoteSessionSigsRef = useRef<Record<SessionId, string>>({
     '1PM': '',
     '6PM': '',
@@ -462,6 +464,8 @@ export function AgentEntryPortal({
       lastSerializedRef.current = '';
       prevRemoteSigRef.current = '';
       prevRemoteDateRef.current = '';
+      recentSelfSavedSigsRef.current.clear();
+      localDeletedRowIdsRef.current.clear();
       lastSheetDateRef.current = '';
       lastRemoteSessionSigsRef.current = { '1PM': '', '6PM': '', '8PM': '' };
       lastRemoteRowIdsBySessionRef.current = {
@@ -705,7 +709,9 @@ export function AgentEntryPortal({
         return;
       }
 
-      const isFromMainAdmin = sheetDoc.updatedByUid !== uid || adminPreviewMode;
+      // In Admin Preview mode, Admin IS the active editor (`uid === adminUid`), so our own echoes
+      // must NEVER be treated as external Main Admin overwrites!
+      const isFromMainAdmin = !adminPreviewMode && sheetDoc.updatedByUid !== uid;
       const remoteBySession: Record<SessionId, TicketEntryRow[]> = {
         '1PM': next1,
         '6PM': next6,
@@ -775,6 +781,15 @@ export function AgentEntryPortal({
           } else {
             const prevSyncedIds = prevRemoteRowIdsBySession[sid];
             const remoteNowMap = new Map(cleanRemoteBySession[sid].map((r) => [r.id, r]));
+            const nowMergeMs = Date.now();
+            const isLocallyDeleted = (rowId: string): boolean => {
+              const key = `${sid}::${rowId}`;
+              const ts = localDeletedRowIdsRef.current.get(key);
+              if (ts === undefined) return false;
+              if (nowMergeMs - ts < 120_000) return true;
+              localDeletedRowIdsRef.current.delete(key);
+              return false;
+            };
             const localKept = (currentLocal[sid] || []).filter((r) => {
               if (isRowBlank(r)) return false;
               // Only drop rows that were ALREADY synced previously and explicitly removed by Main Admin
@@ -784,7 +799,14 @@ export function AgentEntryPortal({
               return true;
             });
             const localKeptIds = new Set(localKept.map((r) => r.id));
-            const remoteAdditions = cleanRemoteBySession[sid].filter((r) => !localKeptIds.has(r.id));
+            // NEVER resurrect a row that Share Admin just deleted locally (present in localDeletedRowIdsRef
+            // OR already previously synced in prevSyncedIds and now absent from localKept)!
+            const remoteAdditions = cleanRemoteBySession[sid].filter(
+              (r) =>
+                !localKeptIds.has(r.id) &&
+                !prevSyncedIds.has(r.id) &&
+                !isLocallyDeleted(r.id)
+            );
             mergedEntries[sid] = normalizeAgentRows([...remoteAdditions, ...localKept]);
             remainingDirtySessions.add(sid);
           }
@@ -855,6 +877,16 @@ export function AgentEntryPortal({
         return;
       }
 
+      // Ignore stale WebChannel self-echoes arriving right after a completed dbLite REST save
+      if (
+        !isFromMainAdmin &&
+        sig !== lastSerializedRef.current &&
+        (recentSelfSavedSigsRef.current.has(sig) ||
+          (lastCloudSaveAtRef.current > 0 && Date.now() - lastCloudSaveAtRef.current < 15_000))
+      ) {
+        return;
+      }
+
       if (sig === lastSerializedRef.current && sheetDoc.date === entriesDateRef.current && (!isRemoteEmpty || !hasAnyLocalFilled)) {
         return;
       }
@@ -872,21 +904,26 @@ export function AgentEntryPortal({
       setEntries(nextEntries);
     };
 
-    const unsub = subscribeAgentPortal(agencyId, agentId, {
-      onAgency: handleAgencyDoc,
-      onAgent: handleAgentDoc,
-      onSheet: handleSheetDoc,
-      onAccessRevoked: (reason) => {
-        setRevokedReason(reason);
-        setLoading(false);
+    const unsub = subscribeAgentPortal(
+      agencyId,
+      agentId,
+      {
+        onAgency: handleAgencyDoc,
+        onAgent: handleAgentDoc,
+        onSheet: handleSheetDoc,
+        onAccessRevoked: (reason) => {
+          setRevokedReason(reason);
+          setLoading(false);
+        },
       },
-    });
+      { allowInactive: adminPreviewMode }
+    );
 
     const fallbackTimer = window.setTimeout(() => {
       if (cancelled || receivedAgent) return;
       void fetchAgentAccountOnce(agencyId, agentId).then((fetched) => {
         if (cancelled || receivedAgent || !fetched) return;
-        if (!fetched.active) {
+        if (!fetched.active && !adminPreviewMode) {
           setRevokedReason('Admin ne aapka Entry Agent link abhi pause kiya hua hai.');
           setLoading(false);
           return;
@@ -1100,6 +1137,11 @@ export function AgentEntryPortal({
 
         if (!remainingDirty && !hadNewerEditsDuringFlight) {
           lastSerializedRef.current = sig;
+          recentSelfSavedSigsRef.current.add(sig);
+          if (recentSelfSavedSigsRef.current.size > 15) {
+            const oldestSig = recentSelfSavedSigsRef.current.values().next().value;
+            if (oldestSig !== undefined) recentSelfSavedSigsRef.current.delete(oldestSig);
+          }
         }
 
         if ((remainingDirty || hadNewerEditsDuringFlight) && pendingSaveTimerRef.current === null) {
@@ -1209,10 +1251,10 @@ export function AgentEntryPortal({
       const elapsedSinceFirstEdit = nowMs - firstPendingEditAtRef.current;
       const debounceMs = instantDiscrete
         ? totalFilledRows > 250
-          ? 10000
+          ? 6500
           : totalFilledRows > 100
-            ? 7000
-            : 4500
+            ? 4000
+            : 2000
         : elapsedSinceFirstEdit >= 60000
           ? 2500
           : totalFilledRows > 350
@@ -1356,8 +1398,17 @@ export function AgentEntryPortal({
         }
       : latestEntriesRef.current;
     const next = { ...prev, [sessionId]: normalized };
-    latestEntriesRef.current = next;
     const nowEdit = Date.now();
+    const afterIds = new Set(normalized.filter((r) => !isRowBlank(r)).map((r) => r.id));
+    for (const r of prev[sessionId] || []) {
+      if (!isRowBlank(r) && !afterIds.has(r.id)) {
+        localDeletedRowIdsRef.current.set(`${sessionId}::${r.id}`, nowEdit);
+      }
+    }
+    for (const id of afterIds) {
+      localDeletedRowIdsRef.current.delete(`${sessionId}::${id}`);
+    }
+    latestEntriesRef.current = next;
     lastLocalEditAtRef.current = nowEdit;
     lastLocalEditAtBySessionRef.current[sessionId] = nowEdit;
     sessionEditRevRef.current[sessionId] += 1;
@@ -1817,8 +1868,19 @@ export function AgentEntryPortal({
             {adminPreviewMode && onExitAdminPreview ? (
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   AppSounds.tap();
+                  if (pendingSaveTimerRef.current !== null) {
+                    window.clearTimeout(pendingSaveTimerRef.current);
+                    pendingSaveTimerRef.current = null;
+                  }
+                  if (dirtyLocalRef.current && flushCloudSaveRef.current) {
+                    try {
+                      await flushCloudSaveRef.current(latestEntriesRef.current);
+                    } catch {
+                      // exit cleanly even if offline
+                    }
+                  }
                   onExitAdminPreview();
                 }}
                 className="inline-flex items-center gap-1 h-9 px-3 text-xs font-extrabold text-[var(--kk-brand)] bg-white hover:bg-slate-100 rounded-xl cursor-pointer shadow-xs"

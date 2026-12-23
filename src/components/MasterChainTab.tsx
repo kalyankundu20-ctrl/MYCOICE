@@ -75,6 +75,8 @@ interface MasterChainTabProps {
   subBillsByPartyId: Record<string, SellerBillRow>;
   config: AgencyConfig;
   adminPreviewMode: boolean;
+  readOnly?: boolean;
+  onPreviewSubParty?: (party: CloudPartyDoc) => void;
   onPreviewMessage: (
     title: string,
     subtitle: string,
@@ -98,10 +100,13 @@ export function MasterChainTab({
   subBillsByPartyId,
   config,
   adminPreviewMode,
+  readOnly = false,
+  onPreviewSubParty,
   onPreviewMessage,
   billSheetOnly = false,
   onOpenManageChain,
 }: MasterChainTabProps) {
+  const isLocked = readOnly;
   const [viewMode, setViewMode] = useState<'all' | 'cards'>('all');
   const [showRateMobile, setShowRateMobile] = useState(false);
   const [sendingSubBillId, setSendingSubBillId] = useState<string | null>(null);
@@ -269,7 +274,7 @@ export function MasterChainTab({
 
   const handleCreateSub = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (adminPreviewMode) return;
+    if (isLocked) return;
     const cleanedName = newName.trim().toUpperCase();
     if (!cleanedName) return;
     const rateNum = parseFloat(newRate);
@@ -280,7 +285,7 @@ export function MasterChainTab({
         subPrivates.map((p) => (p.loginId || '').trim().toUpperCase()).filter(Boolean)
       );
       await createSubSellerParty(
-        masterUid,
+        masterParty.assignedUid || masterUid,
         masterParty,
         {
           name: cleanedName,
@@ -307,13 +312,13 @@ export function MasterChainTab({
 
   const handleSaveSubCreds = async (e: React.FormEvent, sub: CloudPartyDoc) => {
     e.preventDefault();
-    if (adminPreviewMode || !editLoginId.trim() || !editLoginPass.trim()) return;
+    if (isLocked || !editLoginId.trim() || !editLoginPass.trim()) return;
     setBusyAction(`cred-${sub.partyId}`);
     setErrorMsg('');
     try {
       await updatePartyLoginCredentials(
         masterUid,
-        { ...sub, parentMasterUid: masterUid },
+        { ...sub, parentMasterUid: sub.parentMasterUid || masterParty.assignedUid || masterUid },
         privMap[sub.partyId],
         editLoginId.trim(),
         editLoginPass.trim(),
@@ -333,7 +338,7 @@ export function MasterChainTab({
     sub: CloudPartyDoc,
     patch: { rate?: number; due?: number; joma?: number; mobile?: string }
   ) => {
-    if (adminPreviewMode) return;
+    if (isLocked) return;
     setErrorMsg('');
     try {
       await updateSubSellerParty(sub, privMap[sub.partyId], patch);
@@ -343,7 +348,7 @@ export function MasterChainTab({
   };
 
   const handleConfirmDeleteSub = async () => {
-    if (!deleteConfirm || adminPreviewMode) return;
+    if (!deleteConfirm || isLocked) return;
     const target = deleteConfirm.sub;
     setDeleteConfirm(null);
     setBusyAction(`del-${target.partyId}`);
@@ -454,7 +459,9 @@ export function MasterChainTab({
 
       {adminPreviewMode && !billSheetOnly && (
         <div className="bg-amber-50 border border-amber-200 text-amber-950 rounded-2xl px-4 py-2.5 text-xs font-bold">
-          Admin Preview Mode: Master Seller ({masterParty.name}) apne phone par login karke yahan se Sub-Sellers add, Joma/Due update aur WhatsApp par Bill bhej sakte hain.
+          {isLocked
+            ? `Archive View (${masterParty.name}): Archived date me edits locked hain.`
+            : `Admin Control (${masterParty.name}): Aap yahan se sabhi Sub-Sellers ka data, Rate, Joma/Due, ID/Pass aur Sheet directly edit ya delete kar sakte hain.`}
         </div>
       )}
 
@@ -521,7 +528,7 @@ export function MasterChainTab({
             <span>{showRateMobile ? 'Hide Rate/Mob' : 'Rate & Mob'}</span>
           </button>
 
-          {!adminPreviewMode && (
+          {!isLocked && (
             <button
               type="button"
               onClick={() => {
@@ -552,7 +559,7 @@ export function MasterChainTab({
       </div>
 
       {/* Inline Add Sub-Seller Form (mirrors Agent's Add Seller + Multi-Level Chain toggle) */}
-      {showAddForm && !adminPreviewMode && (
+      {showAddForm && !isLocked && (
         <form
           onSubmit={handleCreateSub}
           className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-xs space-y-2.5"
@@ -790,7 +797,7 @@ export function MasterChainTab({
                           </div>
                         </td>
                         <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] p-1 sm:p-1.5 border-r border-slate-200/70 dark:border-slate-700/45">
-                          {adminPreviewMode ? (
+                          {isLocked ? (
                             <div
                               className={`w-full h-[29px] sm:h-9 px-2 flex items-center justify-center rounded-lg sm:rounded-md border text-[13.5px] font-bold ${
                                 bill.joma !== 0
@@ -818,7 +825,7 @@ export function MasterChainTab({
                           )}
                         </td>
                         <td className="w-[94px] min-w-[94px] max-w-[94px] sm:w-[104px] sm:min-w-[104px] sm:max-w-[104px] p-1 sm:p-1.5 border-r border-slate-200/70 dark:border-slate-700/45">
-                          {adminPreviewMode ? (
+                          {isLocked ? (
                             <div
                               className={`w-full h-[29px] sm:h-9 px-2 flex items-center justify-center rounded-lg sm:rounded-md border text-[13.5px] font-bold ${
                                 bill.due !== 0
@@ -868,7 +875,7 @@ export function MasterChainTab({
                               <div className="ios-compact-wrap-bill">
                                 <input
                                   type="tel"
-                                  disabled={adminPreviewMode}
+                                  disabled={isLocked}
                                   defaultValue={mobile}
                                   key={`mob-${sub.partyId}-${mobile}`}
                                   onBlur={(e) => {
@@ -888,7 +895,7 @@ export function MasterChainTab({
                                   type="number"
                                   inputMode="decimal"
                                   step="0.05"
-                                  disabled={adminPreviewMode}
+                                  disabled={isLocked}
                                   defaultValue={sub.rate}
                                   key={`rate-${sub.partyId}-${sub.rate}`}
                                   onBlur={(e) => {
@@ -955,7 +962,21 @@ export function MasterChainTab({
                               )}
                               <span>2 Photo</span>
                             </button>
-                            {!adminPreviewMode && (
+                            {onPreviewSubParty && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  AppSounds.tap();
+                                  onPreviewSubParty(sub);
+                                }}
+                                title={`Open & Edit ${sub.name} Sheet`}
+                                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-bold text-[var(--kk-brand)] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer transition-colors"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Sheet</span>
+                              </button>
+                            )}
+                            {!isLocked && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1144,7 +1165,7 @@ export function MasterChainTab({
                       <div className="grid grid-cols-2 gap-2.5">
                         <label className="space-y-1">
                           <span className="text-xs font-bold text-sky-900">JOMA (-)</span>
-                          {adminPreviewMode ? (
+                          {isLocked ? (
                             <div className="px-3 py-2 text-sm font-mono-tabular font-bold text-slate-950 bg-slate-50 border border-slate-200 rounded-xl">
                               {formatINR(bill.joma)}
                             </div>
@@ -1162,7 +1183,7 @@ export function MasterChainTab({
                         </label>
                         <label className="space-y-1">
                           <span className="text-xs font-bold text-amber-900">DUE (+)</span>
-                          {adminPreviewMode ? (
+                          {isLocked ? (
                             <div className="px-3 py-2 text-sm font-mono-tabular font-bold text-slate-950 bg-slate-50 border border-slate-200 rounded-xl">
                               {formatINR(bill.due)}
                             </div>
@@ -1186,7 +1207,7 @@ export function MasterChainTab({
                             <span className="text-xs font-bold text-slate-600">Mobile</span>
                             <input
                               type="tel"
-                              disabled={adminPreviewMode}
+                              disabled={isLocked}
                               defaultValue={mobile}
                               key={`cmob-${sub.partyId}-${mobile}`}
                               onBlur={(e) => {
@@ -1203,7 +1224,7 @@ export function MasterChainTab({
                             <input
                               type="number"
                               step="0.05"
-                              disabled={adminPreviewMode}
+                              disabled={isLocked}
                               defaultValue={sub.rate}
                               key={`crate-${sub.partyId}-${sub.rate}`}
                               onBlur={(e) => {
@@ -1280,7 +1301,20 @@ export function MasterChainTab({
                               <span>2 Photo</span>
                             </button>
                           )}
-                          {!adminPreviewMode && (
+                          {onPreviewSubParty && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                AppSounds.tap();
+                                onPreviewSubParty(sub);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[var(--kk-brand)] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl cursor-pointer transition-colors"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Edit Sheet</span>
+                            </button>
+                          )}
+                          {!isLocked && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1486,7 +1520,7 @@ export function MasterChainTab({
                     )}
                   </div>
 
-                  {!adminPreviewMode && (
+                  {!isLocked && (
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <button
                         type="button"
@@ -1677,7 +1711,20 @@ export function MasterChainTab({
                     )}
 
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      {!adminPreviewMode && (
+                      {onPreviewSubParty && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            AppSounds.tap();
+                            onPreviewSubParty(sub);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-[var(--kk-brand)] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Open Sheet</span>
+                        </button>
+                      )}
+                      {!isLocked && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1776,7 +1823,7 @@ export function MasterChainTab({
                     </div>
                   </div>
 
-                  {!adminPreviewMode && editingCredPartyId === sub.partyId && (
+                  {!isLocked && editingCredPartyId === sub.partyId && (
                     <form
                       onSubmit={(e) => void handleSaveSubCreds(e, sub)}
                       className="pt-2 border-t border-slate-200/80 grid grid-cols-1 sm:grid-cols-12 gap-2"

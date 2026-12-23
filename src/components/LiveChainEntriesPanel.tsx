@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, Radio, Users } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Eye, Pencil, Radio, Trash2, Users, X } from 'lucide-react';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { computeRowQtyAndRange, formatINR } from '../engine/calculations';
 import { CloudPartyDoc, CloudPartySheetDoc } from '../services/cloudSync';
@@ -15,16 +15,30 @@ interface LiveChainEntriesPanelProps {
   /** Optional mode label */
   mode?: 'admin' | 'master';
   defaultExpanded?: boolean;
+  /** Optional Admin direct edit/delete/preview controls for Sub-Master & Sub-Seller chain entries */
+  onEditChainRow?: (
+    partyId: string,
+    sessionId: SessionId,
+    rawRowId: string,
+    patch: Partial<TicketEntryRow>
+  ) => void;
+  onDeleteChainRow?: (partyId: string, sessionId: SessionId, rawRowId: string) => void;
+  onPreviewChainParty?: (party: CloudPartyDoc) => void;
 }
 
 interface ChainRowDisplay {
   key: string;
+  rawRowId: string;
   partyId: string;
   partyName: string;
   lineageLabel: string;
   item: string;
+  itemRaw: string;
   start: string;
+  startRaw: string;
   end: string;
+  endRaw: string;
+  qtyOverrideRaw: string;
   range: string;
   qty: number;
 }
@@ -33,16 +47,30 @@ export const LiveChainEntriesPanel = memo(function LiveChainEntriesPanel({
   sessionId,
   chainSheets,
   chainParties,
+  config,
   rootMasterPartyId,
   mode = 'master',
   defaultExpanded = true,
+  onEditChainRow,
+  onDeleteChainRow,
+  onPreviewChainParty,
 }: LiveChainEntriesPanelProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [selectedPartyId, setSelectedPartyId] = useState<string>('ALL');
   const [visibleLimit, setVisibleLimit] = useState(100);
+  const [editingRowKey, setEditingRowKey] = useState<string | null>(null);
+  const [editItem, setEditItem] = useState('');
+  const [editStart, setEditStart] = useState('');
+  const [editEnd, setEditEnd] = useState('');
+  const [editQtyOverride, setEditQtyOverride] = useState('');
+
+  const canEdit = Boolean(onEditChainRow);
+  const canDelete = Boolean(onDeleteChainRow);
+  const hasRowActions = canEdit || canDelete;
 
   useEffect(() => {
     setVisibleLimit(100);
+    setEditingRowKey(null);
   }, [sessionId, selectedPartyId, expanded]);
 
   const partyById = useMemo(() => {
@@ -99,20 +127,27 @@ export const LiveChainEntriesPanel = memo(function LiveChainEntriesPanel({
         const itemTrim = String(r.item || '').trim();
         const startTrim = String(r.start || '').trim();
         const endTrim = String(r.end || '').trim();
-        if (!itemTrim && !startTrim && !endTrim) continue;
+        const qtyOverrideTrim = String(r.qtyOverride || '').trim();
+        if (!itemTrim && !startTrim && !endTrim && !qtyOverrideTrim) continue;
 
         const metrics = computeRowQtyAndRange(r);
         sellerRows += 1;
         sellerQty += metrics.qty;
         grandQty += metrics.qty;
+        const rawRowId = r.id || String(idx);
         rows.push({
-          key: `${sh.partyId}::${r.id || idx}`,
+          key: `${sh.partyId}::${rawRowId}`,
+          rawRowId,
           partyId: sh.partyId,
           partyName,
           lineageLabel,
           item: itemTrim || '—',
+          itemRaw: itemTrim,
           start: startTrim || '—',
+          startRaw: startTrim,
           end: endTrim || '—',
+          endRaw: endTrim,
+          qtyOverrideRaw: qtyOverrideTrim,
           range: metrics.range > 0 ? String(metrics.range) : String(r.rangeOverride || '').trim() || '—',
           qty: metrics.qty,
         });
@@ -166,6 +201,31 @@ export const LiveChainEntriesPanel = memo(function LiveChainEntriesPanel({
       ? allRows
       : allRows.filter((r) => r.partyId === selectedPartyId);
 
+  const selectedPartyObj =
+    selectedPartyId !== 'ALL' ? partyById.get(selectedPartyId) || null : null;
+
+  const beginEditRow = (row: ChainRowDisplay) => {
+    AppSounds.tap();
+    setEditingRowKey(row.key);
+    setEditItem(row.itemRaw);
+    setEditStart(row.startRaw);
+    setEditEnd(row.endRaw);
+    setEditQtyOverride(row.qtyOverrideRaw);
+  };
+
+  const commitEditRow = (row: ChainRowDisplay) => {
+    if (!onEditChainRow) return;
+    AppSounds.success();
+    onEditChainRow(row.partyId, sessionId, row.rawRowId, {
+      item: editItem.trim(),
+      start: editStart.trim(),
+      end: editEnd.trim(),
+      qtyOverride: editQtyOverride.trim(),
+      rangeOverride: '',
+    });
+    setEditingRowKey(null);
+  };
+
   return (
     <div className="bg-white border border-emerald-200/90 rounded-2xl overflow-hidden shadow-xs">
       {/* Header Bar */}
@@ -208,39 +268,59 @@ export const LiveChainEntriesPanel = memo(function LiveChainEntriesPanel({
       {expanded && (
         <div className="p-3 space-y-2.5">
           {/* Chain Seller Filter Strip */}
-          {sellerSummaries.length > 1 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  AppSounds.tap();
-                  setSelectedPartyId('ALL');
-                }}
-                className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
-                  selectedPartyId === 'ALL'
-                    ? 'kk-brand-gradient text-white border-transparent'
-                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                All ({formatINR(totalQty)})
-              </button>
-              {sellerSummaries.map((s) => (
+          {(sellerSummaries.length > 1 || (onPreviewChainParty && sellerSummaries.length === 1)) && (
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {sellerSummaries.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      AppSounds.tap();
+                      setSelectedPartyId('ALL');
+                    }}
+                    className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
+                      selectedPartyId === 'ALL'
+                        ? 'kk-brand-gradient text-white border-transparent'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    All ({formatINR(totalQty)})
+                  </button>
+                )}
+                {sellerSummaries.map((s) => (
+                  <button
+                    key={s.partyId}
+                    type="button"
+                    onClick={() => {
+                      AppSounds.tap();
+                      setSelectedPartyId(s.partyId);
+                    }}
+                    className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
+                      selectedPartyId === s.partyId
+                        ? 'kk-brand-gradient text-white border-transparent'
+                        : 'bg-emerald-50/70 text-emerald-900 border-emerald-200 hover:bg-emerald-100/70'
+                    }`}
+                  >
+                    {s.lineageLabel} ({formatINR(s.qty)})
+                  </button>
+                ))}
+              </div>
+              {onPreviewChainParty && (selectedPartyObj || (sellerSummaries.length === 1 && partyById.get(sellerSummaries[0].partyId))) && (
                 <button
-                  key={s.partyId}
                   type="button"
                   onClick={() => {
-                    AppSounds.tap();
-                    setSelectedPartyId(s.partyId);
+                    const target = selectedPartyObj || partyById.get(sellerSummaries[0].partyId);
+                    if (target) {
+                      AppSounds.tap();
+                      onPreviewChainParty(target);
+                    }
                   }}
-                  className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
-                    selectedPartyId === s.partyId
-                      ? 'kk-brand-gradient text-white border-transparent'
-                      : 'bg-emerald-50/70 text-emerald-900 border-emerald-200 hover:bg-emerald-100/70'
-                  }`}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold text-[var(--kk-brand)] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 cursor-pointer"
                 >
-                  {s.lineageLabel} ({formatINR(s.qty)})
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Open Full Sheet</span>
                 </button>
-              ))}
+              )}
             </div>
           )}
 
@@ -255,33 +335,161 @@ export const LiveChainEntriesPanel = memo(function LiveChainEntriesPanel({
                   <th className="py-2 px-2">End</th>
                   <th className="py-2 px-2">Range</th>
                   <th className="py-2 px-2.5 text-right">Qty</th>
+                  {hasRowActions && <th className="py-2 px-2 text-right">Edit / Del</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono-tabular">
-                {visibleRows.slice(0, visibleLimit).map((row) => (
-                  <tr key={row.key} className="hover:bg-emerald-50/35">
-                    <td className="py-2 px-2.5 font-sans font-extrabold text-slate-900 whitespace-nowrap">
-                      {row.lineageLabel}
-                    </td>
-                    <td className="py-2 px-2 font-bold text-[var(--kk-brand)] whitespace-nowrap">
-                      {row.item}
-                    </td>
-                    <td className="py-2 px-2 font-bold text-slate-800 whitespace-nowrap">
-                      {row.start}
-                    </td>
-                    <td className="py-2 px-2 font-bold text-slate-800 whitespace-nowrap">
-                      {row.end}
-                    </td>
-                    <td className="py-2 px-2 text-slate-600 whitespace-nowrap">
-                      {row.range}
-                    </td>
-                    <td className="py-2 px-2.5 text-right font-black text-emerald-800 whitespace-nowrap">
-                      {formatINR(row.qty)}
-                    </td>
-                  </tr>
-                ))}
+                {visibleRows.slice(0, visibleLimit).map((row) => {
+                  const isEditing = editingRowKey === row.key;
+                  const rowParty = partyById.get(row.partyId);
+                  return (
+                    <tr
+                      key={row.key}
+                      className={isEditing ? 'bg-amber-50/70' : 'hover:bg-emerald-50/35'}
+                    >
+                      <td className="py-2 px-2.5 font-sans font-extrabold text-slate-900 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <span>{row.lineageLabel}</span>
+                          {onPreviewChainParty && rowParty && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                AppSounds.tap();
+                                onPreviewChainParty(rowParty);
+                              }}
+                              title={`Open ${row.partyName} sheet`}
+                              className="p-0.5 rounded text-indigo-600 hover:bg-indigo-100 cursor-pointer"
+                            >
+                              <Eye className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                      {isEditing ? (
+                        <>
+                          <td className="py-1.5 px-1.5 whitespace-nowrap">
+                            <input
+                              type="text"
+                              list={`chain-items-${sessionId}`}
+                              value={editItem}
+                              onChange={(e) => setEditItem(e.target.value)}
+                              className="w-16 px-1.5 py-1 text-xs font-bold bg-white border border-amber-400 rounded-md text-slate-900"
+                              placeholder="Item"
+                            />
+                          </td>
+                          <td className="py-1.5 px-1.5 whitespace-nowrap">
+                            <input
+                              type="text"
+                              value={editStart}
+                              onChange={(e) => setEditStart(e.target.value)}
+                              className="w-16 px-1.5 py-1 text-xs font-bold bg-white border border-amber-400 rounded-md text-slate-900"
+                              placeholder="Start"
+                            />
+                          </td>
+                          <td className="py-1.5 px-1.5 whitespace-nowrap">
+                            <input
+                              type="text"
+                              value={editEnd}
+                              onChange={(e) => setEditEnd(e.target.value)}
+                              className="w-16 px-1.5 py-1 text-xs font-bold bg-white border border-amber-400 rounded-md text-slate-900"
+                              placeholder="End"
+                            />
+                          </td>
+                          <td className="py-1.5 px-1.5 text-slate-500 text-[11px] whitespace-nowrap">
+                            Auto
+                          </td>
+                          <td className="py-1.5 px-1.5 text-right whitespace-nowrap">
+                            <input
+                              type="text"
+                              value={editQtyOverride}
+                              onChange={(e) => setEditQtyOverride(e.target.value)}
+                              className="w-16 px-1.5 py-1 text-xs font-bold text-right bg-white border border-amber-400 rounded-md text-slate-900"
+                              placeholder={String(row.qty)}
+                            />
+                          </td>
+                          {hasRowActions && (
+                            <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => commitEditRow(row)}
+                                  title="Save changes"
+                                  className="p-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingRowKey(null)}
+                                  title="Cancel"
+                                  className="p-1 rounded-md bg-slate-200 hover:bg-slate-300 text-slate-700 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <td className="py-2 px-2 font-bold text-[var(--kk-brand)] whitespace-nowrap">
+                            {row.item}
+                          </td>
+                          <td className="py-2 px-2 font-bold text-slate-800 whitespace-nowrap">
+                            {row.start}
+                          </td>
+                          <td className="py-2 px-2 font-bold text-slate-800 whitespace-nowrap">
+                            {row.end}
+                          </td>
+                          <td className="py-2 px-2 text-slate-600 whitespace-nowrap">
+                            {row.range}
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-black text-emerald-800 whitespace-nowrap">
+                            {formatINR(row.qty)}
+                          </td>
+                          {hasRowActions && (
+                            <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => beginEditRow(row)}
+                                    title={`Edit ${row.partyName} row`}
+                                    className="p-1 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/80 cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                )}
+                                {canDelete && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      AppSounds.remove();
+                                      onDeleteChainRow?.(row.partyId, sessionId, row.rawRowId);
+                                    }}
+                                    title={`Delete ${row.partyName} row`}
+                                    className="p-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/80 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          )}
+                        </>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
+            {canEdit && (
+              <datalist id={`chain-items-${sessionId}`}>
+                {(config.itemOptions || []).map((opt) => (
+                  <option key={opt} value={opt} />
+                ))}
+              </datalist>
+            )}
           </div>
           {visibleRows.length > visibleLimit && (
             <div className="flex items-center justify-center gap-2 pt-1">

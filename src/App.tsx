@@ -1051,26 +1051,30 @@ export default function App() {
   const adminVaultHydratedRef = useRef<boolean>(false);
   const lastCloudSheetSigRef = useRef<Record<string, string>>({});
   const lastAdminPushSigRef = useRef<Record<string, string>>({});
+  const recentAdminPartyPushSigsRef = useRef<Record<string, Set<string>>>({});
   const inFlightPartyPushSigRef = useRef<Record<string, string>>({});
   const partyPushRetryCountRef = useRef<Record<string, number>>({});
   const flushPartySheetSyncNowRef = useRef<(targetPartyId?: string) => void>(() => {});
   const subSheetMergedSigRef = useRef<Record<string, string>>({});
+  const recentAdminSubPushSigsRef = useRef<Record<string, Set<string>>>({});
   const subPartyPushTimersRef = useRef<Record<string, number>>({});
   const subPartyLastQueuedSigRef = useRef<Record<string, string>>({});
   const inFlightSubPartyPushSigRef = useRef<Record<string, string>>({});
   const sheetsHydratedOnceRef = useRef<boolean>(false);
-  const adminExplicitlyDeletedSellerRowsRef = useRef<Set<string>>(new Set());
-  const adminExplicitlyDeletedSubRowsRef = useRef<Set<string>>(new Set());
-  const adminEditedRemoteRowsRef = useRef<Map<string, TicketEntryRow>>(new Map());
+  const adminExplicitlyDeletedSellerRowsRef = useRef<Map<string, number>>(new Map());
+  const adminExplicitlyDeletedSubRowsRef = useRef<Map<string, number>>(new Map());
+  const adminEditedRemoteRowsRef = useRef<Map<string, { row: TicketEntryRow; ts: number }>>(new Map());
   const adminPendingRemoteMutationPartiesRef = useRef<Set<string>>(new Set());
+  const adminDeletedSellerKeysRef = useRef<Map<string, number>>(new Map());
   const lastCloudAgentSheetSigRef = useRef<Record<string, string>>({});
   const lastAdminAgentPushSigRef = useRef<Record<string, string>>({});
+  const recentAdminAgentPushSigsRef = useRef<Record<string, Set<string>>>({});
   const inFlightAgentPushSigRef = useRef<Record<string, string>>({});
   const agentPushRetryCountRef = useRef<Record<string, number>>({});
   const flushAgentSheetSyncNowRef = useRef<(targetAgentId?: string) => void>(() => {});
   const agentSheetsHydratedOnceRef = useRef<boolean>(false);
   const adminExplicitlyDeletedAgentRowsRef = useRef<Map<string, number>>(new Map());
-  const adminEditedAgentRowsRef = useRef<Map<string, TicketEntryRow>>(new Map());
+  const adminEditedAgentRowsRef = useRef<Map<string, { row: TicketEntryRow; ts: number }>>(new Map());
   const adminPendingRemoteMutationAgentsRef = useRef<Set<string>>(new Set());
   const agentPushTimersRef = useRef<Record<string, number>>({});
   const agentLastQueuedSigRef = useRef<Record<string, string>>({});
@@ -2148,9 +2152,9 @@ export default function App() {
         if (isArchivedGhost) {
           const delKey = `${sheet.partyId}::${sid}::${rawId}`;
           if (isSubSheet) {
-            adminExplicitlyDeletedSubRowsRef.current.add(delKey);
+            adminExplicitlyDeletedSubRowsRef.current.set(delKey, Date.now());
           } else {
-            adminExplicitlyDeletedSellerRowsRef.current.add(delKey);
+            adminExplicitlyDeletedSellerRowsRef.current.set(delKey, Date.now());
           }
           return false;
         }
@@ -2164,6 +2168,7 @@ export default function App() {
       effectiveSellerName: string;
       rootMasterName: string;
       isSubSheet: boolean;
+      isFromAdminPreview?: boolean;
     }[] = [];
 
     for (const rawSheet of cloudSheets) {
@@ -2255,6 +2260,16 @@ export default function App() {
       }
 
       if (isSubSheet) {
+        // Ignore Admin's own stale push echoes (or echoes arriving while Admin has an in-flight/pending sub-sheet edit)
+        const isStaleAdminSubEcho =
+          sheet.updatedByUid === adminUid &&
+          (Boolean(recentAdminSubPushSigsRef.current[sheet.partyId]?.has(sig)) ||
+            Boolean(inFlightSubPartyPushSigRef.current[sheet.partyId]) ||
+            subPartyPushTimersRef.current[sheet.partyId] !== undefined ||
+            adminPendingRemoteMutationPartiesRef.current.has(sheet.partyId));
+        if (isStaleAdminSubEcho) {
+          continue;
+        }
         const rootMaster =
           resolveTopLevelMasterParty(sheet.partyId, cloudParties) ||
           cloudParties.find((p) => p.partyId === sheet.parentMasterId);
@@ -2267,16 +2282,22 @@ export default function App() {
             effectiveSellerName,
             rootMasterName: rootMaster?.name || '',
             isSubSheet: true,
+            isFromAdminPreview: sheet.updatedByUid === adminUid && !isStaleAdminSubEcho,
           });
         }
       } else {
         const prevSig = lastCloudSheetSigRef.current[sheet.partyId];
         const lastPushed = lastAdminPushSigRef.current[sheet.partyId];
+        const isStaleOwnAdminPushEcho =
+          sheet.updatedByUid === adminUid &&
+          (Boolean(recentAdminPartyPushSigsRef.current[sheet.partyId]?.has(sig)) ||
+            Boolean(inFlightPartyPushSigRef.current[sheet.partyId]) ||
+            partyPushTimersRef.current[sheet.partyId] !== undefined ||
+            adminPendingRemoteMutationPartiesRef.current.has(sheet.partyId));
         if (sheet.updatedByUid !== adminUid && sig !== prevSig) {
           lastCloudSheetSigRef.current[sheet.partyId] = sig;
-          // NOTE: Do NOT clear adminExplicitlyDeletedSellerRowsRef here while Admin's own delete/edit
-          // push is still pending — otherwise an unrelated remote save resurrects rows Admin just deleted!
-          // Deletion marks are cleared ONLY after Admin's Firestore push confirms!
+          // NOTE: Do NOT clear adminExplicitlyDeletedSellerRowsRef here — tombstones stay alive for 120s
+          // so delayed saves from Seller/Master phones can NEVER resurrect rows Admin just deleted/edited!
           changedRemoteSheets.push({
             sheet,
             effectiveSellerName: sheet.partyName.trim(),
@@ -2285,17 +2306,19 @@ export default function App() {
           });
         } else if (
           sheet.updatedByUid === adminUid &&
-          lastPushed !== undefined &&
+          !isStaleOwnAdminPushEcho &&
+          prevSig !== undefined &&
           sig !== lastPushed &&
           sig !== prevSig
         ) {
-          // Updated via Admin Preview on a direct Seller — sync live back to Admin ledger
+          // Updated via Admin Preview on a direct Seller/Master — sync live back to Admin ledger
           lastCloudSheetSigRef.current[sheet.partyId] = sig;
           changedRemoteSheets.push({
             sheet,
             effectiveSellerName: sheet.partyName.trim(),
             rootMasterName: '',
             isSubSheet: false,
+            isFromAdminPreview: true,
           });
         } else if (prevSig === undefined) {
           lastCloudSheetSigRef.current[sheet.partyId] = sig;
@@ -2353,6 +2376,50 @@ export default function App() {
 
     if (changedRemoteSheets.length === 0) return;
 
+    const nowMergePartyMs = Date.now();
+    const isPartyRowDeletedTombstone = (
+      isSub: boolean,
+      partyId: string,
+      sid: SessionId,
+      rawId: string
+    ): boolean => {
+      const map = isSub
+        ? adminExplicitlyDeletedSubRowsRef.current
+        : adminExplicitlyDeletedSellerRowsRef.current;
+      const k = `${partyId}::${sid}::${rawId}`;
+      const ts = map.get(k);
+      if (ts === undefined) return false;
+      if (adminPendingRemoteMutationPartiesRef.current.has(partyId) || nowMergePartyMs - ts < 120_000) {
+        return true;
+      }
+      map.delete(k);
+      return false;
+    };
+    const getActivePartyEditOverride = (
+      kind: 'seller' | 'sub',
+      partyId: string,
+      sid: SessionId,
+      rawId: string
+    ): TicketEntryRow | undefined => {
+      const k = `${kind}::${partyId}::${sid}::${rawId}`;
+      const entry = adminEditedRemoteRowsRef.current.get(k);
+      if (!entry) return undefined;
+      if (adminPendingRemoteMutationPartiesRef.current.has(partyId) || nowMergePartyMs - entry.ts < 120_000) {
+        return entry.row;
+      }
+      adminEditedRemoteRowsRef.current.delete(k);
+      return undefined;
+    };
+    const rowsDifferContent = (a: TicketEntryRow, b: TicketEntryRow): boolean =>
+      (a.name || '').trim().toUpperCase() !== (b.name || '').trim().toUpperCase() ||
+      (a.item || '').trim().toUpperCase() !== (b.item || '').trim().toUpperCase() ||
+      (a.start || '').trim() !== (b.start || '').trim() ||
+      (a.end || '').trim() !== (b.end || '').trim() ||
+      (a.qtyOverride || '').trim() !== (b.qtyOverride || '').trim() ||
+      (a.rangeOverride || '').trim() !== (b.rangeOverride || '').trim();
+
+    const bouncedPartyIds = new Set<string>();
+
     setState((prev) => {
       const nextEntries: Record<SessionId, TicketEntryRow[]> = {
         '1PM': [...prev.entries['1PM']],
@@ -2361,7 +2428,7 @@ export default function App() {
       };
 
       for (const item of changedRemoteSheets) {
-        const { sheet, effectiveSellerName, isSubSheet } = item;
+        const { sheet, effectiveSellerName, isSubSheet, isFromAdminPreview } = item;
         const targetUpper = effectiveSellerName.toUpperCase();
         if (!targetUpper) continue;
 
@@ -2388,10 +2455,17 @@ export default function App() {
             const taggedIncoming: TicketEntryRow[] = [];
             for (const r of sanitizedIncoming) {
               const rawId = r.id.startsWith(subPrefix) ? r.id.slice(subPrefix.length) : r.id;
-              const delKey = `${sheet.partyId}::${sid}::${rawId}`;
-              if (adminExplicitlyDeletedSubRowsRef.current.has(delKey)) continue;
-              const pendingEdit = adminEditedRemoteRowsRef.current.get(`sub::${delKey}`);
+              if (!isFromAdminPreview && isPartyRowDeletedTombstone(true, sheet.partyId, sid, rawId)) {
+                bouncedPartyIds.add(sheet.partyId);
+                continue;
+              }
+              const pendingEdit = isFromAdminPreview
+                ? undefined
+                : getActivePartyEditOverride('sub', sheet.partyId, sid, rawId);
               if (pendingEdit) {
+                if (rowsDifferContent(pendingEdit, r)) {
+                  bouncedPartyIds.add(sheet.partyId);
+                }
                 taggedIncoming.push({
                   ...pendingEdit,
                   id: `${subPrefix}${rawId}`,
@@ -2409,10 +2483,18 @@ export default function App() {
 
           // Direct Seller / Master Sheet:
           // Partition incoming rows into Seller's own phone entries vs Admin's echoed admin:: rows.
-          // NEVER delete Admin's manually entered or pasted rows when Master/Seller enters data!
+          // NEVER delete Admin's manually entered or pasted rows when Master/Seller enters data,
+          // EXCEPT when Main Admin explicitly edited/deleted them inside Admin Preview!
           const incomingAdminRows = sanitizedIncoming.filter((r) => r.id.startsWith('admin::'));
           const incomingSellerRows = sanitizedIncoming.filter((r) => !r.id.startsWith('admin::'));
           const incomingSellerRawIds = new Set(incomingSellerRows.map((r) => r.id));
+          const incomingAdminByRawId = new Map<string, TicketEntryRow>();
+          for (const r of incomingAdminRows) {
+            const rawAdminId = r.id.slice('admin::'.length);
+            if (rawAdminId && !rawAdminId.startsWith('agent::')) {
+              incomingAdminByRawId.set(rawAdminId, r);
+            }
+          }
 
           const kept: TicketEntryRow[] = [];
           const keptIds = new Set<string>();
@@ -2429,6 +2511,32 @@ export default function App() {
               incomingSellerRawIds.has(row.id);
 
             if (!isOldTaggedSellerRow && !isLegacyMatchingSellerRow) {
+              const isOwnAdminRowForTarget =
+                isFromAdminPreview &&
+                !row.id.startsWith('sub::') &&
+                !row.id.startsWith('seller::') &&
+                !row.id.startsWith('agent::') &&
+                resolved[i].trim().toUpperCase() === targetUpper;
+              if (isOwnAdminRowForTarget) {
+                const rawKey = row.id.startsWith('admin::')
+                  ? row.id.slice('admin::'.length)
+                  : row.id;
+                const updatedFromPreview = incomingAdminByRawId.get(rawKey);
+                if (!updatedFromPreview) {
+                  // Admin deleted this admin:: row inside Admin Preview — honor deletion!
+                  continue;
+                }
+                const patched = {
+                  ...updatedFromPreview,
+                  id: row.id,
+                  name: effectiveSellerName,
+                };
+                kept.push(patched);
+                keptIds.add(patched.id);
+                keptIds.add(rawKey);
+                incomingAdminByRawId.delete(rawKey);
+                continue;
+              }
               const preserved = row.name.trim() ? row : { ...row, name: resolved[i] };
               kept.push(preserved);
               keptIds.add(preserved.id);
@@ -2461,10 +2569,17 @@ export default function App() {
           const taggedSellerRows: TicketEntryRow[] = [];
           for (const r of incomingSellerRows) {
             const rawId = r.id.startsWith(sellerPrefix) ? r.id.slice(sellerPrefix.length) : r.id;
-            const delKey = `${sheet.partyId}::${sid}::${rawId}`;
-            if (adminExplicitlyDeletedSellerRowsRef.current.has(delKey)) continue;
-            const pendingEdit = adminEditedRemoteRowsRef.current.get(`seller::${delKey}`);
+            if (!isFromAdminPreview && isPartyRowDeletedTombstone(false, sheet.partyId, sid, rawId)) {
+              bouncedPartyIds.add(sheet.partyId);
+              continue;
+            }
+            const pendingEdit = isFromAdminPreview
+              ? undefined
+              : getActivePartyEditOverride('seller', sheet.partyId, sid, rawId);
             if (pendingEdit) {
+              if (rowsDifferContent(pendingEdit, r)) {
+                bouncedPartyIds.add(sheet.partyId);
+              }
               taggedSellerRows.push({
                 ...pendingEdit,
                 id: `${sellerPrefix}${rawId}`,
@@ -2489,19 +2604,26 @@ export default function App() {
         mergeSession('8PM', sheet.entries8PM || []);
       }
 
+      if (bouncedPartyIds.size > 0) {
+        for (const pid of bouncedPartyIds) {
+          adminPendingRemoteMutationPartiesRef.current.add(pid);
+        }
+      }
+
       return {
         ...prev,
         entries: nextEntries,
       };
     });
 
-    if (partiesNeedingArchivePurge.size > 0) {
-      const pids = Array.from(partiesNeedingArchivePurge);
+    const allPartiesToFlush = new Set<string>([...partiesNeedingArchivePurge, ...bouncedPartyIds]);
+    if (allPartiesToFlush.size > 0) {
+      const pids = Array.from(allPartiesToFlush);
       window.setTimeout(() => {
         for (const pid of pids) {
           flushPartySheetSyncNowRef.current?.(pid);
         }
-      }, 120);
+      }, 150);
     }
 
     if (!isInitialHydration) {
@@ -2645,10 +2767,16 @@ export default function App() {
 
       const prevSig = lastCloudAgentSheetSigRef.current[sheet.agentId];
       const lastPushed = lastAdminAgentPushSigRef.current[sheet.agentId];
+      const isStaleOwnAdminAgentEcho =
+        sheet.updatedByUid === adminUid &&
+        (Boolean(recentAdminAgentPushSigsRef.current[sheet.agentId]?.has(sig)) ||
+          Boolean(inFlightAgentPushSigRef.current[sheet.agentId]) ||
+          agentPushTimersRef.current[sheet.agentId] !== undefined ||
+          adminPendingRemoteMutationAgentsRef.current.has(sheet.agentId));
       if (sheet.updatedByUid !== adminUid && sig !== prevSig) {
         lastCloudAgentSheetSigRef.current[sheet.agentId] = sig;
-        // NOTE: Do NOT clear adminExplicitlyDeletedAgentRowsRef here — wait until Admin's own
-        // Firestore push confirms so concurrent Share Admin edits can NEVER resurrect rows Admin deleted!
+        // NOTE: Do NOT clear adminExplicitlyDeletedAgentRowsRef here — tombstones stay alive for 120s
+        // so concurrent Share Admin edits can NEVER resurrect rows Admin deleted!
         changedAgentSheets.push({
           ...sheet,
           entries1PM: filtered1,
@@ -2657,6 +2785,7 @@ export default function App() {
         });
       } else if (
         sheet.updatedByUid === adminUid &&
+        !isStaleOwnAdminAgentEcho &&
         prevSig !== undefined &&
         sig !== lastPushed &&
         sig !== prevSig
@@ -2735,6 +2864,28 @@ export default function App() {
       return false;
     };
 
+    const getActiveAgentEditOverride = (
+      agentId: string,
+      sid: SessionId,
+      rawId: string
+    ): TicketEntryRow | undefined => {
+      const k = `${agentId}::${sid}::${rawId}`;
+      const entry = adminEditedAgentRowsRef.current.get(k);
+      if (!entry) return undefined;
+      if (adminPendingRemoteMutationAgentsRef.current.has(agentId) || nowMergeMs - entry.ts < 120_000) {
+        return entry.row;
+      }
+      adminEditedAgentRowsRef.current.delete(k);
+      return undefined;
+    };
+    const agentRowsDiffer = (a: TicketEntryRow, b: TicketEntryRow): boolean =>
+      (a.name || '').trim().toUpperCase() !== (b.name || '').trim().toUpperCase() ||
+      (a.item || '').trim().toUpperCase() !== (b.item || '').trim().toUpperCase() ||
+      (a.start || '').trim() !== (b.start || '').trim() ||
+      (a.end || '').trim() !== (b.end || '').trim() ||
+      (a.qtyOverride || '').trim() !== (b.qtyOverride || '').trim() ||
+      (a.rangeOverride || '').trim() !== (b.rangeOverride || '').trim();
+
     const bouncedDeletedAgentIds = new Set<string>();
 
     setState((prev) => {
@@ -2745,6 +2896,7 @@ export default function App() {
       };
 
       for (const sheet of changedAgentSheets) {
+        const isFromAdminAgentPreview = sheet.updatedByUid === adminUid;
         const agentPrefix = `agent::${sheet.agentId}::`;
         const mergeAgentSession = (sid: SessionId, incomingRows: TicketEntryRow[]) => {
           const current = nextEntries[sid];
@@ -2754,7 +2906,7 @@ export default function App() {
             undefined,
             AGENT_SHEET_MAX_ROWS
           ).filter((r) => {
-            if (isAgentRowDeletedTombstone(sheet.agentId, sid, r.id)) {
+            if (!isFromAdminAgentPreview && isAgentRowDeletedTombstone(sheet.agentId, sid, r.id)) {
               bouncedDeletedAgentIds.add(sheet.agentId);
               return false;
             }
@@ -2774,8 +2926,14 @@ export default function App() {
 
           const taggedIncoming = sanitizedIncoming.map((r, idx) => {
             const rawId = r.id.startsWith(agentPrefix) ? r.id.slice(agentPrefix.length) : r.id;
-            const pendingEdit = adminEditedAgentRowsRef.current.get(`${sheet.agentId}::${sid}::${rawId}`);
+            const pendingEdit = isFromAdminAgentPreview
+              ? undefined
+              : getActiveAgentEditOverride(sheet.agentId, sid, rawId);
             if (pendingEdit) {
+              const incomingWithName = { ...r, name: r.name.trim() ? r.name : agentResolved[idx] || '' };
+              if (agentRowsDiffer(pendingEdit, incomingWithName)) {
+                bouncedDeletedAgentIds.add(sheet.agentId);
+              }
               return {
                 ...pendingEdit,
                 id: `${agentPrefix}${rawId}`,
@@ -2807,6 +2965,15 @@ export default function App() {
         entries: nextEntries,
       };
     });
+
+    if (bouncedDeletedAgentIds.size > 0) {
+      const bouncedIds = Array.from(bouncedDeletedAgentIds);
+      window.setTimeout(() => {
+        for (const aid of bouncedIds) {
+          flushAgentSheetSyncNowRef.current?.(aid);
+        }
+      }, 150);
+    }
 
     if (!isInitialHydration) {
       const names = changedAgentSheets
@@ -2976,9 +3143,9 @@ export default function App() {
           scrubbedPartyIds.add(parsed.partyId);
           const delKey = `${parsed.partyId}::${sid}::${parsed.rawId}`;
           if (parsed.kind === 'sub') {
-            adminExplicitlyDeletedSubRowsRef.current.add(delKey);
+            adminExplicitlyDeletedSubRowsRef.current.set(delKey, Date.now());
           } else {
-            adminExplicitlyDeletedSellerRowsRef.current.add(delKey);
+            adminExplicitlyDeletedSellerRowsRef.current.set(delKey, Date.now());
           }
           continue;
         }
@@ -4506,10 +4673,19 @@ export default function App() {
       const existingNames = new Set(nextSellers.map((s) => s.name.trim().toUpperCase()));
       const restoredFromCloud: Seller[] = [];
 
+      const nowSellerHydrateMs = Date.now();
       for (const party of directParties) {
         const upperName = party.name.trim().toUpperCase();
         if (!upperName) continue;
         if (existingIds.has(party.partyId) || existingNames.has(upperName)) continue;
+        const delByIdTs = adminDeletedSellerKeysRef.current.get(party.partyId);
+        const delByNameTs = adminDeletedSellerKeysRef.current.get(upperName);
+        if (
+          (delByIdTs !== undefined && nowSellerHydrateMs - delByIdTs < 120_000) ||
+          (delByNameTs !== undefined && nowSellerHydrateMs - delByNameTs < 120_000)
+        ) {
+          continue;
+        }
         const priv = privByPartyId.get(party.partyId);
         restoredFromCloud.push({
           id: party.partyId,
@@ -5001,9 +5177,12 @@ export default function App() {
             (remoteSheet.entries6PM?.length || 0) > 0 ||
             (remoteSheet.entries8PM?.length || 0) > 0)
       );
-      // Only skip explicitly paused sellers when remote has no rows to clear;
-      // ALWAYS sync Admin's entered/pasted rows for active sellers even before first phone claim!
-      if (party.active === false && !remoteHasExistingRows) return;
+      const isAuthoritativeAdminPartyMutation = adminPendingRemoteMutationPartiesRef.current.has(
+        party.partyId
+      );
+      // Only skip explicitly paused sellers when remote has no rows to clear and Admin has no explicit edit/delete;
+      // ALWAYS sync Admin's entered/edited/deleted rows even on paused sellers!
+      if (party.active === false && !remoteHasExistingRows && !isAuthoritativeAdminPartyMutation) return;
 
       const partyUpper = party.name.trim().toUpperCase();
       const sliced: Record<SessionId, TicketEntryRow[]> = { '1PM': [], '6PM': [], '8PM': [] };
@@ -5079,6 +5258,7 @@ export default function App() {
         const remoteSigNow = serializeFullSheetCanonical(rem1, rem6, rem8);
         if (
           !isRemoteClosedArchivedDate &&
+          !isAuthoritativeAdminPartyMutation &&
           remoteSheet.updatedByUid !== adminUid &&
           lastCloudSheetSigRef.current[party.partyId] !== remoteSigNow
         ) {
@@ -5108,6 +5288,13 @@ export default function App() {
         }
         lastCloudSheetSigRef.current[party.partyId] = sig;
         lastAdminPushSigRef.current[party.partyId] = sig;
+        const partySigSet = recentAdminPartyPushSigsRef.current[party.partyId] || new Set<string>();
+        partySigSet.add(sig);
+        if (partySigSet.size > 15) {
+          const oldest = partySigSet.values().next().value;
+          if (oldest !== undefined) partySigSet.delete(oldest);
+        }
+        recentAdminPartyPushSigsRef.current[party.partyId] = partySigSet;
         inFlightPartyPushSigRef.current[party.partyId] = sig;
         delete partyLastQueuedSigRef.current[party.partyId];
         lastSheetPushFlushAtRef.current = Date.now();
@@ -5123,18 +5310,11 @@ export default function App() {
         )
           .then(() => {
             delete partyPushRetryCountRef.current[party.partyId];
-            adminPendingRemoteMutationPartiesRef.current.delete(party.partyId);
-            const prefix = `${party.partyId}::`;
-            for (const key of Array.from(adminExplicitlyDeletedSellerRowsRef.current)) {
-              if (key.startsWith(prefix)) {
-                adminExplicitlyDeletedSellerRowsRef.current.delete(key);
-              }
-            }
-            const editPrefix = `seller::${party.partyId}::`;
-            for (const key of Array.from(adminEditedRemoteRowsRef.current.keys())) {
-              if (key.startsWith(editPrefix)) {
-                adminEditedRemoteRowsRef.current.delete(key);
-              }
+            // Only clear pending flag if Admin didn't queue a newer edit/delete while this push was in flight!
+            // Keep adminExplicitlyDeletedSellerRowsRef & adminEditedRemoteRowsRef alive for 120s TTL
+            // so delayed saves from Seller/Master phones or stale echoes can NEVER revert Admin's change!
+            if (partyPushTimersRef.current[party.partyId] === undefined) {
+              adminPendingRemoteMutationPartiesRef.current.delete(party.partyId);
             }
           })
           .catch(() => {
@@ -5158,6 +5338,13 @@ export default function App() {
       } else if (localHasRows) {
         lastCloudSheetSigRef.current[party.partyId] = sig;
         lastAdminPushSigRef.current[party.partyId] = sig;
+        const partySigSet = recentAdminPartyPushSigsRef.current[party.partyId] || new Set<string>();
+        partySigSet.add(sig);
+        if (partySigSet.size > 15) {
+          const oldest = partySigSet.values().next().value;
+          if (oldest !== undefined) partySigSet.delete(oldest);
+        }
+        recentAdminPartyPushSigsRef.current[party.partyId] = partySigSet;
         inFlightPartyPushSigRef.current[party.partyId] = sig;
         delete partyLastQueuedSigRef.current[party.partyId];
         lastSheetPushFlushAtRef.current = Date.now();
@@ -5243,9 +5430,10 @@ export default function App() {
             (remoteSheet.entries6PM?.length || 0) > 0 ||
             (remoteSheet.entries8PM?.length || 0) > 0)
       );
-      // Skip empty sellers cleanly (0 writes); only push to paused sellers when clearing old rows.
+      const hasAdminRemoteMutation = adminPendingRemoteMutationPartiesRef.current.has(party.partyId);
+      // Skip empty sellers cleanly (0 writes); allow pushing to paused sellers when clearing old rows or Admin explicitly edited/deleted.
       if (!localHasRows && !remoteHasAny) continue;
-      if (party.active === false && !remoteHasAny) continue;
+      if (party.active === false && !remoteHasAny && !hasAdminRemoteMutation) continue;
       if (inFlightPartyPushSigRef.current[party.partyId] === sig) continue;
 
       let needsPush = false;
@@ -5255,9 +5443,11 @@ export default function App() {
         const rem6 = sanitizeSheetEntriesForCloud(remoteSheet.entries6PM || [], party.name);
         const rem8 = sanitizeSheetEntriesForCloud(remoteSheet.entries8PM || [], party.name);
         const remoteSigNow = serializeFullSheetCanonical(rem1, rem6, rem8);
-        // SAFETY SHIELD: wait for Admin's live merge listener to absorb newly arrived Seller edits first
+        // SAFETY SHIELD: wait for Admin's live merge listener to absorb newly arrived Seller edits first,
+        // EXCEPT when Main Admin explicitly edited/deleted this party's rows (Admin always wins!).
         if (
           !isRemoteClosedArchivedDate &&
+          !hasAdminRemoteMutation &&
           remoteSheet.updatedByUid !== adminUid &&
           lastCloudSheetSigRef.current[party.partyId] !== remoteSigNow
         ) {
@@ -5304,11 +5494,10 @@ export default function App() {
       }
       partyLastQueuedSigRef.current[party.partyId] = queuedKey;
 
-      // Smart quota-saving coalescing debounce — but push FAST (~1.5s) whenever Main Admin
+      // Smart quota-saving coalescing debounce — but push FAST (~1.2s) whenever Main Admin
       // explicitly edited or deleted a Master/Seller's remote row so Admin's change wins immediately!
-      const hasAdminRemoteMutation = adminPendingRemoteMutationPartiesRef.current.has(party.partyId);
       const partyDebounceMs = hasAdminRemoteMutation
-        ? 2000
+        ? 1200
         : partyRowCount > 350
           ? 120000
           : partyRowCount > 150
@@ -5389,6 +5578,13 @@ export default function App() {
       const effName = (rootMaster?.name || subParty.name).trim();
       const prevMergedSig = subSheetMergedSigRef.current[subParty.partyId];
       subSheetMergedSigRef.current[subParty.partyId] = `${effName.toUpperCase()}::${sig}`;
+      const subSigSet = recentAdminSubPushSigsRef.current[subParty.partyId] || new Set<string>();
+      subSigSet.add(sig);
+      if (subSigSet.size > 15) {
+        const oldest = subSigSet.values().next().value;
+        if (oldest !== undefined) subSigSet.delete(oldest);
+      }
+      recentAdminSubPushSigsRef.current[subParty.partyId] = subSigSet;
       inFlightSubPartyPushSigRef.current[subParty.partyId] = sig;
       delete subPartyLastQueuedSigRef.current[subParty.partyId];
       const subPushDate =
@@ -5406,18 +5602,10 @@ export default function App() {
         changedSessions
       )
         .then(() => {
-          adminPendingRemoteMutationPartiesRef.current.delete(subParty.partyId);
-          const delPrefix = `${subParty.partyId}::`;
-          for (const key of Array.from(adminExplicitlyDeletedSubRowsRef.current)) {
-            if (key.startsWith(delPrefix)) {
-              adminExplicitlyDeletedSubRowsRef.current.delete(key);
-            }
-          }
-          const editPrefix = `sub::${subParty.partyId}::`;
-          for (const key of Array.from(adminEditedRemoteRowsRef.current.keys())) {
-            if (key.startsWith(editPrefix)) {
-              adminEditedRemoteRowsRef.current.delete(key);
-            }
+          // Only clear pending flag if no newer sub-party edit/delete was queued during flight.
+          // Keep tombstones & edited rows alive for 120s TTL to defeat delayed Sub-Seller phone echoes!
+          if (subPartyPushTimersRef.current[subParty.partyId] === undefined) {
+            adminPendingRemoteMutationPartiesRef.current.delete(subParty.partyId);
           }
         })
         .catch(() => {
@@ -5493,7 +5681,7 @@ export default function App() {
       subPartyLastQueuedSigRef.current[subParty.partyId] = subSig;
       subPartyPushTimersRef.current[subParty.partyId] = window.setTimeout(() => {
         pushSingleSubPartyNow(subParty.partyId);
-      }, 1500);
+      }, 1000);
     }
 
     const flushAllPendingOnLeave = (forceAll: boolean) => {
@@ -5733,6 +5921,13 @@ export default function App() {
         if (changedSessions.length > 0) {
           lastCloudAgentSheetSigRef.current[agent.agentId] = outSig;
           lastAdminAgentPushSigRef.current[agent.agentId] = outSig;
+          const agSigSet = recentAdminAgentPushSigsRef.current[agent.agentId] || new Set<string>();
+          agSigSet.add(outSig);
+          if (agSigSet.size > 15) {
+            const oldest = agSigSet.values().next().value;
+            if (oldest !== undefined) agSigSet.delete(oldest);
+          }
+          recentAdminAgentPushSigsRef.current[agent.agentId] = agSigSet;
         }
         delete agentLastQueuedSigRef.current[agent.agentId];
         void pushAdminAgentSheetSyncCloud(
@@ -5755,13 +5950,12 @@ export default function App() {
               delete inFlightAgentPushSigRef.current[agent.agentId];
             }
             agentPushRetryCountRef.current[agent.agentId] = 0;
-            adminPendingRemoteMutationAgentsRef.current.delete(agent.agentId);
-            // Keep adminExplicitlyDeletedAgentRowsRef tombstones alive for 120s (TTL pruned in live merge)
-            // so a delayed/in-flight save from Share Admin's phone can NEVER resurrect Admin-cleared rows!
-            const pfx = `${agent.agentId}::`;
-            for (const k of Array.from(adminEditedAgentRowsRef.current.keys())) {
-              if (k.startsWith(pfx)) adminEditedAgentRowsRef.current.delete(k);
+            if (agentPushTimersRef.current[agent.agentId] === undefined) {
+              adminPendingRemoteMutationAgentsRef.current.delete(agent.agentId);
             }
+            // Keep BOTH adminExplicitlyDeletedAgentRowsRef AND adminEditedAgentRowsRef alive for 120s
+            // (TTL pruned in live merge) so a delayed/in-flight save from Share Admin's phone can NEVER
+            // resurrect Admin-cleared rows OR revert Admin-edited rows!
           })
           .catch((err) => {
             if (inFlightAgentPushSigRef.current[agent.agentId] === effectiveOutSig) {
@@ -5859,15 +6053,15 @@ export default function App() {
             filterRemoteAgentRowsByArchive(agent.agentId, rem6, currPriorArchivedAgentIds).hadArchived ||
             filterRemoteAgentRowsByArchive(agent.agentId, rem8, currPriorArchivedAgentIds).hadArchived)
       );
-      if (!agent.active && !isRemoteOlderDate && !hasPriorArchivedRemoteRows) continue;
+      const hasAdminAgentMutation =
+        adminPendingRemoteMutationAgentsRef.current.has(agent.agentId) ||
+        hasPriorArchivedRemoteRows;
+      // Always allow Main Admin's explicit edits/deletes even on paused Share Admins!
+      if (!agent.active && !isRemoteOlderDate && !hasAdminAgentMutation) continue;
       const sliced = extractAgentSlice(agent.agentId, currState.entries, currPriorArchivedAgentIds);
       const sig = isRemoteOlderDate
         ? serializeFullSheetCanonical([], [], [])
         : serializeFullSheetCanonical(sliced['1PM'], sliced['6PM'], sliced['8PM']);
-
-      const hasAdminAgentMutation =
-        adminPendingRemoteMutationAgentsRef.current.has(agent.agentId) ||
-        hasPriorArchivedRemoteRows;
       let needsPush = false;
       if (remoteSheet) {
         const rowsChanged =
@@ -5905,7 +6099,7 @@ export default function App() {
         isRemoteOlderDate || hasPriorArchivedRemoteRows
           ? 300
           : hasAdminAgentMutation
-            ? 1500
+            ? 1000
             : agentRowCount > 200
               ? 65000
               : agentRowCount > 60
@@ -9463,7 +9657,14 @@ export default function App() {
 
   const handleDeleteSeller = (sellerId: string) => {
     hasLocalSellerMutationRef.current = true;
+    const targetBefore = latestStateRef.current.sellers.find((s) => s.id === sellerId);
     const cloudParty = partiesBySellerId[sellerId];
+    const delTs = Date.now();
+    adminDeletedSellerKeysRef.current.set(sellerId, delTs);
+    if (cloudParty?.partyId) adminDeletedSellerKeysRef.current.set(cloudParty.partyId, delTs);
+    if (targetBefore?.name) {
+      adminDeletedSellerKeysRef.current.set(targetBefore.name.trim().toUpperCase(), delTs);
+    }
     if (cloudSession.kind === 'admin' && cloudParty) {
       void deleteSellerPartyCloud(cloudParty).catch(() => {});
     }
@@ -9514,6 +9715,7 @@ export default function App() {
       }
 
       // 1. Track explicit Admin deletions of Master/Seller (`seller::`), Sub-Seller (`sub::`), and Share Admin (`agent::`) rows
+      const nowMutMs = Date.now();
       for (const [id, r] of beforeById.entries()) {
         if (afterById.has(id)) continue;
         if (r.id.startsWith('seller::')) {
@@ -9523,7 +9725,7 @@ export default function App() {
             const partyId = rest.slice(0, sepIdx);
             const rawId = rest.slice(sepIdx + 2);
             if (rawId) {
-              adminExplicitlyDeletedSellerRowsRef.current.add(`${partyId}::${sessionId}::${rawId}`);
+              adminExplicitlyDeletedSellerRowsRef.current.set(`${partyId}::${sessionId}::${rawId}`, nowMutMs);
               adminEditedRemoteRowsRef.current.delete(`seller::${partyId}::${sessionId}::${rawId}`);
               adminPendingRemoteMutationPartiesRef.current.add(partyId);
             }
@@ -9535,7 +9737,7 @@ export default function App() {
             const subPartyId = rest.slice(0, sepIdx);
             const rawId = rest.slice(sepIdx + 2);
             if (rawId) {
-              adminExplicitlyDeletedSubRowsRef.current.add(`${subPartyId}::${sessionId}::${rawId}`);
+              adminExplicitlyDeletedSubRowsRef.current.set(`${subPartyId}::${sessionId}::${rawId}`, nowMutMs);
               adminEditedRemoteRowsRef.current.delete(`sub::${subPartyId}::${sessionId}::${rawId}`);
               adminPendingRemoteMutationPartiesRef.current.add(subPartyId);
             }
@@ -9549,7 +9751,7 @@ export default function App() {
             if (rawId) {
               adminExplicitlyDeletedAgentRowsRef.current.set(
                 `${agentId}::${sessionId}::${rawId}`,
-                Date.now()
+                nowMutMs
               );
               adminEditedAgentRowsRef.current.delete(`${agentId}::${sessionId}::${rawId}`);
               adminPendingRemoteMutationAgentsRef.current.add(agentId);
@@ -9578,7 +9780,10 @@ export default function App() {
             if (rawId) {
               adminExplicitlyDeletedSellerRowsRef.current.delete(`${partyId}::${sessionId}::${rawId}`);
               if (changed) {
-                adminEditedRemoteRowsRef.current.set(`seller::${partyId}::${sessionId}::${rawId}`, { ...r });
+                adminEditedRemoteRowsRef.current.set(`seller::${partyId}::${sessionId}::${rawId}`, {
+                  row: { ...r },
+                  ts: nowMutMs,
+                });
                 adminPendingRemoteMutationPartiesRef.current.add(partyId);
               }
             }
@@ -9592,7 +9797,10 @@ export default function App() {
             if (rawId) {
               adminExplicitlyDeletedSubRowsRef.current.delete(`${subPartyId}::${sessionId}::${rawId}`);
               if (changed) {
-                adminEditedRemoteRowsRef.current.set(`sub::${subPartyId}::${sessionId}::${rawId}`, { ...r });
+                adminEditedRemoteRowsRef.current.set(`sub::${subPartyId}::${sessionId}::${rawId}`, {
+                  row: { ...r },
+                  ts: nowMutMs,
+                });
                 adminPendingRemoteMutationPartiesRef.current.add(subPartyId);
               }
             }
@@ -9606,7 +9814,10 @@ export default function App() {
             if (rawId) {
               adminExplicitlyDeletedAgentRowsRef.current.delete(`${agentId}::${sessionId}::${rawId}`);
               if (changed) {
-                adminEditedAgentRowsRef.current.set(`${agentId}::${sessionId}::${rawId}`, { ...r });
+                adminEditedAgentRowsRef.current.set(`${agentId}::${sessionId}::${rawId}`, {
+                  row: { ...r },
+                  ts: nowMutMs,
+                });
                 adminPendingRemoteMutationAgentsRef.current.add(agentId);
               }
             }
@@ -9976,6 +10187,7 @@ export default function App() {
         onSignOut={handleCloudSignOut}
         adminPreviewMode
         onExitAdminPreview={() => setAdminPreviewParty(null)}
+        onPreviewSubParty={(sub) => setAdminPreviewParty(sub)}
         announcement={publicAnnouncement}
       />
     );
@@ -10303,6 +10515,13 @@ export default function App() {
               config={state.config}
               mode="admin"
               defaultExpanded={false}
+              onEditChainRow={(subPartyId, sid, rawRowId, patch) =>
+                handleUpdateSessionRow(sid, `sub::${subPartyId}::${rawRowId}`, patch)
+              }
+              onDeleteChainRow={(subPartyId, sid, rawRowId) =>
+                handleDeleteSessionRow(sid, `sub::${subPartyId}::${rawRowId}`)
+              }
+              onPreviewChainParty={(party) => setAdminPreviewParty(party)}
             />
           )}
           <SessionSheetView
