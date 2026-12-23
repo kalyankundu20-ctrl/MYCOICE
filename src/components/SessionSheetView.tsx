@@ -3885,6 +3885,14 @@ export const SessionSheetView = memo(function SessionSheetView({
           computation={computation}
           agencyWhatsappNumber={agencyWhatsappNumber}
           onPreviewMessage={onPreviewMessage}
+          overLimitRowCount={overLimitRowCount}
+          isOverLimitFilterActive={statusFilter === 'overlimit'}
+          onToggleOverLimitFilter={() =>
+            setStatusFilter((prev) => (prev === 'overlimit' ? 'all' : 'overlimit'))
+          }
+          incrementalLimit={incrementalLimit}
+          onDispatchLimit={handleDispatchLimitClick}
+          onResetSentLimit={handleResetSentLimit}
         />
       )}
 
