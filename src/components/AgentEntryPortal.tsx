@@ -1119,36 +1119,28 @@ export function AgentEntryPortal({
       setSyncErrorMsg('');
 
       let timeoutHandle: number | null = null;
-      let relayDelivered = false;
+      let relayDelivered = lastRelaySigRef.current === sig;
       try {
         const targetDate = entriesDateRef.current || currentAgency.date;
 
         // 1. INSTANT LIVE RELAY (0 Firestore Reads / 0 Firestore Writes):
-        // Delivers Share Admin's 1PM/6PM/8PM data to Main Admin in <500ms even when Firebase limit is 0!
-        const relayRes = await relayPushAgentSheet({
-          agencyId,
-          agentId: currentAgent.agentId,
-          accessKey: currentAgent.accessKey || '',
-          date: targetDate,
-          entries1PM: clean1,
-          entries6PM: clean6,
-          entries8PM: clean8,
-          changedSessions: effectiveTargetSessions,
-        });
-        if (mySaveToken !== saveTokenRef.current) return;
-        if (relayRes.paused && !adminPreviewMode) {
-          setRevokedReason('Admin ne aapka Share Admin link pause kar diya hai.');
-          return;
-        }
-        if (relayRes.ok) {
-          relayDelivered = true;
-          lastRelaySigRef.current = sig;
-        }
+        // Fire in parallel with Firestore when not already delivered by scheduleCloudSave's 80ms/350ms relay!
+        const relayPromise = relayDelivered
+          ? Promise.resolve<{ ok: boolean; paused?: boolean }>({ ok: true })
+          : relayPushAgentSheet({
+              agencyId,
+              agentId: currentAgent.agentId,
+              accessKey: currentAgent.accessKey || '',
+              date: targetDate,
+              entries1PM: clean1,
+              entries6PM: clean6,
+              entries8PM: clean8,
+              changedSessions: effectiveTargetSessions,
+            });
 
-        // 2. Permanent Firestore persistence when Firestore quota is available
-        if (!isFirestoreQuotaCooldownActive()) {
-          try {
-            await Promise.race([
+        // 2. Permanent Firestore persistence in parallel when Firestore quota is available
+        const firestorePromise: Promise<unknown> | null = !isFirestoreQuotaCooldownActive()
+          ? Promise.race([
               saveAgentOwnSheet(
                 uid,
                 agencyId,
@@ -1168,17 +1160,37 @@ export function AgentEntryPortal({
                   reject(new Error('Save timed out'));
                 }, 12000);
               }),
-            ]);
-          } catch (fsErr) {
-            if (isFirestoreQuotaExceededError(fsErr)) {
-              markFirestoreQuotaExceeded();
-            }
-            // If Instant Live Relay already delivered to Main Admin, DO NOT show an error!
-            if (!relayDelivered) {
-              throw fsErr;
-            }
+            ])
+          : null;
+
+        const [relayRes, fsResult] = await Promise.all([
+          relayPromise,
+          firestorePromise
+            ? firestorePromise
+                .then(() => ({ ok: true as const }))
+                .catch((fsErr) => ({ ok: false as const, err: fsErr }))
+            : Promise.resolve({ ok: false as const, err: null }),
+        ]);
+
+        if (mySaveToken !== saveTokenRef.current) return;
+        if (relayRes.paused && !adminPreviewMode) {
+          setRevokedReason('Admin ne aapka Share Admin link pause kar diya hai.');
+          return;
+        }
+        if (relayRes.ok) {
+          relayDelivered = true;
+          lastRelaySigRef.current = sig;
+        }
+
+        if (firestorePromise && !fsResult.ok && fsResult.err) {
+          if (isFirestoreQuotaExceededError(fsResult.err)) {
+            markFirestoreQuotaExceeded();
           }
-        } else if (!relayDelivered) {
+          // If Instant Live Relay already delivered to Main Admin, DO NOT show an error!
+          if (!relayDelivered) {
+            throw fsResult.err;
+          }
+        } else if (!firestorePromise && !relayDelivered) {
           throw new Error('Firebase limit full hai — Live Relay se reconnect ho raha hai.');
         }
 
@@ -1319,9 +1331,9 @@ export function AgentEntryPortal({
         firstPendingEditAtRef.current = nowMs;
       }
 
-      // 1. INSTANT LIVE RELAY PUSH (350ms on paste/add/delete, 750ms on typing — 0 Firestore Reads/Writes!)
-      // Ensures Main Admin sees Share Admin's 1PM/6PM/8PM data instantaneously EVEN WHEN Firestore limit is 0!
-      const relayDelayMs = instantDiscrete ? 350 : 750;
+      // 1. INSTANT LIVE RELAY PUSH (80ms on load/paste/add/delete, 350ms on inline typing — 0 Firestore Reads/Writes!)
+      // Ensures Main Admin sees Share Admin's 1PM/6PM/8PM data immediately EVEN WHEN Firestore limit is 0!
+      const relayDelayMs = instantDiscrete ? 80 : 350;
       relayPushTimerRef.current = window.setTimeout(() => {
         relayPushTimerRef.current = null;
         if (isFirestoreQuotaCooldownActive()) {
@@ -1340,6 +1352,7 @@ export function AgentEntryPortal({
         if (liveSig === lastRelaySigRef.current) return;
         const targetDate = entriesDateRef.current || curAgency.date;
         if (curAgency.date && targetDate && targetDate < curAgency.date) return;
+        const sentSessions = Array.from(pendingDirtySessionsRef.current);
         void relayPushAgentSheet({
           agencyId,
           agentId: curAgent.agentId,
@@ -1348,35 +1361,32 @@ export function AgentEntryPortal({
           entries1PM: r1,
           entries6PM: r6,
           entries8PM: r8,
-          changedSessions: Array.from(pendingDirtySessionsRef.current),
+          changedSessions: sentSessions.length > 0 ? sentSessions : [changedSessionId],
         }).then((res) => {
+          if (res.paused && !adminPreviewMode) {
+            setRevokedReason('Admin ne aapka Share Admin link pause kar diya hai.');
+            return;
+          }
           if (res.ok) {
             lastRelaySigRef.current = liveSig;
+            // Mark synced immediately once Live Relay delivers to Admin (Firestore backup still completes right behind it)
+            const latestNow = latestEntriesRef.current;
+            const latestSigNow = serializeSheetEntries(
+              sanitizeSheetEntriesForCloud(latestNow['1PM'], undefined, AGENT_SHEET_MAX_ROWS),
+              sanitizeSheetEntriesForCloud(latestNow['6PM'], undefined, AGENT_SHEET_MAX_ROWS),
+              sanitizeSheetEntriesForCloud(latestNow['8PM'], undefined, AGENT_SHEET_MAX_ROWS)
+            );
+            if (latestSigNow === liveSig) {
+              setSyncState('synced');
+            }
           }
         });
       }, relayDelayMs);
 
-      // 2. Background Firestore backup on adaptive low-quota schedule (only when Firestore quota is available)
+      // 2. Instant Firestore persistence (300ms for paste/load/add/delete/batch-edit, 1.2s for inline cell typing)
+      // Guarantees instant delivery to Main Admin even if Live Relay reconnects or on static-only deployments!
       if (!isFirestoreQuotaCooldownActive()) {
-        const totalFilledRows = clean1.length + clean6.length + clean8.length;
-        const elapsedSinceFirstEdit = nowMs - firstPendingEditAtRef.current;
-        const debounceMs = instantDiscrete
-          ? totalFilledRows > 300
-            ? 20000
-            : totalFilledRows > 150
-              ? 14000
-              : totalFilledRows > 50
-                ? 8000
-                : 3500
-          : elapsedSinceFirstEdit >= 75000
-            ? 3500
-            : totalFilledRows > 300
-              ? 60000
-              : totalFilledRows > 150
-                ? 45000
-                : totalFilledRows > 50
-                  ? 30000
-                  : 18000;
+        const debounceMs = instantDiscrete ? 300 : 1200;
         pendingSaveTimerRef.current = window.setTimeout(() => {
           pendingSaveTimerRef.current = null;
           void flushCloudSave(latestEntriesRef.current, changedSessionId);
@@ -1630,7 +1640,7 @@ export function AgentEntryPortal({
       if (!p) return row;
       return { ...row, ...p };
     });
-    commitSessionRows(sessionId, updated, false);
+    commitSessionRows(sessionId, updated, true);
   };
 
   const handleAddRows = (sessionId: SessionId, count: number) => {

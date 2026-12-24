@@ -2136,29 +2136,39 @@ export default function App() {
     };
   }, [adminSubKind, adminSubOwnerUid, authUserUid]);
 
-  // Helper: merge incoming agent sheets by newest timestamp so Firestore & Live Relay never regress each other
-  const mergeIncomingAdminAgentSheets = useCallback((incomingList: CloudAgentSheetDoc[]) => {
-    if (!Array.isArray(incomingList) || incomingList.length === 0) return;
-    const byId = new Map<string, CloudAgentSheetDoc>();
-    for (const existing of cloudAgentSheetsRef.current) {
-      byId.set(existing.agentId, existing);
-    }
-    let changed = false;
-    for (const inc of incomingList) {
-      const prev = byId.get(inc.agentId);
-      const incTs = getFirestoreTimestampMs(inc.updatedAt);
-      const prevTs = prev ? getFirestoreTimestampMs(prev.updatedAt) : 0;
-      if (!prev || incTs >= prevTs || incTs === 0) {
-        byId.set(inc.agentId, inc);
-        changed = true;
+  // Helper: merge incoming agent sheets so live relay pushes are NEVER dropped due to Firestore vs server clock skew
+  const mergeIncomingAdminAgentSheets = useCallback(
+    (incomingList: CloudAgentSheetDoc[], forceLive = false) => {
+      if (!Array.isArray(incomingList) || incomingList.length === 0) return;
+      const byId = new Map<string, CloudAgentSheetDoc>();
+      for (const existing of cloudAgentSheetsRef.current) {
+        byId.set(existing.agentId, existing);
       }
-    }
-    if (!changed) return;
-    const nextList = Array.from(byId.values());
-    agentSheetsSnapshotSeqRef.current += 1;
-    cloudAgentSheetsRef.current = nextList;
-    setCloudAgentSheets(nextList);
-  }, []);
+      let changed = false;
+      for (const inc of incomingList) {
+        const prev = byId.get(inc.agentId);
+        const incTs = getFirestoreTimestampMs(inc.updatedAt);
+        const prevTs = prev ? getFirestoreTimestampMs(prev.updatedAt) : 0;
+        const isOlderDate = Boolean(prev?.date && inc.date && inc.date < prev.date);
+        if (isOlderDate) continue;
+        if (forceLive) {
+          // Real-time push from Live Relay: always accept immediately and bump timestamp monotonically
+          const bumpedTs = Math.max(incTs, prevTs + 1, Date.now());
+          byId.set(inc.agentId, { ...inc, updatedAt: bumpedTs });
+          changed = true;
+        } else if (!prev || incTs >= prevTs || incTs === 0) {
+          byId.set(inc.agentId, inc);
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      const nextList = Array.from(byId.values());
+      agentSheetsSnapshotSeqRef.current += 1;
+      cloudAgentSheetsRef.current = nextList;
+      setCloudAgentSheets(nextList);
+    },
+    []
+  );
 
   // Attach live Firestore agentSheets listener ONLY when at least 1 active Share Admin exists (0 reads otherwise!)
   const hasActiveCloudAgents = useMemo(
@@ -2174,12 +2184,15 @@ export default function App() {
       return;
     }
     const unsubAgentSheets = subscribeAdminAgentSheets(adminSubOwnerUid, (agentSheets) => {
-      mergeIncomingAdminAgentSheets(agentSheets);
+      mergeIncomingAdminAgentSheets(agentSheets, false);
     });
     return () => {
       unsubAgentSheets();
     };
   }, [adminSubKind, adminSubOwnerUid, authUserUid, hasActiveCloudAgents, mergeIncomingAdminAgentSheets]);
+
+  const latestRelayRegistryPayloadRef = useRef<Parameters<typeof relaySyncAdminRegistry>[0] | null>(null);
+  const lastRelayRegistrySigRef = useRef<string>('');
 
   // Zero-Firestore Instant Live Relay for Main Admin <-> Share Admin:
   // Receives Share Admin 1PM/6PM/8PM entries instantaneously even when Firebase Read/Write quota is 0!
@@ -2188,16 +2201,30 @@ export default function App() {
     return connectAdminLiveRelay({
       agencyId: AGENCY_ID,
       onSheets: (relaySheets) => {
-        mergeIncomingAdminAgentSheets(relaySheets);
+        mergeIncomingAdminAgentSheets(relaySheets, false);
       },
       onSheetUpdate: (relaySheet) => {
-        mergeIncomingAdminAgentSheets([relaySheet]);
+        mergeIncomingAdminAgentSheets([relaySheet], true);
+      },
+      onConnectedChange: (connected) => {
+        if (connected && latestRelayRegistryPayloadRef.current) {
+          // Immediately re-register Share Admin roster after any server restart or reconnect
+          lastRelayRegistrySigRef.current = '';
+          const payload = latestRelayRegistryPayloadRef.current;
+          void relaySyncAdminRegistry(payload).then((res) => {
+            if (res?.ok) {
+              lastRelayRegistrySigRef.current = JSON.stringify(payload);
+              if (res.sheets.length > 0) {
+                mergeIncomingAdminAgentSheets(res.sheets, false);
+              }
+            }
+          });
+        }
       },
     });
   }, [adminSubKind, adminSubOwnerUid, authUserUid, mergeIncomingAdminAgentSheets]);
 
   // Keep Server Live Relay updated with Main Admin's current billing date, sellers, items, and Share Admin roster
-  const lastRelayRegistrySigRef = useRef<string>('');
   useEffect(() => {
     if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) return;
     const sellerNamesList = Array.from(
@@ -2228,6 +2255,7 @@ export default function App() {
       theme: resolveThemeOption(state.config.theme).id,
       agents: agentsRoster,
     };
+    latestRelayRegistryPayloadRef.current = payload;
     const sig = JSON.stringify(payload);
     if (sig === lastRelayRegistrySigRef.current) return;
     const timer = window.setTimeout(() => {
@@ -2235,11 +2263,11 @@ export default function App() {
         if (res?.ok) {
           lastRelayRegistrySigRef.current = sig;
           if (res.sheets.length > 0) {
-            mergeIncomingAdminAgentSheets(res.sheets);
+            mergeIncomingAdminAgentSheets(res.sheets, false);
           }
         }
       });
-    }, 400);
+    }, 150);
     return () => window.clearTimeout(timer);
   }, [
     adminSubKind,
@@ -6363,9 +6391,9 @@ export default function App() {
       const agentRowCount = sliced['1PM'].length + sliced['6PM'].length + sliced['8PM'].length;
       const agentDebounceMs =
         isRemoteOlderDate || hasPriorArchivedRemoteRows
-          ? 300
+          ? 200
           : hasAdminAgentMutation
-            ? 1000
+            ? 300
             : agentRowCount > 200
               ? 65000
               : agentRowCount > 60
