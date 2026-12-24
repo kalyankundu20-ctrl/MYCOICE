@@ -1383,10 +1383,10 @@ export function AgentEntryPortal({
         });
       }, relayDelayMs);
 
-      // 2. Instant Firestore persistence (300ms for paste/load/add/delete/batch-edit, 1.2s for inline cell typing)
+      // 2. Instant Firestore persistence (300ms for paste/load/add/delete/batch-edit, 900ms for inline cell typing)
       // Guarantees instant delivery to Main Admin even if Live Relay reconnects or on static-only deployments!
       if (!isFirestoreQuotaCooldownActive()) {
-        const debounceMs = instantDiscrete ? 300 : 1200;
+        const debounceMs = instantDiscrete ? 300 : 900;
         pendingSaveTimerRef.current = window.setTimeout(() => {
           pendingSaveTimerRef.current = null;
           void flushCloudSave(latestEntriesRef.current, changedSessionId);

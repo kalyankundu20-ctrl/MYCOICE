@@ -1536,24 +1536,8 @@ export function SellerPortalApp({
 
       setSyncState('saving');
 
-      // Ultra-Low-Quota Coalescing: batch rapid pastes & edits into 1 compact save
-      // (local boot cache saves instantaneously in 0ms; pagehide/unload still flushes immediately!).
-      const totalFilledRows = clean1.length + clean6.length + clean8.length;
-      const debounceMs = instantDiscrete
-        ? totalFilledRows > 300
-          ? 20000
-          : totalFilledRows > 150
-            ? 14000
-            : totalFilledRows > 50
-              ? 8000
-              : 3500
-        : totalFilledRows > 300
-          ? 60000
-          : totalFilledRows > 150
-            ? 45000
-            : totalFilledRows > 50
-              ? 30000
-              : 18000;
+      // Instant 1-second sync for Master & Seller entries (350ms for paste/load/add/delete, 1s for typing)
+      const debounceMs = instantDiscrete ? 350 : 1000;
 
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
@@ -1594,7 +1578,7 @@ export function SellerPortalApp({
       }
       if (!dirtyLocalRef.current) return;
       if (isFirestoreQuotaCooldownActive()) return;
-      if (!forceCloudFlush && Date.now() - lastCloudSaveAtRef.current < 60000) return;
+      if (!forceCloudFlush && Date.now() - lastCloudSaveAtRef.current < 1000) return;
       if (pendingSaveTimerRef.current !== null) {
         window.clearTimeout(pendingSaveTimerRef.current);
         pendingSaveTimerRef.current = null;

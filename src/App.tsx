@@ -28,6 +28,7 @@ import {
   type FirestoreDailyUsage,
   formatFirebaseAuthError,
   getFirestoreDailyUsage,
+  getFirestoreQuotaResetInfo,
   googleProvider,
   isFirestoreQuotaCooldownActive,
   isFirestoreQuotaExceededError,
@@ -120,6 +121,7 @@ import {
 import {
   connectAdminLiveRelay,
   relayBootstrapAgent,
+  relayFetchQuotaSummary,
   relayPushAdminAgentSheet,
   relaySyncAdminRegistry,
 } from './services/liveRelay';
@@ -2194,8 +2196,62 @@ export default function App() {
   const latestRelayRegistryPayloadRef = useRef<Parameters<typeof relaySyncAdminRegistry>[0] | null>(null);
   const lastRelayRegistrySigRef = useRef<string>('');
 
-  // Zero-Firestore Instant Live Relay for Main Admin <-> Share Admin:
-  // Receives Share Admin 1PM/6PM/8PM entries instantaneously even when Firebase Read/Write quota is 0!
+  const mergeCloudQuotaReports = useCallback((incoming: CloudQuotaUsageReport[]) => {
+    if (!Array.isArray(incoming) || incoming.length === 0) return;
+    const { quotaDatePst } = getFirestoreQuotaResetInfo();
+    setCloudQuotaReports((prev) => {
+      const byUid = new Map<string, CloudQuotaUsageReport>();
+      for (const r of prev) {
+        if (r && r.uid && r.quotaDatePst === quotaDatePst) {
+          byUid.set(r.uid, r);
+        }
+      }
+      const mergeMaps = <K extends string>(
+        a?: Partial<Record<K, number>>,
+        b?: Partial<Record<K, number>>
+      ): Partial<Record<K, number>> | undefined => {
+        if (!a && !b) return undefined;
+        const out: Partial<Record<K, number>> = {};
+        const keys = new Set<string>([...Object.keys(a || {}), ...Object.keys(b || {})]);
+        for (const k of keys) {
+          const val = Math.max(
+            Number((a as Record<string, number> | undefined)?.[k]) || 0,
+            Number((b as Record<string, number> | undefined)?.[k]) || 0
+          );
+          if (val > 0) out[k as K] = val;
+        }
+        return out;
+      };
+      for (const r of incoming) {
+        if (!r || !r.uid || r.quotaDatePst !== quotaDatePst) continue;
+        const existing = byUid.get(r.uid);
+        if (!existing) {
+          byUid.set(r.uid, r);
+          continue;
+        }
+        const newer = r.updatedAtMs >= existing.updatedAtMs ? r : existing;
+        byUid.set(r.uid, {
+          ...newer,
+          readUnits: Math.max(existing.readUnits, r.readUnits),
+          readOps: Math.max(existing.readOps, r.readOps),
+          writeUnits: Math.max(existing.writeUnits, r.writeUnits),
+          writeOps: Math.max(existing.writeOps, r.writeOps),
+          readsBySource: mergeMaps(existing.readsBySource, r.readsBySource),
+          bySource: mergeMaps(existing.bySource, r.bySource),
+          quotaExhausted: Boolean(existing.quotaExhausted || r.quotaExhausted),
+          quotaExhaustedReason:
+            r.quotaExhaustedReason && r.quotaExhaustedReason !== 'unknown'
+              ? r.quotaExhaustedReason
+              : existing.quotaExhaustedReason,
+          updatedAtMs: Math.max(existing.updatedAtMs, r.updatedAtMs),
+        });
+      }
+      return Array.from(byUid.values());
+    });
+  }, []);
+
+  // Zero-Firestore Instant Live Relay for Main Admin <-> Share Admin + Live Quota Stream:
+  // Receives Share Admin 1PM/6PM/8PM entries AND live multi-device quota usage instantaneously!
   useEffect(() => {
     if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) return;
     return connectAdminLiveRelay({
@@ -2205,6 +2261,12 @@ export default function App() {
       },
       onSheetUpdate: (relaySheet) => {
         mergeIncomingAdminAgentSheets([relaySheet], true);
+      },
+      onQuotaReports: (relayQuota) => {
+        mergeCloudQuotaReports(relayQuota);
+      },
+      onQuotaUpdate: (relayQuota) => {
+        mergeCloudQuotaReports([relayQuota]);
       },
       onConnectedChange: (connected) => {
         if (connected && latestRelayRegistryPayloadRef.current) {
@@ -2222,7 +2284,7 @@ export default function App() {
         }
       },
     });
-  }, [adminSubKind, adminSubOwnerUid, authUserUid, mergeIncomingAdminAgentSheets]);
+  }, [adminSubKind, adminSubOwnerUid, authUserUid, mergeIncomingAdminAgentSheets, mergeCloudQuotaReports]);
 
   // Keep Server Live Relay updated with Main Admin's current billing date, sellers, items, and Share Admin roster
   useEffect(() => {
@@ -2285,7 +2347,7 @@ export default function App() {
     mergeIncomingAdminAgentSheets,
   ]);
 
-  // Local usage monitor + frugal per-device reporter (no always-on 24/7 quotaUsage onSnapshot!)
+  // Local usage monitor + live relay + frugal Firestore per-device reporter
   useEffect(() => {
     if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) {
       setCloudQuotaReports([]);
@@ -2306,19 +2368,28 @@ export default function App() {
     };
   }, [adminSubKind, adminSubOwnerUid, authUserUid]);
 
-  // On-demand one-shot fetch of multi-device quota reports ONLY when SettingsDrawer opens or Refresh is tapped
+  // On-demand refresh of multi-device quota reports when SettingsDrawer opens or Refresh is tapped:
+  // Fetches BOTH zero-Firestore live relay summary (instant) + Firestore quotaUsage fallback in parallel!
   useEffect(() => {
     if (!settingsOpen || adminSubKind !== 'admin' || !adminSubOwnerUid) return;
     let cancelled = false;
-    void fetchAgencyQuotaUsageOnce(adminSubOwnerUid).then((reports) => {
-      if (!cancelled && reports !== null) {
-        setCloudQuotaReports(reports);
+    const { quotaDatePst } = getFirestoreQuotaResetInfo();
+    void Promise.all([
+      relayFetchQuotaSummary(AGENCY_ID, quotaDatePst),
+      fetchAgencyQuotaUsageOnce(adminSubOwnerUid),
+    ]).then(([relayReports, firestoreReports]) => {
+      if (cancelled) return;
+      const combined: CloudQuotaUsageReport[] = [];
+      if (Array.isArray(firestoreReports)) combined.push(...firestoreReports);
+      if (Array.isArray(relayReports)) combined.push(...relayReports);
+      if (combined.length > 0) {
+        mergeCloudQuotaReports(combined);
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [settingsOpen, adminSubKind, adminSubOwnerUid, quotaRefreshNonce]);
+  }, [settingsOpen, adminSubKind, adminSubOwnerUid, quotaRefreshNonce, mergeCloudQuotaReports]);
 
   // Refresh partyPrivate cache on demand when Admin opens the Seller IDs manager modal
   useEffect(() => {
@@ -4115,7 +4186,7 @@ export default function App() {
           }
           setCloudError(err instanceof Error ? err.message : 'Agency sync error');
         });
-    }, 10000);
+    }, 1000);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -4172,7 +4243,7 @@ export default function App() {
           persistAdminVaultMetaLocal(cloudSession.agencyId, cloudSession.ownerUid);
         })
         .catch(() => {});
-    }, 3500);
+    }, 1000);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -4240,12 +4311,7 @@ export default function App() {
     if (ownSig === lastOwnLedgerSyncSigRef.current) {
       return;
     }
-    const totalOwnRows =
-      previewFiltered['1PM'].length +
-      previewFiltered['6PM'].length +
-      previewFiltered['8PM'].length;
-    // Ultra-low Firebase quota quiet window: local IndexedDB already saves in <250ms!
-    const debounceMs = totalOwnRows > 2000 ? 240000 : totalOwnRows > 500 ? 180000 : 120000;
+    const debounceMs = 1000;
 
     let pendingTimer: number | null = null;
     const runLedgerChunkSync = () => {
@@ -4296,12 +4362,10 @@ export default function App() {
     pendingTimer = window.setTimeout(runLedgerChunkSync, debounceMs);
 
     const handleVisibility = () => {
-      // Avoid flushing heavy Backup chunks every time Admin switches briefly to WhatsApp
-      // to send seller bills (local IndexedDB already persisted in <250ms; pagehide still flushes!).
       if (
         document.visibilityState === 'hidden' &&
         pendingTimer !== null &&
-        Date.now() - lastOwnLedgerFlushAtRef.current >= 180_000
+        Date.now() - lastOwnLedgerFlushAtRef.current >= 1000
       ) {
         runLedgerChunkSync();
       }
@@ -4371,7 +4435,7 @@ export default function App() {
           persistAdminVaultMetaLocal(agencyId, ownerUid);
         })
         .catch(() => {});
-    }, 12000);
+    }, 1000);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -5738,17 +5802,8 @@ export default function App() {
       }
       partyLastQueuedSigRef.current[party.partyId] = queuedKey;
 
-      // Smart quota-saving coalescing debounce — but push FAST (~1.2s) whenever Main Admin
-      // explicitly edited or deleted a Master/Seller's remote row so Admin's change wins immediately!
-      const partyDebounceMs = hasAdminRemoteMutation
-        ? 1200
-        : partyRowCount > 350
-          ? 120000
-          : partyRowCount > 150
-            ? 90000
-            : partyRowCount > 50
-              ? 60000
-              : 35000;
+      // Instant 1-second sync from Admin to Master/Seller sheets (~600ms on direct Admin edit/delete)
+      const partyDebounceMs = hasAdminRemoteMutation ? 600 : 1000;
 
       partyPushTimersRef.current[party.partyId] = window.setTimeout(() => {
         pushSinglePartyNow(party.partyId);
@@ -5925,12 +5980,12 @@ export default function App() {
       subPartyLastQueuedSigRef.current[subParty.partyId] = subSig;
       subPartyPushTimersRef.current[subParty.partyId] = window.setTimeout(() => {
         pushSingleSubPartyNow(subParty.partyId);
-      }, 1000);
+      }, 600);
     }
 
     const flushAllPendingOnLeave = (forceAll: boolean) => {
       const now = Date.now();
-      const allowBackgroundFlush = forceAll || now - lastPartyVisFlushAtRef.current >= 90000;
+      const allowBackgroundFlush = forceAll || now - lastPartyVisFlushAtRef.current >= 1000;
       const pendingIds = Object.keys(partyPushTimersRef.current);
       let flushedAnyBackground = false;
       for (const pid of pendingIds) {
@@ -6388,17 +6443,12 @@ export default function App() {
         window.clearTimeout(agentPushTimersRef.current[agent.agentId]);
       }
       agentLastQueuedSigRef.current[agent.agentId] = queuedKey;
-      const agentRowCount = sliced['1PM'].length + sliced['6PM'].length + sliced['8PM'].length;
       const agentDebounceMs =
         isRemoteOlderDate || hasPriorArchivedRemoteRows
           ? 200
           : hasAdminAgentMutation
             ? 300
-            : agentRowCount > 200
-              ? 65000
-              : agentRowCount > 60
-                ? 45000
-                : 25000;
+            : 1000;
       agentPushTimersRef.current[agent.agentId] = window.setTimeout(() => {
         pushSingleAgentNow(agent.agentId);
       }, agentDebounceMs);
@@ -6406,7 +6456,7 @@ export default function App() {
 
     const flushPendingAgentsOnLeave = (forceAll: boolean) => {
       const now = Date.now();
-      const allowBackgroundFlush = forceAll || now - lastAgentVisFlushAtRef.current >= 45000;
+      const allowBackgroundFlush = forceAll || now - lastAgentVisFlushAtRef.current >= 1000;
       const pendingIds = Object.keys(agentPushTimersRef.current);
       let flushedBackground = false;
       for (const aid of pendingIds) {
@@ -6542,12 +6592,7 @@ export default function App() {
         });
     };
 
-    const previewTotalRows =
-      (state.entries['1PM']?.length || 0) +
-      (state.entries['6PM']?.length || 0) +
-      (state.entries['8PM']?.length || 0);
-    const previewDebounceMs =
-      previewTotalRows > 500 ? 480000 : previewTotalRows > 150 ? 300000 : 180000;
+    const previewDebounceMs = 1000;
     timer = window.setTimeout(flushPreviewNow, previewDebounceMs);
 
     return () => {
@@ -7710,15 +7755,16 @@ export default function App() {
       cascadedSnapshots: DaySnapshot[],
       updatedLiveSellers: Seller[],
       configSnapshot: AgencyConfig
-    ) => {
-      if (cloudSession.kind !== 'admin' || !authUser || !cloudAgencyRef.current) return;
+    ): Promise<boolean> => {
+      if (cloudSession.kind !== 'admin' || !authUser || !cloudAgencyRef.current) return false;
       const agencyId = cloudSession.agencyId;
       const ownerUid = cloudAgencyRef.current.ownerUid || cloudSession.ownerUid;
       const actorUid = authUser.uid;
       const adminUids = cloudAgencyRef.current.adminUids;
 
       setRestoredSyncState('syncing');
-      const runSync = async () => {
+      let syncedOk = false;
+      const runSync = async (): Promise<void> => {
         let hadFailure = false;
         let syncedPartyDocs = 0;
 
@@ -7739,6 +7785,7 @@ export default function App() {
         }
 
         // 2. Propagate edited/cascaded archive dates (only current + previous day) to Master, Sub-Master & Seller partyArchives
+        let partialFailedNames: string[] = [];
         try {
           const liveBillingDate =
             adminRestoredModeRef.current?.liveBackup?.date ||
@@ -7752,15 +7799,34 @@ export default function App() {
             cloudPartiesRef.current,
             configSnapshot,
             true,
-            undefined,
+            (names) => {
+              partialFailedNames = names;
+            },
             liveBillingDate
           );
+          if (partialFailedNames.length > 0) {
+            hadFailure = true;
+          }
         } catch (err) {
           hadFailure = true;
           console.error('[KK Agency] Restored partyArchives sync failed:', err);
         }
 
-        // 3. Update affected top-level Masters / Sellers' LIVE Current Day Due & Joma in Firestore
+        // ATOMIC SAFETY GUARD:
+        // NEVER update Current Day (Live) Due/Joma in Firestore or local liveBackup if the Archived Day failed to sync!
+        if (hadFailure) {
+          setRestoredSyncState('error');
+          showToast(
+            partialFailedNames.length > 0
+              ? `Archive sync adhura (${partialFailedNames.slice(0, 2).join(', ')}) — Current Day update roka gaya hai, Retry Sync dabayein`
+              : 'Archived day sync nahi hua — Current Day update roka gaya hai, Retry Sync dabayein',
+            5000
+          );
+          return;
+        }
+
+        // 3. ONLY AFTER Archived Day synced cleanly to Admin Vault + Master/Seller Archives:
+        //    Update affected top-level Masters / Sellers' LIVE Current Day Due & Joma in Firestore
         //    (strictly due & joma only — current day date, sheets & winning numbers remain untouched!)
         const liveByUpper = new Map<string, Seller>();
         for (const s of updatedLiveSellers) {
@@ -7792,8 +7858,20 @@ export default function App() {
 
         if (hadFailure) {
           setRestoredSyncState('error');
-          showToast('Cloud sync retry pending — network check karein', 4200);
+          showToast('Live Current Day Due/Joma sync pending — Retry Sync dabayein', 4500);
         } else {
+          syncedOk = true;
+          // Archive + Live balances ALL synced cleanly — now commit updatedLiveSellers into liveBackup!
+          const activeMode = adminRestoredModeRef.current;
+          if (activeMode) {
+            updateAdminRestoredMode({
+              ...activeMode,
+              liveBackup: {
+                ...activeMode.liveBackup,
+                sellers: updatedLiveSellers,
+              },
+            });
+          }
           setRestoredSyncState('synced');
           // Stamp all cascaded snapshots as already synced so background reconcile won't re-scan!
           try {
@@ -7823,8 +7901,9 @@ export default function App() {
           pendingRestoredCloudPromiseRef.current = null;
         }
       }
+      return syncedOk;
     },
-    [cloudSession, authUser, showToast]
+    [cloudSession, authUser, showToast, updateAdminRestoredMode]
   );
 
   const flushRestoredArchiveEditNow = useCallback(async () => {
@@ -7854,13 +7933,20 @@ export default function App() {
       cur.history
     );
 
+    const isCloudAdminMode =
+      cloudSession.kind === 'admin' && Boolean(authUser) && Boolean(cloudAgencyRef.current);
+
     updateAdminRestoredMode({
       ...mode,
       restoredSnapId: editedSnap.id,
-      liveBackup: {
-        ...mode.liveBackup,
-        sellers: updatedLiveSellers,
-      },
+      ...(isCloudAdminMode
+        ? {}
+        : {
+            liveBackup: {
+              ...mode.liveBackup,
+              sellers: updatedLiveSellers,
+            },
+          }),
     });
 
     setState((prev) => ({
@@ -7876,6 +7962,8 @@ export default function App() {
       cur.config
     );
   }, [
+    cloudSession.kind,
+    authUser,
     serializeRestoredWorkingSig,
     buildExactSnapshotFromState,
     cascadeRestoredEdit,
@@ -8239,14 +8327,21 @@ export default function App() {
         cur.history
       );
 
-      // Persist updated liveBackup.sellers in restored mode so reload/Back-to-Live has exact current-day Due/Joma
+      // Only update liveBackup.sellers immediately in local-only mode; in Cloud Admin mode
+      // pushRestoredCascadeToCloud commits liveBackup.sellers strictly AFTER archive cloud sync succeeds!
+      const isCloudAdminMode =
+        cloudSession.kind === 'admin' && Boolean(authUser) && Boolean(cloudAgencyRef.current);
       updateAdminRestoredMode({
         ...mode,
         restoredSnapId: editedSnap.id,
-        liveBackup: {
-          ...mode.liveBackup,
-          sellers: updatedLiveSellers,
-        },
+        ...(isCloudAdminMode
+          ? {}
+          : {
+              liveBackup: {
+                ...mode.liveBackup,
+                sellers: updatedLiveSellers,
+              },
+            }),
       });
 
       setState((prev) => ({
@@ -8281,7 +8376,7 @@ export default function App() {
           payload.updatedLiveSellers,
           payload.config
         );
-      }, 2500);
+      }, 700);
     }, 300);
 
     return () => window.clearTimeout(timer);
@@ -8347,6 +8442,8 @@ export default function App() {
     restoredCloudDirtyRef.current = false;
     pendingRestoredCloudPayloadRef.current = null;
 
+    const isCloudAdminMode =
+      cloudSession.kind === 'admin' && Boolean(authUser) && Boolean(cloudAgencyRef.current);
     let nextHistory = cur.history;
     let updatedLiveSellers = liveBackup.sellers;
     let cascadedSnapshots: DaySnapshot[] = [];
@@ -8362,7 +8459,8 @@ export default function App() {
       );
       const cascaded = cascadeRestoredEdit(editedRestoredSnap, mode, cur.history);
       nextHistory = cascaded.nextHistory;
-      updatedLiveSellers = cascaded.updatedLiveSellers;
+      // In Cloud Admin mode, do NOT apply unsynced archive deltas onto Current Day before cloud archive sync succeeds!
+      updatedLiveSellers = isCloudAdminMode ? liveBackup.sellers : cascaded.updatedLiveSellers;
       cascadedSnapshots = cascaded.cascadedSnapshots;
     }
 
@@ -8421,13 +8519,42 @@ export default function App() {
     // Only push archive cascade to Firestore if Admin actually edited this restored archive
     // (0 Firestore reads/writes when merely inspecting a past day!).
     if (hasUnflushedEdits) {
+      const existingSnap = cur.history.find(
+        (h) => (mode.restoredSnapId && h.id === mode.restoredSnapId) || h.date === mode.restoredDate
+      );
+      const editedRestoredSnap = buildExactSnapshotFromState(
+        cur,
+        mode.restoredTrigger || existingSnap?.trigger || 'manual',
+        mode.restoredSnapId || existingSnap?.id,
+        existingSnap?.savedAt
+      );
+      const cascadedForCloud = cascadeRestoredEdit(editedRestoredSnap, mode, cur.history);
       void pushRestoredCascadeToCloud(
         nextHistory,
         cur.recycleBin || [],
         cascadedSnapshots,
-        updatedLiveSellers,
+        cascadedForCloud.updatedLiveSellers,
         cur.config
-      );
+      ).then((syncedOk) => {
+        // Apply updated Due/Joma onto live state ONLY if cloud archive sync succeeded!
+        if (syncedOk) {
+          setState((prevLive) => {
+            if (prevLive.date !== liveDate) return prevLive;
+            const liveByUpper = new Map<string, Seller>();
+            for (const s of cascadedForCloud.updatedLiveSellers) {
+              const k = (s.name || '').trim().toUpperCase();
+              if (k) liveByUpper.set(k, s);
+            }
+            return {
+              ...prevLive,
+              sellers: prevLive.sellers.map((s) => {
+                const match = liveByUpper.get((s.name || '').trim().toUpperCase());
+                return match ? { ...s, due: match.due, joma: match.joma } : s;
+              }),
+            };
+          });
+        }
+      });
     }
 
     setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });

@@ -1,6 +1,11 @@
-import { auth } from '../firebase';
+import { auth, type FirestoreReadSource, type FirestoreWriteSource } from '../firebase';
 import { SessionId, TicketEntryRow } from '../types/ledger';
-import type { CloudAgencyDoc, CloudAgentDoc, CloudAgentSheetDoc } from './cloudSync';
+import type {
+  CloudAgencyDoc,
+  CloudAgentDoc,
+  CloudAgentSheetDoc,
+  CloudQuotaUsageReport,
+} from './cloudSync';
 
 export interface RelayAgencyMetaPayload {
   agencyId: string;
@@ -54,6 +59,48 @@ export interface RelayAgencyWire {
   excludedPrizeNames?: string[];
   theme?: string;
   updatedAtMs: number;
+}
+
+export interface RelayQuotaReportWire {
+  agencyId: string;
+  uid: string;
+  ownerUid: string;
+  role: 'admin' | 'master' | 'client' | 'agent';
+  partyId: string;
+  label: string;
+  quotaDatePst: string;
+  readUnits: number;
+  readOps: number;
+  writeUnits: number;
+  writeOps: number;
+  readsBySource?: Partial<Record<FirestoreReadSource, number>>;
+  bySource?: Partial<Record<FirestoreWriteSource, number>>;
+  quotaExhausted?: boolean;
+  quotaExhaustedReason?: 'read' | 'write' | 'unknown';
+  updatedAtMs: number;
+}
+
+export function relayQuotaToCloudQuota(raw: RelayQuotaReportWire): CloudQuotaUsageReport {
+  const role: CloudQuotaUsageReport['role'] =
+    raw.role === 'admin' || raw.role === 'master' || raw.role === 'agent' ? raw.role : 'client';
+  return {
+    agencyId: raw.agencyId || 'kk-main',
+    uid: raw.uid || '',
+    ownerUid: raw.ownerUid || '',
+    role,
+    partyId: raw.partyId || '',
+    label: raw.label || role.toUpperCase(),
+    quotaDatePst: raw.quotaDatePst || '',
+    readUnits: Math.max(0, Number(raw.readUnits) || 0),
+    readOps: Math.max(0, Number(raw.readOps) || 0),
+    writeUnits: Math.max(0, Number(raw.writeUnits) || 0),
+    writeOps: Math.max(0, Number(raw.writeOps) || 0),
+    ...(raw.readsBySource ? { readsBySource: raw.readsBySource } : {}),
+    ...(raw.bySource ? { bySource: raw.bySource } : {}),
+    ...(raw.quotaExhausted ? { quotaExhausted: true } : {}),
+    ...(raw.quotaExhaustedReason ? { quotaExhaustedReason: raw.quotaExhaustedReason } : {}),
+    updatedAtMs: Number(raw.updatedAtMs) || Date.now(),
+  };
 }
 
 export function relaySheetToCloudAgentSheet(sheet: RelayAgentSheetWire): CloudAgentSheetDoc {
@@ -288,6 +335,69 @@ export async function relayPushAgentSheet(params: {
   }
 }
 
+export async function relayReportQuotaUsage(
+  report: {
+    agencyId: string;
+    ownerUid: string;
+    role: 'admin' | 'master' | 'client' | 'agent';
+    partyId: string;
+    label: string;
+    quotaDatePst: string;
+    readUnits: number;
+    readOps: number;
+    writeUnits: number;
+    writeOps: number;
+    readsBySource: Partial<Record<FirestoreReadSource, number>>;
+    bySource: Partial<Record<FirestoreWriteSource, number>>;
+    quotaExhausted?: boolean;
+    quotaExhaustedReason?: 'read' | 'write' | 'unknown';
+  },
+  keepalive = false
+): Promise<boolean> {
+  if (typeof window === 'undefined' || navigator.onLine === false) return false;
+  const token = await getFreshIdToken();
+  if (!token) return false;
+  try {
+    const controller = keepalive ? null : new AbortController();
+    const timer = controller ? window.setTimeout(() => controller.abort(), 6000) : null;
+    try {
+      const resp = await fetch('/api/relay/quota/report', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(report),
+        keepalive,
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      return resp.ok;
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+}
+
+export async function relayFetchQuotaSummary(
+  agencyId: string,
+  quotaDatePst?: string
+): Promise<CloudQuotaUsageReport[] | null> {
+  if (typeof window === 'undefined' || navigator.onLine === false) return null;
+  try {
+    const qs = new URLSearchParams({ agencyId });
+    if (quotaDatePst) qs.set('quotaDatePst', quotaDatePst);
+    const res = await fetchRelayJson<{ ok: boolean; reports?: RelayQuotaReportWire[] }>(
+      `/api/relay/quota/summary?${qs.toString()}`,
+      { method: 'GET', timeoutMs: 8000 }
+    );
+    return Array.isArray(res.reports) ? res.reports.map(relayQuotaToCloudQuota) : [];
+  } catch {
+    return null;
+  }
+}
+
 function getRelayWsUrl(): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${window.location.host}/api/relay/ws`;
@@ -378,6 +488,8 @@ export function connectAdminLiveRelay(params: {
   agencyId: string;
   onSheets: (sheets: CloudAgentSheetDoc[]) => void;
   onSheetUpdate: (sheet: CloudAgentSheetDoc) => void;
+  onQuotaReports?: (reports: CloudQuotaUsageReport[]) => void;
+  onQuotaUpdate?: (report: CloudQuotaUsageReport) => void;
   onConnectedChange?: (connected: boolean) => void;
 }): () => void {
   if (typeof window === 'undefined') return () => {};
@@ -401,11 +513,19 @@ export function connectAdminLiveRelay(params: {
 
   const handleMessage = (msg: Record<string, unknown>) => {
     if (disposed) return;
-    if (msg.type === 'relay:init' && Array.isArray(msg.sheets)) {
-      const sheets = (msg.sheets as RelayAgentSheetWire[]).map(relaySheetToCloudAgentSheet);
-      params.onSheets(sheets);
+    if (msg.type === 'relay:init') {
+      if (Array.isArray(msg.sheets)) {
+        const sheets = (msg.sheets as RelayAgentSheetWire[]).map(relaySheetToCloudAgentSheet);
+        params.onSheets(sheets);
+      }
+      if (Array.isArray(msg.quotaReports)) {
+        const reports = (msg.quotaReports as RelayQuotaReportWire[]).map(relayQuotaToCloudQuota);
+        params.onQuotaReports?.(reports);
+      }
     } else if (msg.type === 'relay:agent-sheet' && msg.sheet && typeof msg.sheet === 'object') {
       params.onSheetUpdate(relaySheetToCloudAgentSheet(msg.sheet as RelayAgentSheetWire));
+    } else if (msg.type === 'relay:quota-update' && msg.report && typeof msg.report === 'object') {
+      params.onQuotaUpdate?.(relayQuotaToCloudQuota(msg.report as RelayQuotaReportWire));
     }
   };
 

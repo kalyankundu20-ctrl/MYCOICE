@@ -204,10 +204,30 @@ interface RelayAgentSheet {
   updatedAtMs: number;
 }
 
+interface RelayQuotaReport {
+  agencyId: string;
+  uid: string;
+  ownerUid: string;
+  role: 'admin' | 'master' | 'client' | 'agent';
+  partyId: string;
+  label: string;
+  quotaDatePst: string;
+  readUnits: number;
+  readOps: number;
+  writeUnits: number;
+  writeOps: number;
+  readsBySource: Record<string, number>;
+  bySource: Record<string, number>;
+  quotaExhausted?: boolean;
+  quotaExhaustedReason?: 'read' | 'write' | 'unknown';
+  updatedAtMs: number;
+}
+
 interface RelayAgencyBucket {
   agency: RelayAgencyMeta;
   agents: Record<string, RelayAgentRecord>;
   sheets: Record<string, RelayAgentSheet>;
+  quotaReports: Record<string, RelayQuotaReport>;
 }
 
 interface RelayPersistedStore {
@@ -271,6 +291,82 @@ function sanitizeChangedSessions(raw: unknown): SessionId[] {
   if (!Array.isArray(raw) || raw.length === 0) return ['1PM', '6PM', '8PM'];
   const valid = raw.filter((s): s is SessionId => s === '1PM' || s === '6PM' || s === '8PM');
   return valid.length > 0 ? valid : ['1PM', '6PM', '8PM'];
+}
+
+const ALLOWED_READ_SOURCES = new Set([
+  'sheets',
+  'agentSheets',
+  'agentSync',
+  'archives',
+  'vault',
+  'agency',
+  'other',
+]);
+
+const ALLOWED_WRITE_SOURCES = new Set([
+  'sheets',
+  'agentSheets',
+  'agentSync',
+  'archives',
+  'backup',
+  'agency',
+  'config',
+  'presence',
+  'other',
+]);
+
+function clampQuotaCounter(raw: unknown): number {
+  const n = Math.round(Number(raw) || 0);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(500000, n);
+}
+
+function sanitizeSourceCounterMap(
+  raw: unknown,
+  allowedKeys: Set<string>
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!allowedKeys.has(k)) continue;
+    const val = clampQuotaCounter(v);
+    if (val > 0) out[k] = val;
+  }
+  return out;
+}
+
+function mergeMonotonicSourceMap(
+  prev: Record<string, number> | undefined,
+  next: Record<string, number>
+): Record<string, number> {
+  const merged: Record<string, number> = {};
+  if (prev) {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v > 0) merged[k] = v;
+    }
+  }
+  for (const [k, v] of Object.entries(next)) {
+    if (v > 0) merged[k] = Math.max(merged[k] || 0, v);
+  }
+  return merged;
+}
+
+function getLatestQuotaReportsForBucket(
+  bucket: RelayAgencyBucket,
+  quotaDatePstFilter = ''
+): RelayQuotaReport[] {
+  const all = Object.values(bucket.quotaReports || {});
+  if (all.length === 0) return [];
+  if (quotaDatePstFilter) {
+    return all.filter((r) => r.quotaDatePst === quotaDatePstFilter);
+  }
+  let latestDate = '';
+  for (const r of all) {
+    if (r.quotaDatePst && r.quotaDatePst > latestDate) {
+      latestDate = r.quotaDatePst;
+    }
+  }
+  return latestDate ? all.filter((r) => r.quotaDatePst === latestDate) : all;
 }
 
 // ---------------------------------------------------------------------------
@@ -342,8 +438,11 @@ function getOrCreateBucket(agencyId: string): RelayAgencyBucket {
       },
       agents: {},
       sheets: {},
+      quotaReports: {},
     };
     store.agencies[agencyId] = bucket;
+  } else if (!bucket.quotaReports || typeof bucket.quotaReports !== 'object') {
+    bucket.quotaReports = {};
   }
   return bucket;
 }
@@ -806,6 +905,131 @@ app.post('/api/relay/agent/sheet', async (req: Request, res: Response) => {
   });
 });
 
+// 5b. Zero-Firestore Live Quota Telemetry: EVERY phone (Admin / Share Admin / Master / Seller)
+// pushes live Firestore usage here within seconds at ZERO Firestore cost -> instant Admin broadcast!
+app.post('/api/relay/quota/report', async (req: Request, res: Response) => {
+  const user = await verifyFirebaseIdToken(extractBearerToken(req));
+  if (!user) {
+    res.status(401).json({ error: 'UNAUTHENTICATED' });
+    return;
+  }
+  const body = (req.body || {}) as Record<string, unknown>;
+  const agencyId = sanitizeId(body.agencyId, DEFAULT_AGENCY_ID);
+  const quotaDatePst = sanitizeDate(body.quotaDatePst, '');
+  if (!quotaDatePst) {
+    res.status(400).json({ error: 'INVALID_QUOTA_DATE' });
+    return;
+  }
+
+  const bucket = getOrCreateBucket(agencyId);
+  const callerIsAdmin = isAuthorizedAdmin(user, bucket);
+  const incomingOwnerUid = sanitizeId(body.ownerUid, '');
+  if (!callerIsAdmin && bucket.agency.ownerUid && incomingOwnerUid !== bucket.agency.ownerUid) {
+    res.status(403).json({ error: 'AGENCY_MISMATCH' });
+    return;
+  }
+  const requestedRole = String(body.role || 'client');
+  let safeRole: RelayQuotaReport['role'] =
+    requestedRole === 'master' || requestedRole === 'agent' || requestedRole === 'client'
+      ? requestedRole
+      : requestedRole === 'admin' && callerIsAdmin
+        ? 'admin'
+        : 'client';
+  if (callerIsAdmin && requestedRole === 'admin') {
+    safeRole = 'admin';
+  }
+
+  const incomingReadUnits = clampQuotaCounter(body.readUnits);
+  const incomingReadOps = clampQuotaCounter(body.readOps);
+  const incomingWriteUnits = clampQuotaCounter(body.writeUnits);
+  const incomingWriteOps = clampQuotaCounter(body.writeOps);
+  const incomingReadsBySource = sanitizeSourceCounterMap(body.readsBySource, ALLOWED_READ_SOURCES);
+  const incomingBySource = sanitizeSourceCounterMap(body.bySource, ALLOWED_WRITE_SOURCES);
+  const rawReason = String(body.quotaExhaustedReason || '');
+  const quotaExhaustedReason: 'read' | 'write' | 'unknown' | undefined =
+    rawReason === 'read' || rawReason === 'write' || rawReason === 'unknown'
+      ? rawReason
+      : undefined;
+  const quotaExhausted = body.quotaExhausted === true;
+
+  const prev = bucket.quotaReports[user.uid];
+  const sameDay = Boolean(prev && prev.quotaDatePst === quotaDatePst);
+  const now = Date.now();
+  const nextReport: RelayQuotaReport = {
+    agencyId,
+    uid: user.uid,
+    ownerUid: bucket.agency.ownerUid || sanitizeId(body.ownerUid, ''),
+    role: safeRole,
+    partyId: sanitizeId(body.partyId, prev?.partyId || ''),
+    label: sanitizeString(body.label, 60, prev?.label || safeRole.toUpperCase()) || safeRole.toUpperCase(),
+    quotaDatePst,
+    readUnits: sameDay ? Math.max(prev.readUnits, incomingReadUnits) : incomingReadUnits,
+    readOps: sameDay ? Math.max(prev.readOps, incomingReadOps) : incomingReadOps,
+    writeUnits: sameDay ? Math.max(prev.writeUnits, incomingWriteUnits) : incomingWriteUnits,
+    writeOps: sameDay ? Math.max(prev.writeOps, incomingWriteOps) : incomingWriteOps,
+    readsBySource: sameDay
+      ? mergeMonotonicSourceMap(prev.readsBySource, incomingReadsBySource)
+      : incomingReadsBySource,
+    bySource: sameDay
+      ? mergeMonotonicSourceMap(prev.bySource, incomingBySource)
+      : incomingBySource,
+    quotaExhausted: quotaExhausted || (sameDay ? Boolean(prev.quotaExhausted) : false),
+    ...(quotaExhaustedReason
+      ? { quotaExhaustedReason }
+      : sameDay && prev.quotaExhaustedReason
+        ? { quotaExhaustedReason: prev.quotaExhaustedReason }
+        : {}),
+    updatedAtMs: now,
+  };
+
+  // Prune stale dates and enforce hard cap on stored device entries per agency
+  const existingKeys = Object.keys(bucket.quotaReports);
+  if (existingKeys.length >= 250) {
+    for (const k of existingKeys) {
+      if (bucket.quotaReports[k].quotaDatePst < quotaDatePst) {
+        delete bucket.quotaReports[k];
+      }
+    }
+    const remaining = Object.values(bucket.quotaReports);
+    if (remaining.length >= 250) {
+      remaining.sort((a, b) => a.updatedAtMs - b.updatedAtMs);
+      for (let i = 0; i < remaining.length - 200; i++) {
+        delete bucket.quotaReports[remaining[i].uid];
+      }
+    }
+  }
+
+  bucket.quotaReports[user.uid] = nextReport;
+  schedulePersist();
+
+  // Instant real-time broadcast to Main Admin (0 Firestore reads/writes!)
+  broadcastToAdmins(agencyId, {
+    type: 'relay:quota-update',
+    report: nextReport,
+  });
+
+  res.json({ ok: true, updatedAtMs: now });
+});
+
+app.get('/api/relay/quota/summary', async (req: Request, res: Response) => {
+  const user = await verifyFirebaseIdToken(extractBearerToken(req));
+  if (!user) {
+    res.status(401).json({ error: 'UNAUTHENTICATED' });
+    return;
+  }
+  const agencyId = sanitizeId(req.query.agencyId, DEFAULT_AGENCY_ID);
+  const quotaDatePst = sanitizeDate(req.query.quotaDatePst, '');
+  const bucket = getOrCreateBucket(agencyId);
+  if (!isAuthorizedAdmin(user, bucket)) {
+    res.status(403).json({ error: 'ADMIN_ONLY' });
+    return;
+  }
+  res.json({
+    ok: true,
+    reports: getLatestQuotaReportsForBucket(bucket, quotaDatePst),
+  });
+});
+
 // 6. SSE Fallback Streams (Header-Authenticated — Zero Tokens in URLs!)
 function attachSseResponse(res: Response): {
   send: (event: Record<string, unknown>) => void;
@@ -869,6 +1093,7 @@ app.get('/api/relay/admin/stream', async (req: Request, res: Response) => {
     type: 'relay:init',
     agency: bucket.agency,
     sheets: Object.values(bucket.sheets),
+    quotaReports: getLatestQuotaReportsForBucket(bucket),
   });
 
   req.on('close', () => {
@@ -1013,6 +1238,7 @@ async function startServer(): Promise<void> {
             type: 'relay:init',
             agency: bucket.agency,
             sheets: Object.values(bucket.sheets),
+            quotaReports: getLatestQuotaReportsForBucket(bucket),
           });
           return;
         }

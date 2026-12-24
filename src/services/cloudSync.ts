@@ -45,7 +45,10 @@ import {
   subscribeFirestoreDailyUsage,
   withNetworkTimeout,
   type FirestoreDailyUsage,
+  type FirestoreReadSource,
+  type FirestoreWriteSource,
 } from '../firebase';
+import { relayReportQuotaUsage } from './liveRelay';
 import {
   computeRowQtyAndRange,
   computeSellerBills,
@@ -1133,6 +1136,7 @@ export async function bootstrapAdminAgency(
     });
     try {
       await batch.commit();
+      recordFirestoreWriteUnits(3072, 3, 'agency');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `agencies/${AGENCY_ID}`);
     }
@@ -1147,6 +1151,7 @@ export async function bootstrapAdminAgency(
         extraNames: sanitizeStringList(state.extraNames, 100),
         updatedAt: serverTimestamp(),
       });
+      recordFirestoreWriteUnits(1024, 1, 'config');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `agencies/${AGENCY_ID}/private/config`);
     }
@@ -1171,6 +1176,7 @@ export async function bootstrapAdminAgency(
   // Ensure admin's member & profile docs exist and have role === 'admin' (self-heal if Admin tested a Seller ID earlier)
   try {
     const [mSnap, pSnap] = await Promise.all([getDoc(memberRef), getDoc(profileRef)]);
+    recordFirestoreReadUnits(1024, 2, 'agency');
     const mData = mSnap.exists() ? mSnap.data() : null;
     const pData = pSnap.exists() ? pSnap.data() : null;
     const needsMemberFix =
@@ -1227,16 +1233,19 @@ export async function bootstrapAdminAgency(
       }
 
       await batch.commit();
+      recordFirestoreWriteUnits(1536, 2, 'agency');
 
       // Release accidentally bound seller party so the real seller can claim it on their own phone
       if (previouslyBoundPartyId) {
         const boundPartyRef = doc(db, 'agencies', AGENCY_ID, 'parties', previouslyBoundPartyId);
         const boundSnap = await getDoc(boundPartyRef);
+        recordFirestoreReadUnits(768, 1, 'agency');
         if (boundSnap.exists() && boundSnap.data()?.assignedUid === adminUid) {
           await updateDoc(boundPartyRef, {
             assignedUid: '',
             updatedAt: serverTimestamp(),
           });
+          recordFirestoreWriteUnits(768, 1, 'agency');
         }
       }
     }
@@ -1294,6 +1303,7 @@ export async function syncAdminAgencyTheme(theme: AppThemeId): Promise<void> {
       }),
       10000
     );
+    recordFirestoreWriteUnits(768, 1, 'agency');
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -1947,6 +1957,7 @@ export async function pushAdminSheetRowsForParty(
     if (!resolvedExists) {
       try {
         const snap = await withNetworkTimeout(getDocLite(sheetRef), 8000);
+        recordFirestoreReadUnits(snap.exists() ? 1024 : 512, 1, 'sheets');
         resolvedExists = snap.exists();
       } catch {
         // Proceed with create attempt if existence check fails transiently
@@ -2013,6 +2024,7 @@ export async function pushAdminSheetRowsForParty(
 async function safeDeleteCompanionDoc(ref: ReturnType<typeof doc>): Promise<void> {
   try {
     await deleteDoc(ref);
+    recordFirestoreWriteUnits(768, 1, 'agency');
   } catch {
     // Companion doc may already be deleted, missing, or reassigned to another session
   }
@@ -2024,6 +2036,7 @@ async function safeUpdateCompanionDoc(
 ): Promise<void> {
   try {
     await updateDoc(ref, patch);
+    recordFirestoreWriteUnits(768, 1, 'agency');
   } catch {
     // Companion doc may be missing or reassigned to another session
   }
@@ -2032,6 +2045,7 @@ async function safeUpdateCompanionDoc(
 async function safeDeleteCompanionDocLite(ref: ReturnType<typeof docLite>): Promise<void> {
   try {
     await deleteDocLite(ref);
+    recordFirestoreWriteUnits(768, 1, 'agency');
   } catch {
     // Companion doc may already be deleted, missing, or reassigned to another session
   }
@@ -2043,6 +2057,7 @@ async function safeUpdateCompanionDocLite(
 ): Promise<void> {
   try {
     await updateDocLite(ref, patch);
+    recordFirestoreWriteUnits(768, 1, 'agency');
   } catch {
     // Companion doc may be missing or reassigned to another session
   }
@@ -2066,6 +2081,7 @@ export async function toggleSellerPartyActive(
       }),
       12000
     );
+    recordFirestoreWriteUnits(768, 1, 'agency');
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -2267,6 +2283,7 @@ export async function deleteSellerPartyCloud(party: CloudPartyDoc): Promise<void
 
   try {
     await deleteDoc(doc(db, 'agencies', agencyId, 'parties', party.partyId));
+    recordFirestoreWriteUnits(768, 1, 'agency');
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -2285,6 +2302,7 @@ export async function lookupPartyInvite(
       getDocLite(docLite(dbLite, 'partyInvites', accessKey)),
       10000
     );
+    recordFirestoreReadUnits(snap.exists() ? 768 : 512, 1, 'agency');
     if (!snap.exists()) return null;
     return snap.data() as CloudPartyInviteDoc;
   } catch {
@@ -2320,6 +2338,7 @@ export async function claimSellerAccessKey(
       12000,
       'NETWORK_TIMEOUT: Login verify karne me network slow hai. Dubara try karein.'
     );
+    recordFirestoreReadUnits(inviteSnap.exists() ? 768 : 512, 1, 'agency');
   } catch (firstErr) {
     const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
     if (firstMsg.includes('NETWORK_TIMEOUT') || firstMsg.toLowerCase().includes('offline')) {
@@ -2330,6 +2349,7 @@ export async function claimSellerAccessKey(
           12000,
           'NETWORK_TIMEOUT: Server se connection nahi ban pa raha. Internet check karke dubara Login dabayein.'
         );
+        recordFirestoreReadUnits(inviteSnap.exists() ? 768 : 512, 1, 'agency');
       } catch (retryErr) {
         handleFirestoreError(retryErr, OperationType.GET, invitePath);
       }
@@ -2364,6 +2384,7 @@ export async function claimSellerAccessKey(
       12000,
       'NETWORK_TIMEOUT: Profile load hone me samay lag raha hai. Dubara Login dabayein.'
     );
+    recordFirestoreReadUnits(1024, 2, 'agency');
     memberExists = mSnap.exists();
     profileExists = pSnap.exists();
   } catch (err) {
@@ -2423,6 +2444,8 @@ export async function claimSellerAccessKey(
       15000,
       'NETWORK_TIMEOUT: Login save hone me timeout ho gaya. Dubara Login dabayein.'
     );
+    recordFirestoreWriteUnits(2400, 3, 'agency');
+    recordFirestoreReadUnits(2048, 2, 'agency');
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
@@ -2568,6 +2591,7 @@ export async function saveSellerOwnSheet(
     if (!resolvedExists) {
       try {
         const snap = await getDoc(sheetRef);
+        recordFirestoreReadUnits(snap.exists() ? 1024 : 512, 1, 'sheets');
         resolvedExists = snap.exists();
       } catch {
         // Proceed with create attempt if getDoc is unavailable
@@ -2595,8 +2619,8 @@ export async function saveSellerOwnSheet(
     }
     const approxBytes = estimateSheetDocBytes(e1, e6, e8, 900);
     recordFirestoreWriteUnits(approxBytes, 1, 'sheets');
-    // Server security-rule check on Seller/Master save reads tiny member + party docs (~2 Read Units)
-    recordFirestoreReadUnits(4096, 2, 'sheets');
+    // Server security-rule check on Seller/Master save reads member + party + agency docs (~4 Read Units)
+    recordFirestoreReadUnits(12288, 4, 'sheets');
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -2643,6 +2667,8 @@ export async function fetchAdminPartyPrivatesOnce(
     const snap = await getDocsLite(q);
     if (snap.docs.length > 0) {
       recordFirestoreReadUnits(snap.docs.length * 750, snap.docs.length, 'agency');
+    } else {
+      recordFirestoreReadUnits(512, 1, 'agency');
     }
     return snap.docs.map((d) => d.data() as CloudPartyPrivateDoc);
   } catch (err) {
@@ -2742,6 +2768,8 @@ export async function fetchAdminPartiesAndSheetsOnce(
       sheetBytes += estimateSheetDocBytes(data.entries1PM, data.entries6PM, data.entries8PM, 900);
     }
     recordFirestoreReadUnits(partiesSnap.docs.length * 900 + sheetBytes, totalDocs, 'sheets');
+  } else {
+    recordFirestoreReadUnits(1024, 2, 'sheets');
   }
   return {
     parties: partiesSnap.docs.map((d) => d.data() as CloudPartyDoc),
@@ -2769,6 +2797,7 @@ export async function fetchAdminPartiesOnlyOnce(
         recordFirestoreReadUnits(snap.docs.length * 900, snap.docs.length, 'agency');
         return snap.docs.map((d) => d.data() as CloudPartyDoc);
       }
+      recordFirestoreReadUnits(512, 1, 'agency');
     } catch {
       // Fallback to unfiltered admin read below
     }
@@ -2777,6 +2806,8 @@ export async function fetchAdminPartiesOnlyOnce(
     const snap = await withNetworkTimeout(getDocsLite(partiesCol), 10000);
     if (snap.docs.length > 0) {
       recordFirestoreReadUnits(snap.docs.length * 900, snap.docs.length, 'agency');
+    } else {
+      recordFirestoreReadUnits(512, 1, 'agency');
     }
     return snap.docs.map((d) => d.data() as CloudPartyDoc);
   } catch {
@@ -2802,7 +2833,8 @@ export function subscribeSellerPortal(
     doc(db, 'agencies', agencyId),
     (snap) => {
       if (snap.exists() && !snap.metadata.fromCache) {
-        recordFirestoreReadUnits(estimateFirestoreDocBytes(snap.data(), 512), 1, 'agency');
+        // Doc read + 1 security-rule member lookup
+        recordFirestoreReadUnits(estimateFirestoreDocBytes(snap.data(), 512) + 4096, 2, 'agency');
       }
       if (!snap.exists() && snap.metadata.fromCache) return;
       callbacks.onAgency(snap.exists() ? (snap.data() as CloudAgencyDoc) : null);
@@ -2822,13 +2854,15 @@ export function subscribeSellerPortal(
     (snap) => {
       if (!snap.exists()) {
         if (snap.metadata.fromCache) return;
+        recordFirestoreReadUnits(1024, 2, 'agency');
         callbacks.onParty(null);
         callbacks.onAccessRevoked('Yeh Seller account agency mein nahi mila.');
         return;
       }
       const p = snap.data() as CloudPartyDoc;
       if (!snap.metadata.fromCache) {
-        recordFirestoreReadUnits(900, 1, 'agency');
+        // Party doc read + 1 security-rule member lookup
+        recordFirestoreReadUnits(4096 + 900, 2, 'agency');
       }
       if (!p.active && !options?.allowInactive) {
         callbacks.onAccessRevoked('Admin ne aapka Seller ID pause kar diya hai.');
@@ -2852,14 +2886,16 @@ export function subscribeSellerPortal(
       if (snap.exists()) {
         const raw = snap.data() as Partial<CloudPartySheetDoc>;
         if (!snap.metadata.fromCache) {
+          // Sheet doc read + member & party security-rule lookups
           recordFirestoreReadUnits(
-            estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900),
-            1,
+            estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900) + 8192,
+            3,
             'sheets'
           );
         }
         callbacks.onSheet(hydrateCloudSheetDoc(raw as CloudPartySheetDoc));
       } else if (!snap.metadata.fromCache) {
+        recordFirestoreReadUnits(2048, 2, 'sheets');
         callbacks.onSheet(null);
       }
     },
@@ -2932,6 +2968,7 @@ export async function recordPartyAppOpen(
       updatedAt: serverTimestamp(),
     });
     recordFirestoreWriteUnits(768, 1, 'presence');
+    recordFirestoreReadUnits(1024, 1, 'agency');
     try {
       window.localStorage.setItem(throttleKey, String(Date.now()));
     } catch {
@@ -2959,6 +2996,7 @@ export async function toggleSellerChainRole(
       role: nextRole,
       updatedAt: serverTimestamp(),
     });
+    recordFirestoreWriteUnits(768, 1, 'agency');
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -4598,6 +4636,9 @@ export async function savePartyArchiveCloud(
       // Idempotency & collision recovery: if a doc with `snapshotId` already exists in Firestore,
       // `setDocLite` hits `allow update` (which forbids modifying `createdAt` or `partyId`).
       const existingSnap = await withNetworkTimeout(getDocLite(ref), 10000).catch(() => null);
+      if (existingSnap) {
+        recordFirestoreReadUnits(existingSnap.exists() ? 4096 : 512, 1, 'archives');
+      }
       if (existingSnap && existingSnap.exists()) {
         const existingData = existingSnap.data() as Partial<CloudPartyArchiveDoc>;
         if (existingData?.partyId === party.partyId) {
@@ -4643,6 +4684,9 @@ export async function savePartyArchiveCloud(
   try {
     const saved = await commitSetOrUpdate(payload);
     recordFirestoreWriteUnits(JSON.stringify(body.payload).length + 768, 1, 'archives');
+    if (!isAdminActor) {
+      recordFirestoreReadUnits(4096, 2, 'archives');
+    }
     return saved;
   } catch (firstErr) {
     if (isFirestoreQuotaExceededError(firstErr)) {
@@ -4662,6 +4706,9 @@ export async function savePartyArchiveCloud(
           packPartyArchivePayloadForStorage(saved, party.name)
         ).length;
         recordFirestoreWriteUnits(packedBytes + 768, 1, 'archives');
+        if (!isAdminActor) {
+          recordFirestoreReadUnits(4096, 2, 'archives');
+        }
         return saved;
       } catch {
         // Fall through to report original error below
@@ -4706,6 +4753,7 @@ export async function deletePartyArchiveCloud(
   const ref = docLite(dbLite, 'agencies', agencyId, 'partyArchives', snapshotId);
   try {
     await withNetworkTimeout(deleteDocLite(ref), 12000);
+    recordFirestoreWriteUnits(1024, 1, 'archives');
   } catch (err) {
     const code = (err as { code?: string } | null)?.code || '';
     if (code === 'not-found') return;
@@ -4723,6 +4771,7 @@ export async function touchAgencyArchiveTimestampCloud(agencyId = AGENCY_ID): Pr
       }),
       8000
     );
+    recordFirestoreWriteUnits(768, 1, 'agency');
   } catch {
     // Best-effort cache invalidation signal; non-fatal if offline or throttled
   }
@@ -5026,13 +5075,17 @@ export async function updatePartyBalancesAdminCloud(
 ): Promise<void> {
   const safeDue = Math.max(-100000000, Math.min(100000000, round2(Number(due) || 0)));
   const safeJoma = Math.max(-100000000, Math.min(100000000, round2(Number(joma) || 0)));
-  const ref = doc(db, 'agencies', agencyId, 'parties', partyId);
+  const ref = docLite(dbLite, 'agencies', agencyId, 'parties', partyId);
   try {
-    await updateDoc(ref, {
-      due: safeDue,
-      joma: safeJoma,
-      updatedAt: serverTimestamp(),
-    });
+    await withNetworkTimeout(
+      updateDocLite(ref, {
+        due: safeDue,
+        joma: safeJoma,
+        updatedAt: serverTimestampLite(),
+      }),
+      12000
+    );
+    recordFirestoreWriteUnits(768, 1, 'agency');
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, ref.path);
   }
@@ -7283,6 +7336,7 @@ export async function syncAdminLedgerChunksCloud(
         const ref = doc(db, 'agencies', cleanAgencyId, 'adminLedgerChunks', staleId);
         try {
           await deleteDoc(ref);
+          recordFirestoreWriteUnits(1024, 1, 'backup');
           knownChunkIds.delete(staleId);
           delete knownChunkSigs[staleId];
         } catch (err) {
@@ -7380,63 +7434,63 @@ export async function syncAdminArchivesCloud(
     const slice = toWrite.slice(i, i + CONCURRENCY);
     await Promise.all(
       slice.map(async ({ docId, snap, inRecycleBin, sig }) => {
-        const ref = doc(db, 'agencies', cleanAgencyId, 'archives', docId);
+        const ref = docLite(dbLite, 'agencies', cleanAgencyId, 'archives', docId);
         const cleanDate = sanitizeIsoDate(snap.date);
         const cleanSavedAt = String(snap.savedAt || new Date().toISOString()).slice(0, 64);
         const cleanTrigger = sanitizeArchiveTrigger(snap.trigger);
         const payload = buildSafeArchivePayload(snap, inRecycleBin);
         const existed = knownArchiveDocIds.has(docId);
 
+        const buildCreateBody = () => ({
+          agencyId: cleanAgencyId,
+          snapshotId: docId,
+          ownerUid,
+          adminUids: safeAdminUids,
+          date: cleanDate,
+          savedAt: cleanSavedAt,
+          trigger: cleanTrigger,
+          payload,
+          createdAt: serverTimestampLite(),
+          updatedAt: serverTimestampLite(),
+        });
+
         try {
-          if (existed) {
-            try {
-              await updateDoc(ref, {
+          // ALWAYS attempt stateless updateDocLite FIRST (even when knownArchiveDocIds missed this docId
+          // after a cached boot), falling back to setDocLite ONLY on not-found!
+          // Prevents PERMISSION_DENIED on existing docs where setDoc would violate createdAt immutability.
+          let createdNew = false;
+          try {
+            await withNetworkTimeout(
+              updateDocLite(ref, {
                 adminUids: safeAdminUids,
                 date: cleanDate,
                 savedAt: cleanSavedAt,
                 trigger: cleanTrigger,
                 payload,
-                updatedAt: serverTimestamp(),
-              });
-            } catch (updateErr) {
-              const code =
-                typeof updateErr === 'object' && updateErr !== null && 'code' in updateErr
-                  ? String((updateErr as { code?: unknown }).code || '')
-                  : '';
-              if (code === 'not-found') {
-                await setDoc(ref, {
-                  agencyId: cleanAgencyId,
-                  snapshotId: docId,
-                  ownerUid,
-                  adminUids: safeAdminUids,
-                  date: cleanDate,
-                  savedAt: cleanSavedAt,
-                  trigger: cleanTrigger,
-                  payload,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-              } else {
-                throw updateErr;
-              }
+                updatedAt: serverTimestampLite(),
+              }),
+              15000
+            );
+          } catch (updateErr) {
+            const code =
+              typeof updateErr === 'object' && updateErr !== null && 'code' in updateErr
+                ? String((updateErr as { code?: unknown }).code || '')
+                : '';
+            const msg = updateErr instanceof Error ? updateErr.message.toLowerCase() : '';
+            if (code === 'not-found' || msg.includes('no document to update') || msg.includes('not-found')) {
+              await withNetworkTimeout(setDocLite(ref, buildCreateBody()), 15000);
+              createdNew = true;
+            } else {
+              throw updateErr;
             }
-          } else {
-            await setDoc(ref, {
-              agencyId: cleanAgencyId,
-              snapshotId: docId,
-              ownerUid,
-              adminUids: safeAdminUids,
-              date: cleanDate,
-              savedAt: cleanSavedAt,
-              trigger: cleanTrigger,
-              payload,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
           }
           knownArchiveDocIds.add(docId);
           knownArchiveSigs[docId] = sig;
           recordFirestoreWriteUnits(JSON.stringify(payload).length + 640, 1, 'archives');
+          if (createdNew) {
+            // allow create evaluates exists(/agencies/{agencyId})
+            recordFirestoreReadUnits(512, 1, 'archives');
+          }
         } catch (err) {
           handleFirestoreError(err, existed ? OperationType.UPDATE : OperationType.CREATE, ref.path);
         }
@@ -7448,9 +7502,10 @@ export async function syncAdminArchivesCloud(
     const slice = toDelete.slice(i, i + CONCURRENCY);
     await Promise.all(
       slice.map(async (staleId) => {
-        const ref = doc(db, 'agencies', cleanAgencyId, 'archives', staleId);
+        const ref = docLite(dbLite, 'agencies', cleanAgencyId, 'archives', staleId);
         try {
-          await deleteDoc(ref);
+          await withNetworkTimeout(deleteDocLite(ref), 12000);
+          recordFirestoreWriteUnits(1024, 1, 'archives');
           knownArchiveDocIds.delete(staleId);
           delete knownArchiveSigs[staleId];
         } catch (err) {
@@ -7489,9 +7544,10 @@ export async function deleteAdminArchivesByIdCloud(
     const slice = docIds.slice(i, i + CONCURRENCY);
     await Promise.all(
       slice.map(async (docId) => {
-        const ref = doc(db, 'agencies', cleanAgencyId, 'archives', docId);
+        const ref = docLite(dbLite, 'agencies', cleanAgencyId, 'archives', docId);
         try {
-          await deleteDoc(ref);
+          await withNetworkTimeout(deleteDocLite(ref), 12000);
+          recordFirestoreWriteUnits(1024, 1, 'archives');
           knownArchiveDocIds.delete(docId);
           delete knownArchiveSigs[docId];
         } catch (err) {
@@ -7975,6 +8031,7 @@ export async function pushAdminAgentSheetSyncCloud(
     if (!resolvedExists) {
       try {
         const snap = await getDoc(sheetRef);
+        recordFirestoreReadUnits(snap.exists() ? 1024 : 512, 1, 'agentSheets');
         resolvedExists = snap.exists();
       } catch {
         // Proceed with create attempt
@@ -8095,14 +8152,17 @@ export async function fetchAgentSyncPreviewOnce(
       getDocLite(docLite(dbLite, 'agencies', cleanAgencyId, 'agentSync', 'preview')),
       10000
     );
-    if (!snap.exists()) return null;
+    if (!snap.exists()) {
+      recordFirestoreReadUnits(1024, 2, 'agentSync');
+      return null;
+    }
     const raw = snap.data() as CloudAgentSyncPreviewDoc;
     const previewBytes =
       (raw.packed1PM?.length || 0) +
       (raw.packed6PM?.length || 0) +
       (raw.packed8PM?.length || 0) +
       1024;
-    recordFirestoreReadUnits(previewBytes, 1, 'agentSync');
+    recordFirestoreReadUnits(previewBytes + 4096, 2, 'agentSync');
     return raw;
   } catch (err) {
     if (isFirestoreQuotaExceededError(err)) {
@@ -8134,7 +8194,8 @@ export function subscribeAgentPortal(
     doc(db, 'agencies', agencyId),
     (snap) => {
       if (snap.exists() && !snap.metadata.fromCache) {
-        recordFirestoreReadUnits(estimateFirestoreDocBytes(snap.data(), 512), 1, 'agency');
+        // Agency doc read + 1 security-rule member lookup
+        recordFirestoreReadUnits(estimateFirestoreDocBytes(snap.data(), 512) + 4096, 2, 'agency');
       }
       if (!snap.exists() && snap.metadata.fromCache) return;
       callbacks.onAgency(snap.exists() ? (snap.data() as CloudAgencyDoc) : null);
@@ -8154,13 +8215,14 @@ export function subscribeAgentPortal(
     (snap) => {
       if (!snap.exists()) {
         if (snap.metadata.fromCache) return;
+        recordFirestoreReadUnits(1024, 2, 'agentSheets');
         callbacks.onAgent(null);
         callbacks.onAccessRevoked('Yeh Entry Agent link agency mein nahi mila.');
         return;
       }
       const a = snap.data() as CloudAgentDoc;
       if (!snap.metadata.fromCache) {
-        recordFirestoreReadUnits(750, 1, 'agentSheets');
+        recordFirestoreReadUnits(4096 + 750, 2, 'agentSheets');
       }
       if (!a.active && !options?.allowInactive) {
         callbacks.onAccessRevoked('Admin ne aapka Entry Agent link abhi pause kiya hua hai.');
@@ -8185,13 +8247,14 @@ export function subscribeAgentPortal(
         const raw = snap.data() as Partial<CloudAgentSheetDoc>;
         if (!snap.metadata.fromCache) {
           recordFirestoreReadUnits(
-            estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900),
-            1,
+            estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900) + 8192,
+            3,
             'agentSheets'
           );
         }
         callbacks.onSheet(hydrateAgentSheetDoc(raw as CloudAgentSheetDoc));
       } else if (!snap.metadata.fromCache) {
+        recordFirestoreReadUnits(2048, 2, 'agentSheets');
         callbacks.onSheet(null);
       }
     },
@@ -8238,6 +8301,7 @@ export async function recordAgentAppOpen(
       updatedAt: serverTimestamp(),
     });
     recordFirestoreWriteUnits(768, 1, 'presence');
+    recordFirestoreReadUnits(1024, 1, 'agentSheets');
     try {
       window.localStorage.setItem(throttleKey, String(Date.now()));
     } catch {
@@ -8323,6 +8387,7 @@ export async function saveAgentOwnSheet(
     if (!resolvedExists) {
       try {
         const snap = await getDoc(sheetRef);
+        recordFirestoreReadUnits(snap.exists() ? 1024 : 512, 1, 'agentSheets');
         resolvedExists = snap.exists();
       } catch {
         // Proceed with create attempt
@@ -8349,8 +8414,8 @@ export async function saveAgentOwnSheet(
     }
     const approxBytes = estimateSheetDocBytes(e1, e6, e8, 900);
     recordFirestoreWriteUnits(approxBytes, 1, 'agentSheets');
-    // Server security-rule check on Share Admin save reads tiny member + agent docs (~2 Read Units)
-    recordFirestoreReadUnits(4096, 2, 'agentSheets');
+    // Server security-rule check on Share Admin save reads member + agent + agency docs (~4 Read Units)
+    recordFirestoreReadUnits(12288, 4, 'agentSheets');
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -8368,14 +8433,19 @@ export interface CloudQuotaUsageReport {
   readOps: number;
   writeUnits: number;
   writeOps: number;
+  readsBySource?: Partial<Record<FirestoreReadSource, number>>;
+  bySource?: Partial<Record<FirestoreWriteSource, number>>;
+  quotaExhausted?: boolean;
+  quotaExhaustedReason?: 'read' | 'write' | 'unknown';
   updatedAtMs: number;
 }
 
 /**
- * Lightweight per-device daily Firestore quota reporter.
- * Runs on Admin, Master, Seller, and Share Admin phones with smart delta-gating so Admin's
- * Live Status meter shows TRUE combined agency usage across all devices in real time without
- * burning extra quota (~250B single-doc stateless REST write, only when meaningful usage occurs).
+ * Dual-path per-device daily Firestore quota reporter:
+ * 1) Instant Zero-Firestore Live Relay push (~1.8s debounce + keepalive on pagehide) -> Admin sees
+ *    real-time usage & per-source breakdown across EVERY phone without spending a single Firestore read/write!
+ * 2) Ultra-frugal Firestore quotaUsage backup doc (only on large deltas / 5-min cooldown) so counts
+ *    survive server restarts.
  */
 export function startQuotaUsageReporter(params: {
   agencyId?: string;
@@ -8393,22 +8463,98 @@ export function startQuotaUsageReporter(params: {
   if (!cleanUid || !cleanOwnerUid) return () => {};
 
   let stopped = false;
-  let timerId: number | null = null;
-  let inFlight = false;
+  let firestoreTimerId: number | null = null;
+  let relayTimerId: number | null = null;
+  let firestoreInFlight = false;
+  let relayInFlight = false;
   let lastQuotaDate = '';
   let lastSentReads = -1;
   let lastSentWrites = -1;
   let lastSentAt = 0;
 
-  const clearTimer = () => {
-    if (timerId !== null && typeof window !== 'undefined') {
-      window.clearTimeout(timerId);
-      timerId = null;
+  let lastRelayQuotaDate = '';
+  let lastRelayReads = -1;
+  let lastRelayWrites = -1;
+  let lastRelayExhausted = false;
+  let lastRelaySentAt = 0;
+
+  const clearTimers = () => {
+    if (typeof window !== 'undefined') {
+      if (firestoreTimerId !== null) {
+        window.clearTimeout(firestoreTimerId);
+        firestoreTimerId = null;
+      }
+      if (relayTimerId !== null) {
+        window.clearTimeout(relayTimerId);
+        relayTimerId = null;
+      }
     }
   };
 
-  const flushNow = async (force = false): Promise<void> => {
-    if (stopped || inFlight) return;
+  const flushRelayNow = async (force = false, keepalive = false): Promise<void> => {
+    if (stopped || (relayInFlight && !keepalive)) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (!auth.currentUser || auth.currentUser.uid !== cleanUid) return;
+
+    const usage = getFirestoreDailyUsage();
+    const { quotaDatePst } = getFirestoreQuotaResetInfo();
+    if (lastRelayQuotaDate && lastRelayQuotaDate !== quotaDatePst) {
+      lastRelayReads = -1;
+      lastRelayWrites = -1;
+      lastRelayExhausted = false;
+    }
+
+    const readUnits = Math.max(0, Math.min(500000, Math.round(usage.readUnits || 0)));
+    const readOps = Math.max(0, Math.min(500000, Math.round(usage.readOps || 0)));
+    const writeUnits = Math.max(0, Math.min(500000, Math.round(usage.writeUnits || 0)));
+    const writeOps = Math.max(0, Math.min(500000, Math.round(usage.writeOps || 0)));
+    const exhausted = Boolean(usage.quotaExhausted);
+
+    if (
+      !force &&
+      lastRelayReads >= 0 &&
+      readUnits === lastRelayReads &&
+      writeUnits === lastRelayWrites &&
+      exhausted === lastRelayExhausted
+    ) {
+      return;
+    }
+
+    relayInFlight = true;
+    try {
+      const ok = await relayReportQuotaUsage(
+        {
+          agencyId: cleanAgencyId,
+          ownerUid: cleanOwnerUid,
+          role: params.role,
+          partyId: cleanPartyId,
+          label: cleanLabel,
+          quotaDatePst,
+          readUnits,
+          readOps,
+          writeUnits,
+          writeOps,
+          readsBySource: usage.readsBySource || {},
+          bySource: usage.bySource || {},
+          ...(exhausted ? { quotaExhausted: true } : {}),
+          ...(usage.quotaExhaustedReason ? { quotaExhaustedReason: usage.quotaExhaustedReason } : {}),
+        },
+        keepalive
+      );
+      if (ok) {
+        lastRelayQuotaDate = quotaDatePst;
+        lastRelayReads = readUnits;
+        lastRelayWrites = writeUnits;
+        lastRelayExhausted = exhausted;
+        lastRelaySentAt = Date.now();
+      }
+    } finally {
+      relayInFlight = false;
+    }
+  };
+
+  const flushFirestoreNow = async (force = false): Promise<void> => {
+    if (stopped || firestoreInFlight) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     if (isFirestoreQuotaCooldownActive()) return;
     if (!auth.currentUser || auth.currentUser.uid !== cleanUid) return;
@@ -8426,18 +8572,17 @@ export function startQuotaUsageReporter(params: {
     const writeOps = Math.max(0, Math.min(500000, Math.round(usage.writeOps || 0)));
 
     // Allow the initial boot report (lastSentReads < 0) even when readUnits/writeUnits are 0
-    // (e.g. cached startup) so Admin immediately sees every active phone as Live (1 Write Unit once).
     if (lastSentReads >= 0 && readUnits === 0 && writeUnits === 0) return;
 
     const readDelta = lastSentReads < 0 ? readUnits : Math.max(0, readUnits - lastSentReads);
     const writeDelta = lastSentWrites < 0 ? writeUnits : Math.max(0, writeUnits - lastSentWrites);
-    const minReadDelta = force ? 40 : 120;
-    const minWriteDelta = force ? 20 : 60;
+    const minReadDelta = force ? 60 : 200;
+    const minWriteDelta = force ? 30 : 100;
     if (lastSentReads >= 0 && readDelta < minReadDelta && writeDelta < minWriteDelta) {
       return;
     }
 
-    inFlight = true;
+    firestoreInFlight = true;
     try {
       const ref = docLite(dbLite, 'agencies', cleanAgencyId, 'quotaUsage', cleanUid);
       await withNetworkTimeout(
@@ -8472,64 +8617,93 @@ export function startQuotaUsageReporter(params: {
       }
       // Best-effort telemetry — never interrupt user ledger operations
     } finally {
-      inFlight = false;
+      firestoreInFlight = false;
     }
   };
 
   const scheduleFromUsage = (usage: FirestoreDailyUsage) => {
-    if (stopped) return;
+    if (stopped || typeof window === 'undefined') return;
     const { quotaDatePst } = getFirestoreQuotaResetInfo();
     if (lastQuotaDate && lastQuotaDate !== quotaDatePst) {
       lastSentReads = -1;
       lastSentWrites = -1;
     }
+    if (lastRelayQuotaDate && lastRelayQuotaDate !== quotaDatePst) {
+      lastRelayReads = -1;
+      lastRelayWrites = -1;
+      lastRelayExhausted = false;
+    }
     const readUnits = Math.round(usage.readUnits || 0);
     const writeUnits = Math.round(usage.writeUnits || 0);
+    const exhausted = Boolean(usage.quotaExhausted);
+
+    // 1. Instant Zero-Firestore Relay schedule (~800ms debounce, 0 Firestore cost!)
+    const relayChanged =
+      lastRelayReads < 0 ||
+      readUnits !== lastRelayReads ||
+      writeUnits !== lastRelayWrites ||
+      exhausted !== lastRelayExhausted;
+    if (relayChanged && relayTimerId === null) {
+      const delayMs =
+        lastRelayReads < 0
+          ? 500
+          : exhausted && !lastRelayExhausted
+            ? 150
+            : Math.max(800, 1000 - (Date.now() - lastRelaySentAt));
+      relayTimerId = window.setTimeout(() => {
+        relayTimerId = null;
+        void flushRelayNow(false, false);
+      }, delayMs);
+    }
+
+    // 2. Frugal Firestore fallback backup schedule
     if (lastSentReads >= 0 && readUnits === 0 && writeUnits === 0) return;
 
     const readDelta = lastSentReads < 0 ? readUnits : Math.max(0, readUnits - lastSentReads);
     const writeDelta = lastSentWrites < 0 ? writeUnits : Math.max(0, writeUnits - lastSentWrites);
 
-    // Ultra-frugal reporting (<0.05% of daily quota across all phones combined):
-    // First boot report -> 15s; steady updates -> >=120R or >=60W with 3-minute cooldown.
     let targetDelayMs: number | null = null;
     if (lastSentReads < 0) {
-      targetDelayMs = 15000;
-    } else if (readDelta >= 350 || writeDelta >= 150) {
-      targetDelayMs = Math.max(10000, 60000 - (Date.now() - lastSentAt));
-    } else if (readDelta >= 120 || writeDelta >= 60) {
-      targetDelayMs = Math.max(15000, 180000 - (Date.now() - lastSentAt));
+      targetDelayMs = 20000;
+    } else if (readDelta >= 450 || writeDelta >= 200) {
+      targetDelayMs = Math.max(15000, 120000 - (Date.now() - lastSentAt));
+    } else if (readDelta >= 200 || writeDelta >= 100) {
+      targetDelayMs = Math.max(20000, 300000 - (Date.now() - lastSentAt));
     }
 
-    if (targetDelayMs === null || timerId !== null) return;
-    if (typeof window !== 'undefined') {
-      timerId = window.setTimeout(() => {
-        timerId = null;
-        void flushNow(false);
-      }, targetDelayMs);
-    }
+    if (targetDelayMs === null || firestoreTimerId !== null) return;
+    firestoreTimerId = window.setTimeout(() => {
+      firestoreTimerId = null;
+      void flushFirestoreNow(false);
+    }, targetDelayMs);
   };
 
   const unsubUsage = subscribeFirestoreDailyUsage(scheduleFromUsage);
 
-  // Always schedule initial boot report so phones that load purely from local cache still appear Live
+  // Immediately schedule initial boot report so phones appear Live within ~1s
   scheduleFromUsage(getFirestoreDailyUsage());
 
   const handleVisibility = () => {
     if (typeof document === 'undefined') return;
-    if (document.visibilityState === 'visible' && lastSentReads < 0) {
-      // Retry initial report when user returns after quota reset / reconnect
-      scheduleFromUsage(getFirestoreDailyUsage());
+    if (document.visibilityState === 'hidden') {
+      void flushRelayNow(false, true);
+    } else if (document.visibilityState === 'visible') {
+      void flushRelayNow(true, false);
+      if (lastSentReads < 0) {
+        scheduleFromUsage(getFirestoreDailyUsage());
+      }
     }
   };
   const handleOnline = () => {
+    void flushRelayNow(true, false);
     if (lastSentReads < 0) {
       scheduleFromUsage(getFirestoreDailyUsage());
     }
   };
   const handlePageHide = () => {
-    clearTimer();
-    void flushNow(true);
+    clearTimers();
+    void flushRelayNow(false, true);
+    void flushFirestoreNow(true);
   };
 
   if (typeof document !== 'undefined') {
@@ -8542,7 +8716,7 @@ export function startQuotaUsageReporter(params: {
 
   return () => {
     stopped = true;
-    clearTimer();
+    clearTimers();
     unsubUsage();
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibility);
@@ -8688,6 +8862,10 @@ export interface AggregatedAgencyQuotaUsage {
   remoteWriteUnits: number;
   reportingDeviceCount: number;
   lastActivityAt: number;
+  readsBySource: Partial<Record<FirestoreReadSource, number>>;
+  writesBySource: Partial<Record<FirestoreWriteSource, number>>;
+  anyRemoteQuotaExhausted: boolean;
+  remoteQuotaExhaustedReason?: 'read' | 'write' | 'unknown';
   byRole: Record<
     'admin' | 'master' | 'client' | 'agent',
     { readUnits: number; writeUnits: number; count: number }
@@ -8709,6 +8887,43 @@ export function aggregateAgencyQuotaUsage(
   const selfWriteUnits = Math.max(localUsage.writeUnits || 0, selfRemote?.writeUnits || 0);
   const selfWriteOps = Math.max(localUsage.writeOps || 0, selfRemote?.writeOps || 0);
   const selfUpdatedAt = Math.max(localUsage.lastActivityAt || 0, selfRemote?.updatedAtMs || 0);
+
+  const readsBySource: Partial<Record<FirestoreReadSource, number>> = {};
+  const writesBySource: Partial<Record<FirestoreWriteSource, number>> = {};
+
+  const mergeSelfSourceMax = <K extends string>(
+    target: Partial<Record<K, number>>,
+    localMap: Partial<Record<K, number>> | undefined,
+    remoteMap: Partial<Record<K, number>> | undefined
+  ) => {
+    const keys = new Set<string>([
+      ...Object.keys(localMap || {}),
+      ...Object.keys(remoteMap || {}),
+    ]);
+    for (const k of keys) {
+      const val = Math.max(
+        Number((localMap as Record<string, number> | undefined)?.[k]) || 0,
+        Number((remoteMap as Record<string, number> | undefined)?.[k]) || 0
+      );
+      if (val > 0) target[k as K] = val;
+    }
+  };
+
+  const addSourceMap = <K extends string>(
+    target: Partial<Record<K, number>>,
+    src: Partial<Record<K, number>> | undefined
+  ) => {
+    if (!src) return;
+    for (const [k, v] of Object.entries(src)) {
+      const n = Math.max(0, Math.round(Number(v) || 0));
+      if (n > 0) {
+        target[k as K] = ((target[k as K] as number | undefined) || 0) + n;
+      }
+    }
+  };
+
+  mergeSelfSourceMax(readsBySource, localUsage.readsBySource, selfRemote?.readsBySource);
+  mergeSelfSourceMax(writesBySource, localUsage.bySource, selfRemote?.bySource);
 
   const normalizeQuotaGroupKey = (
     role: 'admin' | 'master' | 'client' | 'agent',
@@ -8744,6 +8959,9 @@ export function aggregateAgencyQuotaUsage(
   let totalReadOps = selfReadOps;
   let totalWriteOps = selfWriteOps;
   let lastActivityAt = selfUpdatedAt;
+  let anyRemoteQuotaExhausted = Boolean(selfRemote?.quotaExhausted);
+  let remoteQuotaExhaustedReason: 'read' | 'write' | 'unknown' | undefined =
+    selfRemote?.quotaExhaustedReason;
 
   const byRole: AggregatedAgencyQuotaUsage['byRole'] = {
     admin: { readUnits: selfReadUnits, writeUnits: selfWriteUnits, count: 1 },
@@ -8754,6 +8972,16 @@ export function aggregateAgencyQuotaUsage(
 
   for (const r of todayReports) {
     if (currentUid && r.uid === currentUid) continue;
+    if (r.quotaExhausted) {
+      anyRemoteQuotaExhausted = true;
+      if (r.quotaExhaustedReason && r.quotaExhaustedReason !== 'unknown') {
+        remoteQuotaExhaustedReason = r.quotaExhaustedReason;
+      } else if (!remoteQuotaExhaustedReason) {
+        remoteQuotaExhaustedReason = 'unknown';
+      }
+    }
+    addSourceMap(readsBySource, r.readsBySource);
+    addSourceMap(writesBySource, r.bySource);
     const cleanLabel = (r.label || r.role.toUpperCase()).trim() || r.role.toUpperCase();
     const groupKey = normalizeQuotaGroupKey(r.role, cleanLabel, r.partyId, r.uid);
     const existing = mergedMap.get(groupKey);
@@ -8810,6 +9038,10 @@ export function aggregateAgencyQuotaUsage(
     remoteWriteUnits,
     reportingDeviceCount: devices.length,
     lastActivityAt,
+    readsBySource,
+    writesBySource,
+    anyRemoteQuotaExhausted,
+    ...(remoteQuotaExhaustedReason ? { remoteQuotaExhaustedReason } : {}),
     byRole,
     devices,
   };

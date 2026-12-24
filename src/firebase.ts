@@ -827,8 +827,8 @@ export function recordFirestoreReadUnits(
   const current = getFirestoreDailyUsage();
   const safeDocs = Math.max(1, Math.floor(docCount));
   // Firestore Enterprise bills 4 KiB per Read / Real-Time Update Unit (minimum 1 unit per doc)
-  // including document path, field names, and index entry scan overhead (~1.35x raw payload).
-  const billedBytes = Math.max(512, Math.round(approxBytes * 1.35));
+  // including document path, field names, and index entry scan overhead (~1.45x raw payload).
+  const billedBytes = Math.max(512, Math.round(approxBytes * 1.45));
   const units = Math.max(safeDocs, Math.ceil(billedBytes / 4096));
   const now = Date.now();
   const nextReadsBySource: Partial<Record<FirestoreReadSource, number>> = {
@@ -1199,6 +1199,7 @@ async function testConnection(retryAttempt = 0): Promise<void> {
   }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    recordFirestoreReadUnits(512, 1, 'other');
     markConnectionVerified();
   } catch (error) {
     if (isPageUnloading) return;
@@ -1208,6 +1209,7 @@ async function testConnection(retryAttempt = 0): Promise<void> {
         : '';
     // A permission-denied or not-found response confirms the live Firestore backend responded
     if (code === 'permission-denied' || code === 'not-found' || code === 'unauthenticated') {
+      recordFirestoreReadUnits(512, 1, 'other');
       markConnectionVerified();
       return;
     }

@@ -185,8 +185,19 @@ export function SettingsDrawer({
 
   const combined = aggregateAgencyQuotaUsage(usage, currentUid, quotaReports);
 
-  const readStatusIsBad = effectiveStatus === 'read-full' || effectiveStatus === 'quota-full';
-  const writeHardFull = effectiveStatus === 'write-full' || effectiveStatus === 'quota-full';
+  const remoteExhausted = combined.anyRemoteQuotaExhausted;
+  const remoteReason = combined.remoteQuotaExhaustedReason || 'unknown';
+  const effectiveWithRemote =
+    effectiveStatus === 'live' && remoteExhausted
+      ? remoteReason === 'read'
+        ? 'read-full'
+        : remoteReason === 'write'
+          ? 'write-full'
+          : 'quota-full'
+      : effectiveStatus;
+
+  const readStatusIsBad = effectiveWithRemote === 'read-full' || effectiveWithRemote === 'quota-full';
+  const writeHardFull = effectiveWithRemote === 'write-full' || effectiveWithRemote === 'quota-full';
 
   const displayReadUnits = readStatusIsBad
     ? FIRESTORE_FREE_DAILY_READ_LIMIT
@@ -206,14 +217,14 @@ export function SettingsDrawer({
     Math.round((displayWriteUnits / FIRESTORE_FREE_DAILY_WRITE_LIMIT) * 100)
   );
 
-  const highUsageWarn = effectiveStatus === 'live' && (readPct >= 75 || writePct >= 75);
-  const criticalUsageWarn = effectiveStatus === 'live' && (readPct >= 90 || writePct >= 90);
+  const highUsageWarn = effectiveWithRemote === 'live' && (readPct >= 75 || writePct >= 75);
+  const criticalUsageWarn = effectiveWithRemote === 'live' && (readPct >= 90 || writePct >= 90);
 
   let statusTone: 'safe' | 'warn' | 'full' | 'checking' = 'checking';
   let statusBadge = 'Checking...';
   let statusSub = `Reset: ${resetInfo.nextResetIstLabel} (${resetInfo.hoursUntilReset}h ${resetInfo.minutesUntilReset}m baaki)`;
 
-  if (effectiveStatus === 'live') {
+  if (effectiveWithRemote === 'live') {
     if (criticalUsageWarn) {
       statusTone = 'warn';
       statusBadge = 'Limit High';
@@ -224,27 +235,27 @@ export function SettingsDrawer({
       statusTone = 'safe';
       statusBadge = 'Live';
     }
-  } else if (effectiveStatus === 'read-full') {
+  } else if (effectiveWithRemote === 'read-full') {
     statusTone = 'full';
     statusBadge = 'Read Full';
-  } else if (effectiveStatus === 'write-full') {
+  } else if (effectiveWithRemote === 'write-full') {
     statusTone = 'full';
     statusBadge = 'Write Full';
-  } else if (effectiveStatus === 'quota-full') {
+  } else if (effectiveWithRemote === 'quota-full') {
     statusTone = 'full';
     statusBadge = 'Limit Full';
-  } else if (effectiveStatus === 'offline') {
+  } else if (effectiveWithRemote === 'offline') {
     statusTone = 'warn';
     statusBadge = 'Offline';
-  } else if (effectiveStatus === 'error') {
+  } else if (effectiveWithRemote === 'error') {
     statusTone = 'warn';
     statusBadge = 'Check Again';
   }
 
   const writeStatusIsBad =
-    effectiveStatus === 'write-full' ||
-    effectiveStatus === 'quota-full' ||
-    effectiveStatus === 'read-full';
+    effectiveWithRemote === 'write-full' ||
+    effectiveWithRemote === 'quota-full' ||
+    effectiveWithRemote === 'read-full';
 
   return (
     <div
@@ -416,13 +427,22 @@ export function SettingsDrawer({
                       </div>
                     </div>
 
+                    {!readStatusIsBad && !writeHardFull && highUsageWarn && (
+                      <div className="rounded-md bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-500/40 px-2.5 py-2 text-[10px] leading-relaxed font-medium text-amber-900 dark:text-amber-200">
+                        <span className="font-bold">
+                          {criticalUsageWarn ? 'Alert: Limit 90%+ kharch ho chuka hai!' : 'Warning: Limit 75%+ kharch ho chuka hai.'}
+                        </span>{' '}
+                        Niche "Kaha Kharch Hua" aur phone list me turant dekhein kis cheez par zyada Read/Write lag raha hai.
+                      </div>
+                    )}
+
                     {(readStatusIsBad || writeHardFull) && (
                       <div className="rounded-md bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 px-2.5 py-2 text-[10px] leading-relaxed font-medium text-rose-800 dark:text-rose-200">
                         {readStatusIsBad ? (
                           <>
                             <span className="font-bold">Google Cloud server par 50,000 Read Limit poora ho chuka hai.</span>{' '}
                             {combined.totalReadUnits < FIRESTORE_FREE_DAILY_READ_LIMIT
-                              ? `Niche dikhne wala hisaab (${combined.totalReadUnits.toLocaleString()}) sirf in phones ka local estimate hai — baaki reads server rules, reconnects, aur dusre open tabs/phones se kharch hue hain.`
+                              ? `Niche dikhne wala hisaab (${combined.totalReadUnits.toLocaleString()}) sabhi connected phones ka live record hai — baaki reads server rules ya offline tabs se kharch hue hain.`
                               : null}{' '}
                             Free limit <span className="font-bold">{resetInfo.nextResetIstLabel}</span> par reset hoga.
                           </>
@@ -435,6 +455,81 @@ export function SettingsDrawer({
                       </div>
                     )}
                   </div>
+
+                  {/* Kaha Kharch Hua (Live Per-Category Breakdown across ALL phones) */}
+                  {(() => {
+                    const r = combined.readsBySource || {};
+                    const w = combined.writesBySource || {};
+                    const categories = [
+                      {
+                        key: 'sheets',
+                        label: 'Seller / Master Sheets',
+                        reads: r.sheets || 0,
+                        writes: w.sheets || 0,
+                      },
+                      {
+                        key: 'agent',
+                        label: 'Share Admin Sync',
+                        reads: (r.agentSheets || 0) + (r.agentSync || 0),
+                        writes: (w.agentSheets || 0) + (w.agentSync || 0),
+                      },
+                      {
+                        key: 'archives',
+                        label: 'Archives & Day Close',
+                        reads: r.archives || 0,
+                        writes: w.archives || 0,
+                      },
+                      {
+                        key: 'vault',
+                        label: 'Cloud Backup / Vault',
+                        reads: r.vault || 0,
+                        writes: (w.backup || 0) + (w.config || 0),
+                      },
+                      {
+                        key: 'agency',
+                        label: 'Agency, IDs & Rules',
+                        reads: r.agency || 0,
+                        writes: (w.agency || 0) + (w.presence || 0),
+                      },
+                      {
+                        key: 'other',
+                        label: 'Checks & Other',
+                        reads: r.other || 0,
+                        writes: w.other || 0,
+                      },
+                    ]
+                      .filter((c) => c.reads > 0 || c.writes > 0)
+                      .sort((a, b) => b.reads + b.writes - (a.reads + a.writes));
+
+                    if (categories.length === 0) return null;
+                    return (
+                      <div className="rounded-lg bg-white/95 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-700/60 px-3 py-2 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                            Kaha Kharch Hua <span className="text-[9px] font-semibold text-emerald-600 dark:text-emerald-400">(Live)</span>
+                          </span>
+                          <span className="text-[9px] font-semibold text-slate-400 dark:text-slate-500">
+                            Sabhi phones milakar
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 gap-1">
+                          {categories.map((cat) => (
+                            <div
+                              key={cat.key}
+                              className="flex items-center justify-between gap-2 text-[10px] py-0.5"
+                            >
+                              <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                                {cat.label}
+                              </span>
+                              <span className="font-bold font-mono-tabular text-slate-600 dark:text-slate-300 shrink-0">
+                                R {cat.reads.toLocaleString()} · W {cat.writes.toLocaleString()}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Who Is Using How Much (All IDs: Live + Waiting, strictly one row per name) */}
                   {(() => {
