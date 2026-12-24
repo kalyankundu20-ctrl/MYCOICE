@@ -1,0 +1,725 @@
+import { auth } from '../firebase';
+import { SessionId, TicketEntryRow } from '../types/ledger';
+import type { CloudAgencyDoc, CloudAgentDoc, CloudAgentSheetDoc } from './cloudSync';
+
+export interface RelayAgencyMetaPayload {
+  agencyId: string;
+  name?: string;
+  ownerUid: string;
+  adminUids: string[];
+  date: string;
+  sellerNames: string[];
+  itemOptions: string[];
+  limitThreshold: number;
+  sellerLimitThreshold?: number;
+  excludedPrizeNames?: string[];
+  theme?: string;
+  agents?: Array<{
+    agentId: string;
+    name: string;
+    active: boolean;
+    accessKey: string;
+    assignedUid: string;
+  }>;
+}
+
+export interface RelayAgentSheetWire {
+  agencyId: string;
+  agentId: string;
+  agentName: string;
+  ownerUid: string;
+  adminUids: string[];
+  assignedUid: string;
+  date: string;
+  sellerNames: string[];
+  itemOptions: string[];
+  limitThreshold: number;
+  entries1PM: TicketEntryRow[];
+  entries6PM: TicketEntryRow[];
+  entries8PM: TicketEntryRow[];
+  updatedByUid: string;
+  updatedAtMs: number;
+}
+
+export interface RelayAgencyWire {
+  agencyId: string;
+  name: string;
+  ownerUid: string;
+  adminUids: string[];
+  date: string;
+  sellerNames: string[];
+  itemOptions: string[];
+  limitThreshold: number;
+  sellerLimitThreshold?: number;
+  excludedPrizeNames?: string[];
+  theme?: string;
+  updatedAtMs: number;
+}
+
+export function relaySheetToCloudAgentSheet(sheet: RelayAgentSheetWire): CloudAgentSheetDoc {
+  return {
+    agencyId: sheet.agencyId,
+    agentId: sheet.agentId,
+    agentName: sheet.agentName,
+    ownerUid: sheet.ownerUid,
+    adminUids: Array.isArray(sheet.adminUids) ? sheet.adminUids : [],
+    assignedUid: sheet.assignedUid || '',
+    date: sheet.date || '',
+    sellerNames: Array.isArray(sheet.sellerNames) ? sheet.sellerNames : [],
+    itemOptions: Array.isArray(sheet.itemOptions) ? sheet.itemOptions : [],
+    limitThreshold: typeof sheet.limitThreshold === 'number' ? sheet.limitThreshold : 10,
+    entries1PM: Array.isArray(sheet.entries1PM) ? sheet.entries1PM : [],
+    entries6PM: Array.isArray(sheet.entries6PM) ? sheet.entries6PM : [],
+    entries8PM: Array.isArray(sheet.entries8PM) ? sheet.entries8PM : [],
+    updatedByUid: sheet.updatedByUid || '',
+    updatedAt: sheet.updatedAtMs || Date.now(),
+  };
+}
+
+export function relayAgencyToCloudAgency(agency: RelayAgencyWire): CloudAgencyDoc {
+  return {
+    agencyId: agency.agencyId,
+    name: agency.name || 'KK Agency',
+    ownerUid: agency.ownerUid || '',
+    adminUids: Array.isArray(agency.adminUids) ? agency.adminUids : [],
+    date: agency.date || '',
+    limitThreshold: typeof agency.limitThreshold === 'number' ? agency.limitThreshold : 10,
+    sellerLimitThreshold:
+      typeof agency.sellerLimitThreshold === 'number' ? agency.sellerLimitThreshold : 20,
+    excludedPrizeNames: Array.isArray(agency.excludedPrizeNames) ? agency.excludedPrizeNames : [],
+    itemOptions:
+      Array.isArray(agency.itemOptions) && agency.itemOptions.length > 0
+        ? agency.itemOptions
+        : ['M5', 'M10', 'M15', 'M20', 'D5', 'D10', 'D15', 'D20', 'E5', 'E10', 'E15', 'E20'],
+    winning1PM: '',
+    winning6PM: '',
+    winning8PM: '',
+    theme: (agency.theme || 'ocean') as CloudAgencyDoc['theme'],
+    updatedAt: agency.updatedAtMs || Date.now(),
+  };
+}
+
+async function getFreshIdToken(): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) return '';
+  try {
+    return await user.getIdToken(false);
+  } catch {
+    return '';
+  }
+}
+
+async function fetchRelayJson<T>(
+  url: string,
+  options: {
+    method?: 'GET' | 'POST';
+    body?: unknown;
+    timeoutMs?: number;
+    extraHeaders?: Record<string, string>;
+  } = {}
+): Promise<T> {
+  const token = await getFreshIdToken();
+  if (!token) {
+    throw new Error('UNAUTHENTICATED');
+  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), options.timeoutMs ?? 8000);
+  try {
+    const resp = await fetch(url, {
+      method: options.method || 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(options.extraHeaders || {}),
+      },
+      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      signal: controller.signal,
+    });
+    const text = await resp.text();
+    let data: unknown = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = {};
+    }
+    if (!resp.ok) {
+      const errCode =
+        data && typeof data === 'object' && 'error' in data
+          ? String((data as { error?: unknown }).error || `HTTP_${resp.status}`)
+          : `HTTP_${resp.status}`;
+      const err = new Error(errCode) as Error & { status?: number; payload?: unknown };
+      err.status = resp.status;
+      err.payload = data;
+      throw err;
+    }
+    return data as T;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function relaySyncAdminRegistry(
+  payload: RelayAgencyMetaPayload
+): Promise<{ ok: boolean; sheets: CloudAgentSheetDoc[] } | null> {
+  if (typeof window === 'undefined' || navigator.onLine === false) return null;
+  try {
+    const res = await fetchRelayJson<{ ok: boolean; sheets?: RelayAgentSheetWire[] }>(
+      '/api/relay/admin/sync-registry',
+      { method: 'POST', body: payload, timeoutMs: 8000 }
+    );
+    return {
+      ok: Boolean(res.ok),
+      sheets: Array.isArray(res.sheets) ? res.sheets.map(relaySheetToCloudAgentSheet) : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function relayFetchAdminState(
+  agencyId: string
+): Promise<CloudAgentSheetDoc[] | null> {
+  if (typeof window === 'undefined' || navigator.onLine === false) return null;
+  try {
+    const res = await fetchRelayJson<{ ok: boolean; sheets?: RelayAgentSheetWire[] }>(
+      `/api/relay/admin/state?agencyId=${encodeURIComponent(agencyId)}`,
+      { method: 'GET', timeoutMs: 8000 }
+    );
+    return Array.isArray(res.sheets) ? res.sheets.map(relaySheetToCloudAgentSheet) : [];
+  } catch {
+    return null;
+  }
+}
+
+export async function relayPushAdminAgentSheet(params: {
+  agencyId: string;
+  agentId: string;
+  agentName: string;
+  date: string;
+  sellerNames: string[];
+  itemOptions: string[];
+  limitThreshold: number;
+  entries1PM: TicketEntryRow[];
+  entries6PM: TicketEntryRow[];
+  entries8PM: TicketEntryRow[];
+  changedSessions?: SessionId[];
+}): Promise<boolean> {
+  if (typeof window === 'undefined' || navigator.onLine === false) return false;
+  try {
+    await fetchRelayJson('/api/relay/admin/agent-sheet', {
+      method: 'POST',
+      body: params,
+      timeoutMs: 8000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function relayBootstrapAgent(params: {
+  agencyId: string;
+  agentId?: string;
+  accessKey?: string;
+}): Promise<{
+  agency: CloudAgencyDoc;
+  agent: CloudAgentDoc;
+  sheet: CloudAgentSheetDoc | null;
+} | null> {
+  if (typeof window === 'undefined' || navigator.onLine === false) return null;
+  try {
+    const res = await fetchRelayJson<{
+      ok: boolean;
+      agency: RelayAgencyWire;
+      agent: CloudAgentDoc;
+      sheet: RelayAgentSheetWire | null;
+    }>('/api/relay/agent/bootstrap', {
+      method: 'POST',
+      body: params,
+      timeoutMs: 9000,
+    });
+    if (!res.ok || !res.agent) return null;
+    return {
+      agency: relayAgencyToCloudAgency(res.agency),
+      agent: res.agent,
+      sheet: res.sheet ? relaySheetToCloudAgentSheet(res.sheet) : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function relayPushAgentSheet(params: {
+  agencyId: string;
+  agentId: string;
+  accessKey?: string;
+  date: string;
+  entries1PM: TicketEntryRow[];
+  entries6PM: TicketEntryRow[];
+  entries8PM: TicketEntryRow[];
+  changedSessions?: SessionId[];
+}): Promise<{ ok: boolean; updatedAtMs?: number; staleDate?: string; paused?: boolean }> {
+  if (typeof window === 'undefined' || navigator.onLine === false) {
+    return { ok: false };
+  }
+  try {
+    const res = await fetchRelayJson<{ ok: boolean; updatedAtMs?: number }>(
+      '/api/relay/agent/sheet',
+      {
+        method: 'POST',
+        body: params,
+        timeoutMs: 8000,
+      }
+    );
+    return { ok: Boolean(res.ok), updatedAtMs: res.updatedAtMs };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    const payload =
+      err && typeof err === 'object' && 'payload' in err
+        ? ((err as { payload?: Record<string, unknown> }).payload || {})
+        : {};
+    if (msg === 'AGENT_PAUSED') {
+      return { ok: false, paused: true };
+    }
+    if (msg === 'STALE_DATE' && typeof payload.agencyDate === 'string') {
+      return { ok: false, staleDate: payload.agencyDate };
+    }
+    return { ok: false };
+  }
+}
+
+function getRelayWsUrl(): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/api/relay/ws`;
+}
+
+/**
+ * Header-authenticated SSE fallback via fetch() ReadableStream (zero tokens in URLs).
+ */
+function startFetchSseStream(params: {
+  url: string;
+  extraHeaders?: Record<string, string>;
+  onMessage: (msg: Record<string, unknown>) => void;
+  onOpen?: () => void;
+  onClose?: () => void;
+}): () => void {
+  let disposed = false;
+  let activeController: AbortController | null = null;
+
+  const run = async () => {
+    const token = await getFreshIdToken();
+    if (disposed || !token) {
+      params.onClose?.();
+      return;
+    }
+    const controller = new AbortController();
+    activeController = controller;
+    try {
+      const resp = await fetch(params.url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'text/event-stream',
+          ...(params.extraHeaders || {}),
+        },
+        signal: controller.signal,
+      });
+      if (!resp.ok || !resp.body) {
+        params.onClose?.();
+        return;
+      }
+      params.onOpen?.();
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (!disposed) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split('\n\n');
+        buffer = frames.pop() || '';
+        for (const frame of frames) {
+          const line = frame
+            .split('\n')
+            .find((l) => l.startsWith('data:'));
+          if (!line) continue;
+          const jsonStr = line.slice(5).trim();
+          if (!jsonStr) continue;
+          try {
+            const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
+            params.onMessage(parsed);
+          } catch {
+            // Ignore malformed SSE frame
+          }
+        }
+      }
+    } catch {
+      // Stream ended or aborted
+    } finally {
+      if (!disposed) {
+        params.onClose?.();
+      }
+    }
+  };
+
+  void run();
+
+  return () => {
+    disposed = true;
+    activeController?.abort();
+  };
+}
+
+/**
+ * Real-time WebSocket (+ automatic SSE fallback) stream for Main Admin to receive
+ * Share Admin 1PM/6PM/8PM entries instantaneously — even when Firestore quota is 0!
+ */
+export function connectAdminLiveRelay(params: {
+  agencyId: string;
+  onSheets: (sheets: CloudAgentSheetDoc[]) => void;
+  onSheetUpdate: (sheet: CloudAgentSheetDoc) => void;
+  onConnectedChange?: (connected: boolean) => void;
+}): () => void {
+  if (typeof window === 'undefined') return () => {};
+  let disposed = false;
+  let ws: WebSocket | null = null;
+  let stopSse: (() => void) | null = null;
+  let reconnectTimer: number | null = null;
+  let pingTimer: number | null = null;
+  let wsFailures = 0;
+
+  const clearTimers = () => {
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (pingTimer !== null) {
+      window.clearInterval(pingTimer);
+      pingTimer = null;
+    }
+  };
+
+  const handleMessage = (msg: Record<string, unknown>) => {
+    if (disposed) return;
+    if (msg.type === 'relay:init' && Array.isArray(msg.sheets)) {
+      const sheets = (msg.sheets as RelayAgentSheetWire[]).map(relaySheetToCloudAgentSheet);
+      params.onSheets(sheets);
+    } else if (msg.type === 'relay:agent-sheet' && msg.sheet && typeof msg.sheet === 'object') {
+      params.onSheetUpdate(relaySheetToCloudAgentSheet(msg.sheet as RelayAgentSheetWire));
+    }
+  };
+
+  const scheduleReconnect = () => {
+    if (disposed) return;
+    params.onConnectedChange?.(false);
+    clearTimers();
+    const delayMs = Math.min(12000, 1500 + wsFailures * 1500);
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      void connect();
+    }, delayMs);
+  };
+
+  const connectViaSse = () => {
+    if (disposed) return;
+    stopSse?.();
+    stopSse = startFetchSseStream({
+      url: `/api/relay/admin/stream?agencyId=${encodeURIComponent(params.agencyId)}`,
+      onOpen: () => {
+        wsFailures = 0;
+        params.onConnectedChange?.(true);
+      },
+      onMessage: handleMessage,
+      onClose: () => {
+        stopSse = null;
+        scheduleReconnect();
+      },
+    });
+  };
+
+  const connect = async () => {
+    if (disposed) return;
+    if (navigator.onLine === false) {
+      scheduleReconnect();
+      return;
+    }
+    const token = await getFreshIdToken();
+    if (disposed || !token) {
+      scheduleReconnect();
+      return;
+    }
+
+    // Prefer WebSocket; if WS repeatedly fails behind a mobile proxy, switch cleanly to SSE
+    if (wsFailures >= 2 || typeof WebSocket === 'undefined') {
+      connectViaSse();
+      return;
+    }
+
+    try {
+      const socket = new WebSocket(getRelayWsUrl());
+      ws = socket;
+      let opened = false;
+
+      socket.onopen = () => {
+        if (disposed) {
+          socket.close();
+          return;
+        }
+        opened = true;
+        wsFailures = 0;
+        socket.send(
+          JSON.stringify({
+            type: 'auth',
+            role: 'admin',
+            agencyId: params.agencyId,
+            idToken: token,
+          })
+        );
+        params.onConnectedChange?.(true);
+        pingTimer = window.setInterval(() => {
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25000);
+      };
+
+      socket.onmessage = (ev) => {
+        try {
+          const parsed = JSON.parse(String(ev.data)) as Record<string, unknown>;
+          handleMessage(parsed);
+        } catch {
+          // Ignore malformed frame
+        }
+      };
+
+      socket.onerror = () => {
+        if (!opened) wsFailures += 1;
+      };
+
+      socket.onclose = () => {
+        if (!opened) wsFailures += 1;
+        if (ws === socket) ws = null;
+        clearTimers();
+        scheduleReconnect();
+      };
+    } catch {
+      wsFailures += 1;
+      connectViaSse();
+    }
+  };
+
+  const handleOnline = () => {
+    if (!ws && !stopSse) {
+      wsFailures = 0;
+      clearTimers();
+      void connect();
+    }
+  };
+  window.addEventListener('online', handleOnline);
+  void connect();
+
+  return () => {
+    disposed = true;
+    window.removeEventListener('online', handleOnline);
+    clearTimers();
+    stopSse?.();
+    stopSse = null;
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        // Ignore
+      }
+      ws = null;
+    }
+  };
+}
+
+/**
+ * Real-time WebSocket (+ automatic SSE fallback) stream for Share Admin to stay synced
+ * with Main Admin edits, deletes, and billing date changes — even when Firestore quota is 0!
+ */
+export function connectAgentLiveRelay(params: {
+  agencyId: string;
+  agentId: string;
+  accessKey?: string;
+  onAgency: (agency: CloudAgencyDoc) => void;
+  onAgent: (agent: CloudAgentDoc) => void;
+  onSheet: (sheet: CloudAgentSheetDoc | null) => void;
+  onPaused?: (reason: string) => void;
+  onConnectedChange?: (connected: boolean) => void;
+}): () => void {
+  if (typeof window === 'undefined') return () => {};
+  let disposed = false;
+  let ws: WebSocket | null = null;
+  let stopSse: (() => void) | null = null;
+  let reconnectTimer: number | null = null;
+  let pingTimer: number | null = null;
+  let wsFailures = 0;
+
+  const clearTimers = () => {
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (pingTimer !== null) {
+      window.clearInterval(pingTimer);
+      pingTimer = null;
+    }
+  };
+
+  const handleMessage = (msg: Record<string, unknown>) => {
+    if (disposed) return;
+    if (msg.type === 'relay:init') {
+      if (msg.agency && typeof msg.agency === 'object') {
+        params.onAgency(relayAgencyToCloudAgency(msg.agency as RelayAgencyWire));
+      }
+      if (msg.agent && typeof msg.agent === 'object') {
+        params.onAgent(msg.agent as CloudAgentDoc);
+      }
+      if (msg.sheet && typeof msg.sheet === 'object') {
+        params.onSheet(relaySheetToCloudAgentSheet(msg.sheet as RelayAgentSheetWire));
+      }
+    } else if (msg.type === 'relay:agency-meta' && msg.agency && typeof msg.agency === 'object') {
+      params.onAgency(relayAgencyToCloudAgency(msg.agency as RelayAgencyWire));
+    } else if (msg.type === 'relay:agent-sheet' && msg.sheet && typeof msg.sheet === 'object') {
+      params.onSheet(relaySheetToCloudAgentSheet(msg.sheet as RelayAgentSheetWire));
+    } else if (msg.type === 'relay:agent-paused') {
+      params.onPaused?.(
+        typeof msg.reason === 'string' && msg.reason
+          ? msg.reason
+          : 'Admin ne aapka Share Admin link pause kar diya hai.'
+      );
+    }
+  };
+
+  const scheduleReconnect = () => {
+    if (disposed) return;
+    params.onConnectedChange?.(false);
+    clearTimers();
+    const delayMs = Math.min(12000, 1500 + wsFailures * 1500);
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      void connect();
+    }, delayMs);
+  };
+
+  const connectViaSse = () => {
+    if (disposed) return;
+    stopSse?.();
+    stopSse = startFetchSseStream({
+      url: `/api/relay/agent/stream?agencyId=${encodeURIComponent(params.agencyId)}`,
+      extraHeaders: {
+        'X-Relay-Agent-Id': params.agentId,
+        ...(params.accessKey ? { 'X-Relay-Access-Key': params.accessKey } : {}),
+      },
+      onOpen: () => {
+        wsFailures = 0;
+        params.onConnectedChange?.(true);
+      },
+      onMessage: handleMessage,
+      onClose: () => {
+        stopSse = null;
+        scheduleReconnect();
+      },
+    });
+  };
+
+  const connect = async () => {
+    if (disposed) return;
+    if (navigator.onLine === false) {
+      scheduleReconnect();
+      return;
+    }
+    const token = await getFreshIdToken();
+    if (disposed || !token) {
+      scheduleReconnect();
+      return;
+    }
+
+    if (wsFailures >= 2 || typeof WebSocket === 'undefined') {
+      connectViaSse();
+      return;
+    }
+
+    try {
+      const socket = new WebSocket(getRelayWsUrl());
+      ws = socket;
+      let opened = false;
+
+      socket.onopen = () => {
+        if (disposed) {
+          socket.close();
+          return;
+        }
+        opened = true;
+        wsFailures = 0;
+        socket.send(
+          JSON.stringify({
+            type: 'auth',
+            role: 'agent',
+            agencyId: params.agencyId,
+            agentId: params.agentId,
+            accessKey: params.accessKey || '',
+            idToken: token,
+          })
+        );
+        params.onConnectedChange?.(true);
+        pingTimer = window.setInterval(() => {
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25000);
+      };
+
+      socket.onmessage = (ev) => {
+        try {
+          const parsed = JSON.parse(String(ev.data)) as Record<string, unknown>;
+          handleMessage(parsed);
+        } catch {
+          // Ignore malformed frame
+        }
+      };
+
+      socket.onerror = () => {
+        if (!opened) wsFailures += 1;
+      };
+
+      socket.onclose = () => {
+        if (!opened) wsFailures += 1;
+        if (ws === socket) ws = null;
+        clearTimers();
+        scheduleReconnect();
+      };
+    } catch {
+      wsFailures += 1;
+      connectViaSse();
+    }
+  };
+
+  const handleOnline = () => {
+    if (!ws && !stopSse) {
+      wsFailures = 0;
+      clearTimers();
+      void connect();
+    }
+  };
+  window.addEventListener('online', handleOnline);
+  void connect();
+
+  return () => {
+    disposed = true;
+    window.removeEventListener('online', handleOnline);
+    clearTimers();
+    stopSse?.();
+    stopSse = null;
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        // Ignore
+      }
+      ws = null;
+    }
+  };
+}

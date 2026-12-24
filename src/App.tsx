@@ -118,6 +118,12 @@ import {
   updateSubSellerParty,
 } from './services/cloudSync';
 import {
+  connectAdminLiveRelay,
+  relayBootstrapAgent,
+  relayPushAdminAgentSheet,
+  relaySyncAdminRegistry,
+} from './services/liveRelay';
+import {
   createBlankRows,
   createEmptyAppState,
   createEmptyRow,
@@ -1356,8 +1362,62 @@ export default function App() {
       const { anonUser, claimed } = await withNetworkTimeout(
         (async () => {
           const anon = await ensureAnonymousSellerAuth();
-          const res = await claimSellerAccessKey(anon.uid, cleanKey, anon.email);
-          return { anonUser: anon, claimed: res };
+          try {
+            if (isFirestoreQuotaCooldownActive()) {
+              throw new Error('FIRESTORE_QUOTA_ACTIVE');
+            }
+            const res = await claimSellerAccessKey(anon.uid, cleanKey, anon.email);
+            return { anonUser: anon, claimed: res };
+          } catch (claimErr) {
+            // Zero-Firestore fallback: allow Share Admin to open their link via Instant Live Relay
+            // even when Firestore Read/Write daily limit is 100% exhausted!
+            const relayBoot = await relayBootstrapAgent({
+              agencyId: AGENCY_ID,
+              accessKey: cleanKey,
+            });
+            if (!relayBoot) {
+              throw claimErr;
+            }
+            try {
+              window.localStorage.setItem(
+                `kk-agent-portal-boot-v1:${relayBoot.agent.agencyId}:${relayBoot.agent.agentId}`,
+                JSON.stringify({
+                  agency: relayBoot.agency,
+                  agent: relayBoot.agent,
+                  entries: {
+                    '1PM':
+                      relayBoot.sheet?.entries1PM && relayBoot.sheet.entries1PM.length > 0
+                        ? relayBoot.sheet.entries1PM
+                        : [],
+                    '6PM':
+                      relayBoot.sheet?.entries6PM && relayBoot.sheet.entries6PM.length > 0
+                        ? relayBoot.sheet.entries6PM
+                        : [],
+                    '8PM':
+                      relayBoot.sheet?.entries8PM && relayBoot.sheet.entries8PM.length > 0
+                        ? relayBoot.sheet.entries8PM
+                        : [],
+                  },
+                  sellerNames: relayBoot.sheet?.sellerNames || [],
+                  itemOptions: relayBoot.agency.itemOptions || [],
+                  limitThreshold: relayBoot.agency.limitThreshold || 10,
+                  date: relayBoot.sheet?.date || relayBoot.agency.date || '',
+                  savedAt: Date.now(),
+                })
+              );
+            } catch {
+              // Ignore storage quota errors
+            }
+            return {
+              anonUser: anon,
+              claimed: {
+                agencyId: relayBoot.agent.agencyId,
+                partyId: relayBoot.agent.agentId,
+                partyName: relayBoot.agent.name,
+                role: 'agent' as const,
+              },
+            };
+          }
         })(),
         22000,
         'NETWORK_TIMEOUT: Staff link khulne me samay lag raha hai. Internet check karke dubara koshish karein.'
@@ -1986,35 +2046,80 @@ export default function App() {
       void loadPrivatesOnce(true);
     }
 
-    const unsubParties = subscribeAdminParties(ownerUid, (parties) => {
-      cloudPartiesRef.current = parties;
-      setCloudParties(parties);
-      setActiveCloudAudienceCount(
-        parties.filter((p) => p.active !== false && p.role !== 'admin').length,
-        cloudAgentsRef.current.filter((a) => a.active !== false).length
-      );
-      // If a Master created a new Sub-Seller or any partyId is missing from cached privates,
-      // run a single one-shot refresh so loginId/mobile stay in sync.
-      const cachedPrivIds = new Set(cloudPrivatesRef.current.map((pr) => pr.partyId));
-      const hasUnknownParty = parties.some(
-        (p) => p.role !== 'admin' && p.active !== false && !cachedPrivIds.has(p.partyId)
-      );
-      if (hasUnknownParty) {
-        void loadPrivatesOnce(false);
+    // 0-read instant boot of cached Share Admin roster so Live Relay stays authorized even if Firestore limit is 0
+    const agentsCacheKey = `kk-admin-agents-cache:v1:${ownerUid}`;
+    try {
+      const rawCachedAgents = window.localStorage.getItem(agentsCacheKey);
+      if (rawCachedAgents) {
+        const parsedAgents = JSON.parse(rawCachedAgents) as CloudAgentDoc[];
+        if (Array.isArray(parsedAgents) && parsedAgents.length > 0 && cloudAgentsRef.current.length === 0) {
+          cloudAgentsRef.current = parsedAgents;
+          setCloudAgents(parsedAgents);
+        }
       }
-      gotParties = true;
-      markHydrated();
-    });
-    const unsubSheets = subscribeAdminSheets(ownerUid, (sheets) => {
-      sheetsSnapshotSeqRef.current += 1;
-      cloudSheetsRef.current = sheets;
-      setCloudSheets(sheets);
-      gotSheets = true;
-      markHydrated();
-    });
+    } catch {
+      // Ignore storage errors
+    }
+
+    // Safety timer: never leave cloudHydrated stuck false when Firestore Read Limit is 0
+    const hydrateFallbackTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        setCloudHydrated(true);
+      }
+    }, 3500);
+
+    const unsubParties = subscribeAdminParties(
+      ownerUid,
+      (parties) => {
+        cloudPartiesRef.current = parties;
+        setCloudParties(parties);
+        setActiveCloudAudienceCount(
+          parties.filter((p) => p.active !== false && p.role !== 'admin').length,
+          cloudAgentsRef.current.filter((a) => a.active !== false).length
+        );
+        // If a Master created a new Sub-Seller or any partyId is missing from cached privates,
+        // run a single one-shot refresh so loginId/mobile stay in sync.
+        const cachedPrivIds = new Set(cloudPrivatesRef.current.map((pr) => pr.partyId));
+        const hasUnknownParty = parties.some(
+          (p) => p.role !== 'admin' && p.active !== false && !cachedPrivIds.has(p.partyId)
+        );
+        if (hasUnknownParty) {
+          void loadPrivatesOnce(false);
+        }
+        gotParties = true;
+        markHydrated();
+      },
+      (err) => {
+        if (isFirestoreQuotaExceededError(err)) {
+          gotParties = true;
+          markHydrated();
+        }
+      }
+    );
+    const unsubSheets = subscribeAdminSheets(
+      ownerUid,
+      (sheets) => {
+        sheetsSnapshotSeqRef.current += 1;
+        cloudSheetsRef.current = sheets;
+        setCloudSheets(sheets);
+        gotSheets = true;
+        markHydrated();
+      },
+      (err) => {
+        if (isFirestoreQuotaExceededError(err)) {
+          gotSheets = true;
+          markHydrated();
+        }
+      }
+    );
     const unsubAgents = subscribeAdminAgents(ownerUid, (agents) => {
       cloudAgentsRef.current = agents;
       setCloudAgents(agents);
+      try {
+        window.localStorage.setItem(agentsCacheKey, JSON.stringify(agents));
+      } catch {
+        // Ignore storage errors
+      }
       setActiveCloudAudienceCount(
         cloudPartiesRef.current.filter((p) => p.active !== false && p.role !== 'admin').length,
         agents.filter((a) => a.active !== false).length
@@ -2023,6 +2128,7 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      window.clearTimeout(hydrateFallbackTimer);
       refreshAdminPrivatesRef.current = null;
       unsubParties();
       unsubSheets();
@@ -2030,7 +2136,31 @@ export default function App() {
     };
   }, [adminSubKind, adminSubOwnerUid, authUserUid]);
 
-  // Attach live agentSheets listener ONLY when at least 1 active Share Admin exists (0 reads otherwise!)
+  // Helper: merge incoming agent sheets by newest timestamp so Firestore & Live Relay never regress each other
+  const mergeIncomingAdminAgentSheets = useCallback((incomingList: CloudAgentSheetDoc[]) => {
+    if (!Array.isArray(incomingList) || incomingList.length === 0) return;
+    const byId = new Map<string, CloudAgentSheetDoc>();
+    for (const existing of cloudAgentSheetsRef.current) {
+      byId.set(existing.agentId, existing);
+    }
+    let changed = false;
+    for (const inc of incomingList) {
+      const prev = byId.get(inc.agentId);
+      const incTs = getFirestoreTimestampMs(inc.updatedAt);
+      const prevTs = prev ? getFirestoreTimestampMs(prev.updatedAt) : 0;
+      if (!prev || incTs >= prevTs || incTs === 0) {
+        byId.set(inc.agentId, inc);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    const nextList = Array.from(byId.values());
+    agentSheetsSnapshotSeqRef.current += 1;
+    cloudAgentSheetsRef.current = nextList;
+    setCloudAgentSheets(nextList);
+  }, []);
+
+  // Attach live Firestore agentSheets listener ONLY when at least 1 active Share Admin exists (0 reads otherwise!)
   const hasActiveCloudAgents = useMemo(
     () => cloudAgents.some((a) => a.active !== false),
     [cloudAgents]
@@ -2044,14 +2174,88 @@ export default function App() {
       return;
     }
     const unsubAgentSheets = subscribeAdminAgentSheets(adminSubOwnerUid, (agentSheets) => {
-      agentSheetsSnapshotSeqRef.current += 1;
-      cloudAgentSheetsRef.current = agentSheets;
-      setCloudAgentSheets(agentSheets);
+      mergeIncomingAdminAgentSheets(agentSheets);
     });
     return () => {
       unsubAgentSheets();
     };
-  }, [adminSubKind, adminSubOwnerUid, authUserUid, hasActiveCloudAgents]);
+  }, [adminSubKind, adminSubOwnerUid, authUserUid, hasActiveCloudAgents, mergeIncomingAdminAgentSheets]);
+
+  // Zero-Firestore Instant Live Relay for Main Admin <-> Share Admin:
+  // Receives Share Admin 1PM/6PM/8PM entries instantaneously even when Firebase Read/Write quota is 0!
+  useEffect(() => {
+    if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) return;
+    return connectAdminLiveRelay({
+      agencyId: AGENCY_ID,
+      onSheets: (relaySheets) => {
+        mergeIncomingAdminAgentSheets(relaySheets);
+      },
+      onSheetUpdate: (relaySheet) => {
+        mergeIncomingAdminAgentSheets([relaySheet]);
+      },
+    });
+  }, [adminSubKind, adminSubOwnerUid, authUserUid, mergeIncomingAdminAgentSheets]);
+
+  // Keep Server Live Relay updated with Main Admin's current billing date, sellers, items, and Share Admin roster
+  const lastRelayRegistrySigRef = useRef<string>('');
+  useEffect(() => {
+    if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) return;
+    const sellerNamesList = Array.from(
+      new Set(
+        [...state.sellers.map((s) => s.name), ...state.extraNames]
+          .map((n) => n.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 200);
+    const agentsRoster = cloudAgents.map((a) => ({
+      agentId: a.agentId,
+      name: a.name,
+      active: a.active !== false,
+      accessKey: a.accessKey || '',
+      assignedUid: a.assignedUid || '',
+    }));
+    const payload = {
+      agencyId: AGENCY_ID,
+      name: 'KK Agency',
+      ownerUid: cloudAgencyRef.current?.ownerUid || adminSubOwnerUid,
+      adminUids: cloudAgencyRef.current?.adminUids || [adminSubOwnerUid],
+      date: state.date,
+      sellerNames: sellerNamesList,
+      itemOptions: state.config.itemOptions,
+      limitThreshold: state.config.limitThreshold,
+      sellerLimitThreshold: state.config.sellerLimitThreshold ?? 20,
+      excludedPrizeNames: state.config.excludedPrizeNames,
+      theme: resolveThemeOption(state.config.theme).id,
+      agents: agentsRoster,
+    };
+    const sig = JSON.stringify(payload);
+    if (sig === lastRelayRegistrySigRef.current) return;
+    const timer = window.setTimeout(() => {
+      void relaySyncAdminRegistry(payload).then((res) => {
+        if (res?.ok) {
+          lastRelayRegistrySigRef.current = sig;
+          if (res.sheets.length > 0) {
+            mergeIncomingAdminAgentSheets(res.sheets);
+          }
+        }
+      });
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [
+    adminSubKind,
+    adminSubOwnerUid,
+    authUserUid,
+    cloudAgents,
+    state.date,
+    state.sellers,
+    state.extraNames,
+    state.config.itemOptions,
+    state.config.limitThreshold,
+    state.config.sellerLimitThreshold,
+    state.config.excludedPrizeNames,
+    state.config.theme,
+    mergeIncomingAdminAgentSheets,
+  ]);
 
   // Local usage monitor + frugal per-device reporter (no always-on 24/7 quotaUsage onSnapshot!)
   useEffect(() => {
@@ -5764,7 +5968,6 @@ export default function App() {
       !adminVaultHydrated ||
       isAdminRestoredView ||
       dayCloseSyncingRef.current ||
-      isFirestoreQuotaCooldownActive() ||
       cloudAgents.length === 0
     ) {
       return;
@@ -5841,8 +6044,7 @@ export default function App() {
       }
       if (
         dayCloseSyncingRef.current ||
-        isAdminRestoredViewRef.current ||
-        isFirestoreQuotaCooldownActive()
+        isAdminRestoredViewRef.current
       ) {
         return;
       }
@@ -5942,6 +6144,31 @@ export default function App() {
           recentAdminAgentPushSigsRef.current[agent.agentId] = agSigSet;
         }
         delete agentLastQueuedSigRef.current[agent.agentId];
+        // Push immediately via Instant Live Relay (0 Firestore quota!) so Share Admin gets Admin edits/deletes instantly
+        const relayPromise = relayPushAdminAgentSheet({
+          agencyId: agent.agencyId,
+          agentId: agent.agentId,
+          agentName: agent.name,
+          date: liveState.date,
+          sellerNames: liveSellers,
+          itemOptions: liveState.config.itemOptions,
+          limitThreshold: liveState.config.limitThreshold,
+          entries1PM: out1,
+          entries6PM: out6,
+          entries8PM: out8,
+          changedSessions,
+        });
+        if (isFirestoreQuotaCooldownActive()) {
+          void relayPromise.finally(() => {
+            if (inFlightAgentPushSigRef.current[agent.agentId] === effectiveOutSig) {
+              delete inFlightAgentPushSigRef.current[agent.agentId];
+            }
+            if (agentPushTimersRef.current[agent.agentId] === undefined) {
+              adminPendingRemoteMutationAgentsRef.current.delete(agent.agentId);
+            }
+          });
+          return;
+        }
         void pushAdminAgentSheetSyncCloud(
           adminUid,
           ownerUid,
@@ -5973,6 +6200,11 @@ export default function App() {
             if (inFlightAgentPushSigRef.current[agent.agentId] === effectiveOutSig) {
               delete inFlightAgentPushSigRef.current[agent.agentId];
             }
+            if (isFirestoreQuotaExceededError(err)) {
+              // Relay already delivered Admin's edit/delete to Share Admin; don't revert local sig on quota block!
+              adminPendingRemoteMutationAgentsRef.current.delete(agent.agentId);
+              return;
+            }
             // Restore remote sig so the next sync / retry KNOWS the delete/edit did NOT land in Firestore!
             if (changedSessions.length > 0 && lastCloudAgentSheetSigRef.current[agent.agentId] === outSig) {
               lastCloudAgentSheetSigRef.current[agent.agentId] = remoteSigNow;
@@ -5994,6 +6226,28 @@ export default function App() {
         lastCloudAgentSheetSigRef.current[agent.agentId] = sig;
         lastAdminAgentPushSigRef.current[agent.agentId] = sig;
         delete agentLastQueuedSigRef.current[agent.agentId];
+        const relayCreatePromise = relayPushAdminAgentSheet({
+          agencyId: agent.agencyId,
+          agentId: agent.agentId,
+          agentName: agent.name,
+          date: liveState.date,
+          sellerNames: liveSellers,
+          itemOptions: liveState.config.itemOptions,
+          limitThreshold: liveState.config.limitThreshold,
+          entries1PM: sliced['1PM'],
+          entries6PM: sliced['6PM'],
+          entries8PM: sliced['8PM'],
+          changedSessions: ['1PM', '6PM', '8PM'],
+        });
+        if (isFirestoreQuotaCooldownActive()) {
+          void relayCreatePromise.finally(() => {
+            if (inFlightAgentPushSigRef.current[agent.agentId] === sig) {
+              delete inFlightAgentPushSigRef.current[agent.agentId];
+            }
+            adminPendingRemoteMutationAgentsRef.current.delete(agent.agentId);
+          });
+          return;
+        }
         void pushAdminAgentSheetSyncCloud(
           adminUid,
           ownerUid,
@@ -8611,6 +8865,22 @@ export default function App() {
               agentsToClear.map(async (agent) => {
                 lastCloudAgentSheetSigRef.current[agent.agentId] = emptySig;
                 lastAdminAgentPushSigRef.current[agent.agentId] = emptySig;
+                const relayCleared = await relayPushAdminAgentSheet({
+                  agencyId: agent.agencyId,
+                  agentId: agent.agentId,
+                  agentName: agent.name,
+                  date: nextDate,
+                  sellerNames: nextSellerNames,
+                  itemOptions: closedConfig.itemOptions,
+                  limitThreshold: closedConfig.limitThreshold,
+                  entries1PM: [],
+                  entries6PM: [],
+                  entries8PM: [],
+                  changedSessions: ['1PM', '6PM', '8PM'],
+                });
+                if (relayCleared) {
+                  clearedAgentIds.add(agent.agentId);
+                }
                 const hasExisting = existingAgentSheetIds.has(agent.agentId);
                 for (let attempt = 0; attempt < 3; attempt += 1) {
                   try {
@@ -8632,8 +8902,9 @@ export default function App() {
                     clearedAgentIds.add(agent.agentId);
                     break;
                   } catch (clearErr) {
-                    if (attempt === 2) {
+                    if (isFirestoreQuotaExceededError(clearErr) || attempt === 2) {
                       console.error('[KK Agency] Could not clear Agent sheet on Day Close:', agent.name, clearErr);
+                      break;
                     } else {
                       await new Promise((r) => window.setTimeout(r, 400 * (attempt + 1)));
                     }
