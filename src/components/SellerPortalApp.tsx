@@ -1641,22 +1641,22 @@ export function SellerPortalApp({
               setSyncState('synced');
             }
           } else if (!isFirestoreQuotaCooldownActive()) {
-            // Live Relay unreachable: accelerate Firestore save to ~900ms so Admin still gets data in 1s!
+            // Live Relay unreachable: accelerate Firestore save to ~400ms so Admin still gets data in <=1s on Blaze!
             if (pendingSaveTimerRef.current !== null) {
               window.clearTimeout(pendingSaveTimerRef.current);
             }
             pendingSaveTimerRef.current = window.setTimeout(() => {
               pendingSaveTimerRef.current = null;
               void flushCloudSave(latestEntriesRef.current, changedSessionId);
-            }, 900);
+            }, 400);
           }
         });
       }, relayDelayMs);
 
-      // 2. Ultra-Low-Read/Write Firestore durability backup (6s discrete, 12s typing; flushes immediately on leave/background)
+      // 2. Low-Read/Write Blaze Firestore durability backup (4s discrete, 8s typing; flushes immediately on leave/background)
       // Live Relay above already delivered the update to Admin in <1s at 0 Firestore Reads & 0 Firestore Writes!
       if (!isFirestoreQuotaCooldownActive()) {
-        const debounceMs = instantDiscrete ? 6000 : 12000;
+        const debounceMs = instantDiscrete ? 4000 : 8000;
         pendingSaveTimerRef.current = window.setTimeout(() => {
           pendingSaveTimerRef.current = null;
           void flushCloudSave(latestEntriesRef.current, changedSessionId);

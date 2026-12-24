@@ -672,15 +672,16 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
         )}
       </td>
 
-      <td className="p-0.5 text-center">
+      <td className="p-0 text-center align-middle">
         {!readOnly && (
           <button
             type="button"
             onClick={() => onRequestDeleteRow(row)}
             title="Delete row"
-            className="p-1 rounded-md text-slate-300 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
+            aria-label="Delete row"
+            className="w-full h-8 inline-flex items-center justify-center rounded-md text-rose-500/80 dark:text-rose-400/85 hover:text-rose-600 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
           >
-            <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 mx-auto" />
+            <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
           </button>
         )}
       </td>
@@ -4636,7 +4637,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                 <table className="w-full table-fixed border-collapse">
                   <thead ref={theadRef}>
                     <tr className="kk-table-head text-white text-[10.5px] sm:text-xs font-bold uppercase tracking-[0.03em] whitespace-nowrap">
-                      <th className="w-[4.5%] sm:w-[4%] px-0.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[5.5%] sm:w-[4%] px-0.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         <input
                           type="checkbox"
                           aria-label="Select all rows"
@@ -4648,25 +4649,25 @@ export const SessionSheetView = memo(function SessionSheetView({
                       <th className="hidden sm:table-cell sm:w-[5.5%] px-1 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Time
                       </th>
-                      <th className="w-[18.5%] sm:w-[16%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[17%] sm:w-[16%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Name
                       </th>
-                      <th className="w-[9.5%] sm:w-[9%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[9%] sm:w-[9%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Item
                       </th>
                       <th className="w-[13%] sm:w-[13%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Start
                       </th>
-                      <th className="w-[10.5%] sm:w-[12.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[10.5%] sm:w-[12%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         End
                       </th>
-                      <th className="w-[12.5%] sm:w-[10.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[11.5%] sm:w-[10.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Qty
                       </th>
-                      <th className="w-[27%] sm:w-[25%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">
+                      <th className="w-[26.5%] sm:w-[24.5%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">
                         Limit Status
                       </th>
-                      <th className="w-[4.5%] sm:w-[4.5%] px-0.5 py-2.5 sm:py-3 text-center"></th>
+                      <th className="w-[7%] sm:w-[5.5%] px-0 py-2.5 sm:py-3 text-center"></th>
                     </tr>
                   </thead>
                   <tbody

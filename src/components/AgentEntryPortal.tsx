@@ -1364,22 +1364,22 @@ export function AgentEntryPortal({
               setSyncState('synced');
             }
           } else if (!isFirestoreQuotaCooldownActive()) {
-            // If Live Relay is temporarily unreachable, speed up Firestore fallback so Admin still gets data fast
+            // If Live Relay is temporarily unreachable, speed up Blaze Firestore fallback to ~400ms so Admin gets data in <=1s!
             if (pendingSaveTimerRef.current !== null) {
               window.clearTimeout(pendingSaveTimerRef.current);
             }
             pendingSaveTimerRef.current = window.setTimeout(() => {
               pendingSaveTimerRef.current = null;
               void flushCloudSave(latestEntriesRef.current, changedSessionId);
-            }, 900);
+            }, 400);
           }
         });
       }, relayDelayMs);
 
-      // 2. Ultra-Low-Read/Write Firestore durability backup (8s for paste/load/add/delete, 15s for inline typing;
+      // 2. Low-Read/Write Blaze Firestore durability backup (4s for paste/load/add/delete, 8s for inline typing;
       //    flushes immediately on app background/pagehide). Instant <1s delivery to Admin already happens via Live Relay above!
       if (!isFirestoreQuotaCooldownActive()) {
-        const debounceMs = instantDiscrete ? 8000 : 15000;
+        const debounceMs = instantDiscrete ? 4000 : 8000;
         pendingSaveTimerRef.current = window.setTimeout(() => {
           pendingSaveTimerRef.current = null;
           void flushCloudSave(latestEntriesRef.current, changedSessionId);

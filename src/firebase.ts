@@ -1043,10 +1043,12 @@ export function subscribeFirestoreConsoleCalibration(
 }
 
 export function markFirestoreQuotaExceeded(
-  cooldownMs = 5 * 60_000,
+  cooldownMs = 15_000,
   reason: FirestoreQuotaExhaustedReason = 'unknown'
 ): void {
-  const nextUntil = Date.now() + Math.max(30_000, cooldownMs);
+  // Blaze Plan active: never freeze any device for 5 minutes on a transient rate-limit hiccup (cap at 15s)
+  const boundedCooldownMs = Math.min(15_000, Math.max(5_000, cooldownMs));
+  const nextUntil = Date.now() + boundedCooldownMs;
   if (nextUntil > firestoreQuotaCooldownUntil) {
     firestoreQuotaCooldownUntil = nextUntil;
   }
