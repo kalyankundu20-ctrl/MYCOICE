@@ -223,10 +223,50 @@ interface RelayQuotaReport {
   updatedAtMs: number;
 }
 
+interface RelayPartyRecord {
+  agencyId: string;
+  partyId: string;
+  name: string;
+  role: 'master' | 'client';
+  ownerUid: string;
+  adminUids: string[];
+  parentMasterId: string;
+  parentMasterUid: string;
+  ancestorMasterIds: string[];
+  ancestorMasterUids: string[];
+  active: boolean;
+  accessKey: string;
+  assignedUid: string;
+  updatedAtMs: number;
+}
+
+interface RelayPartySheet {
+  agencyId: string;
+  sheetId: string;
+  partyId: string;
+  partyName: string;
+  role: 'master' | 'client';
+  ownerUid: string;
+  adminUids: string[];
+  assignedUid: string;
+  parentMasterId: string;
+  parentMasterUid: string;
+  ancestorMasterIds: string[];
+  ancestorMasterUids: string[];
+  date: string;
+  entries1PM: RelayTicketRow[];
+  entries6PM: RelayTicketRow[];
+  entries8PM: RelayTicketRow[];
+  updatedByUid: string;
+  updatedAtMs: number;
+}
+
 interface RelayAgencyBucket {
   agency: RelayAgencyMeta;
   agents: Record<string, RelayAgentRecord>;
   sheets: Record<string, RelayAgentSheet>;
+  parties: Record<string, RelayPartyRecord>;
+  partySheets: Record<string, RelayPartySheet>;
   quotaReports: Record<string, RelayQuotaReport>;
 }
 
@@ -438,11 +478,21 @@ function getOrCreateBucket(agencyId: string): RelayAgencyBucket {
       },
       agents: {},
       sheets: {},
+      parties: {},
+      partySheets: {},
       quotaReports: {},
     };
     store.agencies[agencyId] = bucket;
-  } else if (!bucket.quotaReports || typeof bucket.quotaReports !== 'object') {
-    bucket.quotaReports = {};
+  } else {
+    if (!bucket.parties || typeof bucket.parties !== 'object') {
+      bucket.parties = {};
+    }
+    if (!bucket.partySheets || typeof bucket.partySheets !== 'object') {
+      bucket.partySheets = {};
+    }
+    if (!bucket.quotaReports || typeof bucket.quotaReports !== 'object') {
+      bucket.quotaReports = {};
+    }
   }
   return bucket;
 }
@@ -523,13 +573,73 @@ function buildPublicAgentDoc(agent: RelayAgentRecord) {
   };
 }
 
+function authorizeParty(
+  user: VerifiedFirebaseToken,
+  bucket: RelayAgencyBucket,
+  partyIdInput: string,
+  accessKeyInput: string
+): { ok: true; party: RelayPartyRecord } | { ok: false; status: number; error: string } {
+  let matched: RelayPartyRecord | null = null;
+  if (partyIdInput && bucket.parties[partyIdInput]) {
+    matched = bucket.parties[partyIdInput];
+  } else if (accessKeyInput) {
+    for (const candidate of Object.values(bucket.parties)) {
+      if (candidate.accessKey && safeEqualStrings(candidate.accessKey, accessKeyInput)) {
+        matched = candidate;
+        break;
+      }
+    }
+  } else {
+    for (const candidate of Object.values(bucket.parties)) {
+      if (candidate.assignedUid && candidate.assignedUid === user.uid) {
+        matched = candidate;
+        break;
+      }
+    }
+  }
+
+  if (!matched) {
+    return { ok: false, status: 404, error: 'PARTY_NOT_REGISTERED' };
+  }
+  if (!matched.active) {
+    return { ok: false, status: 403, error: 'PARTY_PAUSED' };
+  }
+
+  const uidMatches = Boolean(matched.assignedUid && matched.assignedUid === user.uid);
+  const keyMatches = Boolean(accessKeyInput && matched.accessKey && safeEqualStrings(matched.accessKey, accessKeyInput));
+  const adminMatches = isAuthorizedAdmin(user, bucket);
+
+  if (!uidMatches && !keyMatches && !adminMatches) {
+    return { ok: false, status: 403, error: 'UNAUTHORIZED_PARTY' };
+  }
+
+  if (keyMatches && !adminMatches && matched.assignedUid !== user.uid) {
+    matched.assignedUid = user.uid;
+    matched.updatedAtMs = Date.now();
+    schedulePersist();
+  }
+
+  return { ok: true, party: matched };
+}
+
+function getSubPartySheetsForMaster(bucket: RelayAgencyBucket, masterPartyId: string): RelayPartySheet[] {
+  if (!masterPartyId) return [];
+  return Object.values(bucket.partySheets).filter(
+    (s) =>
+      s.partyId !== masterPartyId &&
+      (s.parentMasterId === masterPartyId ||
+        (Array.isArray(s.ancestorMasterIds) && s.ancestorMasterIds.includes(masterPartyId)))
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Real-Time Subscribers (WebSocket + SSE Broadcast Hub)
 // ---------------------------------------------------------------------------
 interface RelaySubscriber {
-  role: 'admin' | 'agent';
+  role: 'admin' | 'agent' | 'party';
   agencyId: string;
   agentId?: string;
+  partyId?: string;
   uid: string;
   send: (event: Record<string, unknown>) => void;
   close: () => void;
@@ -557,6 +667,38 @@ function broadcastToAgent(agencyId: string, agentId: string, event: Record<strin
 function broadcastToAllAgents(agencyId: string, event: Record<string, unknown>): void {
   for (const sub of subscribers) {
     if (sub.role === 'agent' && sub.agencyId === agencyId) {
+      sub.send(event);
+    }
+  }
+}
+
+function broadcastToParty(agencyId: string, partyId: string, event: Record<string, unknown>, excludeUid?: string): void {
+  for (const sub of subscribers) {
+    if (sub.role === 'party' && sub.agencyId === agencyId && sub.partyId === partyId) {
+      if (excludeUid && sub.uid === excludeUid) continue;
+      sub.send(event);
+    }
+  }
+}
+
+function broadcastToMasterAncestors(
+  agencyId: string,
+  party: { partyId: string; parentMasterId: string; ancestorMasterIds: string[] },
+  event: Record<string, unknown>,
+  excludeUid?: string
+): void {
+  const targetMasterIds = new Set<string>();
+  if (party.parentMasterId) targetMasterIds.add(party.parentMasterId);
+  if (Array.isArray(party.ancestorMasterIds)) {
+    for (const id of party.ancestorMasterIds) {
+      if (id) targetMasterIds.add(id);
+    }
+  }
+  targetMasterIds.delete(party.partyId);
+  if (targetMasterIds.size === 0) return;
+  for (const sub of subscribers) {
+    if (sub.role === 'party' && sub.agencyId === agencyId && sub.partyId && targetMasterIds.has(sub.partyId)) {
+      if (excludeUid && sub.uid === excludeUid) continue;
       sub.send(event);
     }
   }
@@ -695,6 +837,78 @@ app.post('/api/relay/admin/sync-registry', async (req: Request, res: Response) =
     }
   }
 
+  // Sync Seller / Master party roster (only when provided as array)
+  if (Array.isArray(body.parties)) {
+    const incomingPartyIds = new Set<string>();
+    for (const rawP of body.parties) {
+      if (!rawP || typeof rawP !== 'object') continue;
+      const p = rawP as Record<string, unknown>;
+      const partyId = sanitizeId(p.partyId, '');
+      if (!partyId) continue;
+      incomingPartyIds.add(partyId);
+      const prev = bucket.parties[partyId];
+      const nextActive = p.active !== false;
+      const nextRole: 'master' | 'client' = p.role === 'master' ? 'master' : 'client';
+      const nextAccessKey = sanitizeString(p.accessKey, 64, prev?.accessKey || '');
+      const nextAssignedUid = sanitizeId(p.assignedUid, '') || prev?.assignedUid || '';
+      const nextName = sanitizeString(p.name, 60, prev?.name || 'SELLER');
+      const nextParentMasterId = sanitizeId(p.parentMasterId, '');
+      const nextParentMasterUid = sanitizeId(p.parentMasterUid, '');
+      const nextAncestorMasterIds = sanitizeStringList(p.ancestorMasterIds, 10, 128);
+      const nextAncestorMasterUids = sanitizeStringList(p.ancestorMasterUids, 10, 128);
+      bucket.parties[partyId] = {
+        agencyId,
+        partyId,
+        name: nextName,
+        role: nextRole,
+        ownerUid: nextOwnerUid,
+        adminUids: bucket.agency.adminUids,
+        parentMasterId: nextParentMasterId,
+        parentMasterUid: nextParentMasterUid,
+        ancestorMasterIds: nextAncestorMasterIds,
+        ancestorMasterUids: nextAncestorMasterUids,
+        active: nextActive,
+        accessKey: nextAccessKey,
+        assignedUid: nextAssignedUid,
+        updatedAtMs: now,
+      };
+      if (prev && prev.active && !nextActive) {
+        broadcastToParty(agencyId, partyId, {
+          type: 'relay:party-paused',
+          reason: 'Admin ne aapka Seller ID pause kar diya hai.',
+        });
+      }
+      const existingPartySheet = bucket.partySheets[partyId];
+      if (existingPartySheet) {
+        existingPartySheet.partyName = nextName;
+        existingPartySheet.role = nextRole;
+        existingPartySheet.parentMasterId = nextParentMasterId;
+        existingPartySheet.parentMasterUid = nextParentMasterUid;
+        existingPartySheet.ancestorMasterIds = nextAncestorMasterIds;
+        existingPartySheet.ancestorMasterUids = nextAncestorMasterUids;
+        if (nextDate && existingPartySheet.date && nextDate > existingPartySheet.date) {
+          existingPartySheet.date = nextDate;
+          existingPartySheet.entries1PM = [];
+          existingPartySheet.entries6PM = [];
+          existingPartySheet.entries8PM = [];
+          existingPartySheet.updatedByUid = user.uid;
+          existingPartySheet.updatedAtMs = now;
+        }
+      }
+    }
+    if (incomingPartyIds.size > 0) {
+      for (const existingId of Object.keys(bucket.parties)) {
+        if (!incomingPartyIds.has(existingId)) {
+          bucket.parties[existingId].active = false;
+          broadcastToParty(agencyId, existingId, {
+            type: 'relay:party-paused',
+            reason: 'Admin ne aapka Seller ID remove kar diya hai.',
+          });
+        }
+      }
+    }
+  }
+
   schedulePersist();
 
   // Notify connected Share Admins of updated agency date / sellers / items / limit
@@ -710,11 +924,18 @@ app.post('/api/relay/admin/sync-registry', async (req: Request, res: Response) =
         sheet,
       });
     }
+    for (const pSheet of Object.values(bucket.partySheets)) {
+      broadcastToParty(agencyId, pSheet.partyId, {
+        type: 'relay:party-sheet',
+        sheet: pSheet,
+      });
+    }
   }
 
   res.json({
     ok: true,
     sheets: Object.values(bucket.sheets),
+    partySheets: Object.values(bucket.partySheets),
     agentCount: Object.values(bucket.agents).filter((a) => a.active).length,
   });
 });
@@ -905,6 +1126,166 @@ app.post('/api/relay/agent/sheet', async (req: Request, res: Response) => {
   });
 });
 
+// 5a. Seller / Master pushes 1PM / 6PM / 8PM entries -> INSTANT 1s delivery to Admin & Parent Master (0 Firestore cost!)
+app.post('/api/relay/party/sheet', async (req: Request, res: Response) => {
+  const user = await verifyFirebaseIdToken(extractBearerToken(req));
+  if (!user) {
+    res.status(401).json({ error: 'UNAUTHENTICATED' });
+    return;
+  }
+  const body = (req.body || {}) as Record<string, unknown>;
+  const agencyId = sanitizeId(body.agencyId, DEFAULT_AGENCY_ID);
+  const partyId = sanitizeId(body.partyId, '');
+  const accessKey = sanitizeString(body.accessKey, 64, '');
+  const bucket = getOrCreateBucket(agencyId);
+
+  const authz = authorizeParty(user, bucket, partyId, accessKey);
+  if (!authz.ok) {
+    res.status(authz.status).json({ error: authz.error });
+    return;
+  }
+
+  const party = authz.party;
+  const now = Date.now();
+  const prev = bucket.partySheets[party.partyId];
+  const incomingDate = sanitizeDate(body.date, bucket.agency.date || prev?.date || '');
+
+  if (bucket.agency.date && incomingDate && incomingDate < bucket.agency.date) {
+    res.status(409).json({
+      error: 'STALE_DATE',
+      agencyDate: bucket.agency.date,
+      sheet: prev || null,
+    });
+    return;
+  }
+
+  const changedSessions = sanitizeChangedSessions(body.changedSessions);
+  const nextSheet: RelayPartySheet = {
+    agencyId,
+    sheetId: party.partyId,
+    partyId: party.partyId,
+    partyName: party.name,
+    role: party.role,
+    ownerUid: party.ownerUid || bucket.agency.ownerUid,
+    adminUids: bucket.agency.adminUids,
+    assignedUid: party.assignedUid || user.uid,
+    parentMasterId: party.parentMasterId || '',
+    parentMasterUid: party.parentMasterUid || '',
+    ancestorMasterIds: Array.isArray(party.ancestorMasterIds) ? party.ancestorMasterIds : [],
+    ancestorMasterUids: Array.isArray(party.ancestorMasterUids) ? party.ancestorMasterUids : [],
+    date: incomingDate || bucket.agency.date,
+    entries1PM: !prev || changedSessions.includes('1PM') ? sanitizeRows(body.entries1PM) : prev.entries1PM,
+    entries6PM: !prev || changedSessions.includes('6PM') ? sanitizeRows(body.entries6PM) : prev.entries6PM,
+    entries8PM: !prev || changedSessions.includes('8PM') ? sanitizeRows(body.entries8PM) : prev.entries8PM,
+    updatedByUid: user.uid,
+    updatedAtMs: now,
+  };
+
+  bucket.partySheets[party.partyId] = nextSheet;
+  schedulePersist();
+
+  // INSTANT real-time broadcast to Main Admin + any Parent/Ancestor Master!
+  broadcastToAdmins(agencyId, {
+    type: 'relay:party-sheet',
+    sheet: nextSheet,
+  });
+  broadcastToMasterAncestors(
+    agencyId,
+    party,
+    {
+      type: 'relay:sub-party-sheet',
+      sheet: nextSheet,
+    },
+    user.uid
+  );
+
+  res.json({
+    ok: true,
+    updatedAtMs: now,
+    agencyDate: bucket.agency.date,
+  });
+});
+
+// 5a-2. Main Admin pushes edit/delete/clear for a Seller/Master/Sub-Seller sheet -> INSTANT delivery (0 Firestore cost!)
+app.post('/api/relay/admin/party-sheet', async (req: Request, res: Response) => {
+  const user = await verifyFirebaseIdToken(extractBearerToken(req));
+  if (!user) {
+    res.status(401).json({ error: 'UNAUTHENTICATED' });
+    return;
+  }
+  const body = (req.body || {}) as Record<string, unknown>;
+  const agencyId = sanitizeId(body.agencyId, DEFAULT_AGENCY_ID);
+  const partyId = sanitizeId(body.partyId, '');
+  if (!partyId) {
+    res.status(400).json({ error: 'INVALID_PARTY_ID' });
+    return;
+  }
+  const bucket = getOrCreateBucket(agencyId);
+  if (!isAuthorizedAdmin(user, bucket)) {
+    res.status(403).json({ error: 'ADMIN_ONLY' });
+    return;
+  }
+
+  const now = Date.now();
+  const prev = bucket.partySheets[partyId];
+  const partyRec = bucket.parties[partyId];
+  const changedSessions = sanitizeChangedSessions(body.changedSessions);
+  const cleanDate = sanitizeDate(body.date, prev?.date || bucket.agency.date);
+  const role: 'master' | 'client' =
+    body.role === 'master' || partyRec?.role === 'master' || prev?.role === 'master' ? 'master' : 'client';
+  const parentMasterId = sanitizeId(body.parentMasterId, partyRec?.parentMasterId || prev?.parentMasterId || '');
+  const parentMasterUid = sanitizeId(body.parentMasterUid, partyRec?.parentMasterUid || prev?.parentMasterUid || '');
+  const ancestorMasterIds = Array.isArray(body.ancestorMasterIds)
+    ? sanitizeStringList(body.ancestorMasterIds, 10, 128)
+    : partyRec?.ancestorMasterIds || prev?.ancestorMasterIds || [];
+  const ancestorMasterUids = Array.isArray(body.ancestorMasterUids)
+    ? sanitizeStringList(body.ancestorMasterUids, 10, 128)
+    : partyRec?.ancestorMasterUids || prev?.ancestorMasterUids || [];
+
+  const nextSheet: RelayPartySheet = {
+    agencyId,
+    sheetId: partyId,
+    partyId,
+    partyName: sanitizeString(body.partyName, 60, partyRec?.name || prev?.partyName || 'SELLER'),
+    role,
+    ownerUid: bucket.agency.ownerUid || user.uid,
+    adminUids: bucket.agency.adminUids.length > 0 ? bucket.agency.adminUids : [user.uid],
+    assignedUid: partyRec?.assignedUid || prev?.assignedUid || '',
+    parentMasterId,
+    parentMasterUid,
+    ancestorMasterIds,
+    ancestorMasterUids,
+    date: cleanDate,
+    entries1PM: !prev || changedSessions.includes('1PM') ? sanitizeRows(body.entries1PM) : prev.entries1PM,
+    entries6PM: !prev || changedSessions.includes('6PM') ? sanitizeRows(body.entries6PM) : prev.entries6PM,
+    entries8PM: !prev || changedSessions.includes('8PM') ? sanitizeRows(body.entries8PM) : prev.entries8PM,
+    updatedByUid: user.uid,
+    updatedAtMs: now,
+  };
+
+  bucket.partySheets[partyId] = nextSheet;
+  schedulePersist();
+
+  broadcastToParty(agencyId, partyId, {
+    type: 'relay:party-sheet',
+    sheet: nextSheet,
+  });
+  broadcastToMasterAncestors(agencyId, nextSheet, {
+    type: 'relay:sub-party-sheet',
+    sheet: nextSheet,
+  });
+  broadcastToAdmins(
+    agencyId,
+    {
+      type: 'relay:party-sheet',
+      sheet: nextSheet,
+    },
+    user.uid
+  );
+
+  res.json({ ok: true, updatedAtMs: now });
+});
+
 // 5b. Zero-Firestore Live Quota Telemetry: EVERY phone (Admin / Share Admin / Master / Seller)
 // pushes live Firestore usage here within seconds at ZERO Firestore cost -> instant Admin broadcast!
 app.post('/api/relay/quota/report', async (req: Request, res: Response) => {
@@ -1093,6 +1474,7 @@ app.get('/api/relay/admin/stream', async (req: Request, res: Response) => {
     type: 'relay:init',
     agency: bucket.agency,
     sheets: Object.values(bucket.sheets),
+    partySheets: Object.values(bucket.partySheets),
     quotaReports: getLatestQuotaReportsForBucket(bucket),
   });
 
@@ -1134,6 +1516,46 @@ app.get('/api/relay/agent/stream', async (req: Request, res: Response) => {
     agency: bucket.agency,
     agent: buildPublicAgentDoc(authz.agent),
     sheet: bucket.sheets[authz.agent.agentId] || null,
+  });
+
+  req.on('close', () => {
+    subscribers.delete(sub);
+    clearInterval(sse.heartbeat);
+  });
+});
+
+app.get('/api/relay/party/stream', async (req: Request, res: Response) => {
+  const user = await verifyFirebaseIdToken(extractBearerToken(req));
+  if (!user) {
+    res.status(401).json({ error: 'UNAUTHENTICATED' });
+    return;
+  }
+  const agencyId = sanitizeId(req.query.agencyId, DEFAULT_AGENCY_ID);
+  const partyId = sanitizeId(req.headers['x-relay-party-id'], '');
+  const accessKey = sanitizeString(req.headers['x-relay-access-key'], 64, '');
+  const bucket = getOrCreateBucket(agencyId);
+
+  const authz = authorizeParty(user, bucket, partyId, accessKey);
+  if (!authz.ok) {
+    res.status(authz.status).json({ error: authz.error });
+    return;
+  }
+
+  const sse = attachSseResponse(res);
+  const sub: RelaySubscriber = {
+    role: 'party',
+    agencyId,
+    partyId: authz.party.partyId,
+    uid: user.uid,
+    send: sse.send,
+    close: sse.close,
+  };
+  subscribers.add(sub);
+  sse.send({
+    type: 'relay:init',
+    agency: bucket.agency,
+    sheet: bucket.partySheets[authz.party.partyId] || null,
+    subSheets: authz.party.role === 'master' ? getSubPartySheetsForMaster(bucket, authz.party.partyId) : [],
   });
 
   req.on('close', () => {
@@ -1217,7 +1639,7 @@ async function startServer(): Promise<void> {
 
         const agencyId = sanitizeId(msg.agencyId, DEFAULT_AGENCY_ID);
         const bucket = getOrCreateBucket(agencyId);
-        const role = msg.role === 'admin' ? 'admin' : 'agent';
+        const role = msg.role === 'admin' ? 'admin' : msg.role === 'party' ? 'party' : 'agent';
 
         if (role === 'admin') {
           if (!isAuthorizedAdmin(user, bucket)) {
@@ -1238,7 +1660,37 @@ async function startServer(): Promise<void> {
             type: 'relay:init',
             agency: bucket.agency,
             sheets: Object.values(bucket.sheets),
+            partySheets: Object.values(bucket.partySheets),
             quotaReports: getLatestQuotaReportsForBucket(bucket),
+          });
+          return;
+        }
+
+        if (role === 'party') {
+          const partyId = sanitizeId(msg.partyId, '');
+          const accessKey = sanitizeString(msg.accessKey, 64, '');
+          const authz = authorizeParty(user, bucket, partyId, accessKey);
+          if (!authz.ok) {
+            safeSend({ type: 'relay:error', error: authz.error });
+            ws.close(4403, authz.error);
+            return;
+          }
+
+          if (sub) subscribers.delete(sub);
+          sub = {
+            role: 'party',
+            agencyId,
+            partyId: authz.party.partyId,
+            uid: user.uid,
+            send: safeSend,
+            close: () => ws.close(),
+          };
+          subscribers.add(sub);
+          safeSend({
+            type: 'relay:init',
+            agency: bucket.agency,
+            sheet: bucket.partySheets[authz.party.partyId] || null,
+            subSheets: authz.party.role === 'master' ? getSubPartySheetsForMaster(bucket, authz.party.partyId) : [],
           });
           return;
         }

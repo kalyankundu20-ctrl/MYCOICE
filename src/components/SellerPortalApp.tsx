@@ -59,11 +59,14 @@ import {
   savePartyArchiveCloud,
   saveSellerOwnSheet,
   serializeSheetEntries,
-  startQuotaUsageReporter,
   subscribeMasterSubChain,
   subscribeSellerPortal,
   updatePartyArchiveDateCloud,
 } from '../services/cloudSync';
+import {
+  connectPartyLiveRelay,
+  relayPushPartySheet,
+} from '../services/liveRelay';
 import {
   AgencyConfig,
   ArchivedSellerSummary,
@@ -369,6 +372,9 @@ export function SellerPortalApp({
   const hasEditedInCurrentSessionRef = useRef<boolean>(false);
   const sheetHydratedRef = useRef<boolean>(false);
   const pendingSaveTimerRef = useRef<number | null>(null);
+  const relayPushTimerRef = useRef<number | null>(null);
+  const lastRelaySigRef = useRef<string>('');
+  const handleSheetDocRef = useRef<((sheetDoc: CloudPartySheetDoc | null) => void) | null>(null);
   const autoRetryTimerRef = useRef<number | null>(null);
   const retryAttemptRef = useRef<number>(0);
   const pendingDirtySessionsRef = useRef<Set<SessionId>>(
@@ -510,8 +516,8 @@ export function SellerPortalApp({
       if (isFirestoreQuotaCooldownActive()) return;
       const now = Date.now();
       const liveAgencyStale =
-        lastLiveAgencyAtRef.current === 0 || now - lastLiveAgencyAtRef.current >= 10 * 60_000;
-      if (liveAgencyStale && now - lastForegroundAgencyCheckRef.current >= 15 * 60_000) {
+        lastLiveAgencyAtRef.current === 0 || now - lastLiveAgencyAtRef.current >= 30 * 60_000;
+      if (liveAgencyStale && now - lastForegroundAgencyCheckRef.current >= 45 * 60_000) {
         lastForegroundAgencyCheckRef.current = now;
         void fetchAgencyDocOnce(agencyId).then((freshAgency) => {
           if (freshAgency) {
@@ -1135,21 +1141,27 @@ export function SellerPortalApp({
       }
     };
 
-    // Fallback stateless dbLite read ONLY if live subscribeSellerPortal hasn't delivered /agencies/{agencyId} within 10s
+    // Fallback stateless dbLite read ONLY if live subscribeSellerPortal hasn't delivered /agencies/{agencyId} within 16s
     const agencyFallbackTimer = window.setTimeout(() => {
-      if (cancelledAgencyFetch || receivedLiveAgency) return;
+      if (cancelledAgencyFetch || receivedLiveAgency || isFirestoreQuotaCooldownActive()) return;
       void fetchAgencyDocOnce(agencyId).then((freshAgency) => {
         if (!cancelledAgencyFetch && !receivedLiveAgency && freshAgency) {
           handleAgencyDoc(freshAgency);
         }
       });
-    }, 10000);
+    }, 16000);
 
-    // Fallback stateless dbLite read ONLY if live onParty or onSheet hasn't delivered within 8.5s
+    // Fallback stateless dbLite read ONLY if live onParty or onSheet hasn't delivered within 13s
     // (rescues stalled WhatsApp In-App Browser without double-reading on normal 4G/5G handshakes).
     const fallbackArmedAt = Date.now();
     const partySheetFallbackTimer = window.setTimeout(() => {
-      if (cancelledAgencyFetch || (receivedLiveParty && receivedLiveSheet)) return;
+      if (
+        cancelledAgencyFetch ||
+        (receivedLiveParty && receivedLiveSheet) ||
+        isFirestoreQuotaCooldownActive()
+      ) {
+        return;
+      }
       void fetchSellerPartyAndSheetOnce(agencyId, partyId).then((res) => {
         if (cancelledAgencyFetch) return;
         if (res.permissionDenied && !receivedLiveParty) {
@@ -1190,7 +1202,9 @@ export function SellerPortalApp({
           }
         }
       });
-    }, 8500);
+    }, 13000);
+
+    handleSheetDocRef.current = handleSheetDoc;
 
     const unsub = subscribeSellerPortal(
       agencyId,
@@ -1219,10 +1233,14 @@ export function SellerPortalApp({
     );
     return () => {
       cancelledAgencyFetch = true;
+      handleSheetDocRef.current = null;
       window.clearTimeout(agencyFallbackTimer);
       window.clearTimeout(partySheetFallbackTimer);
       if (pendingSaveTimerRef.current !== null) {
         window.clearTimeout(pendingSaveTimerRef.current);
+      }
+      if (relayPushTimerRef.current !== null) {
+        window.clearTimeout(relayPushTimerRef.current);
       }
       if (autoRetryTimerRef.current !== null) {
         window.clearTimeout(autoRetryTimerRef.current);
@@ -1231,21 +1249,65 @@ export function SellerPortalApp({
     };
   }, [agencyId, partyId, uid, portalRetryNonce]);
 
-  // Report live daily Firestore read/write usage from this Master/Seller phone to Admin's Live Meter
-  const partyOwnerUid = party?.ownerUid || '';
-  const partyRole = party?.role || '';
-  const partyLabel = party?.name || '';
+  // Zero-Firestore 1-Second Live Relay for Seller / Master <-> Main Admin (& Sub-Seller Chain):
+  // Delivers Admin edits & Sub-Seller entries in <1s with 0 Firebase Read/Write cost!
+  const partyAccessKey = party?.accessKey || '';
   useEffect(() => {
-    if (adminPreviewMode || !uid || !partyOwnerUid || !partyId) return;
-    return startQuotaUsageReporter({
+    if (adminPreviewMode || !uid || !agencyId || !partyId) return;
+    return connectPartyLiveRelay({
       agencyId,
-      uid,
-      ownerUid: partyOwnerUid,
-      role: partyRole === 'master' ? 'master' : 'client',
       partyId,
-      label: partyLabel || (partyRole === 'master' ? 'MASTER' : 'SELLER'),
+      accessKey: partyAccessKey,
+      onSheet: (relaySheet) => {
+        if (relaySheet) {
+          handleSheetDocRef.current?.(relaySheet);
+        }
+      },
+      onSubSheetsInit: (incomingSubs) => {
+        if (incomingSubs.length === 0) return;
+        setSubSheets((prev) => {
+          const byId = new Map<string, CloudPartySheetDoc>();
+          for (const s of prev) byId.set(s.partyId, s);
+          for (const inc of incomingSubs) {
+            const existing = byId.get(inc.partyId);
+            const incTs = getFirestoreTimestampMs(inc.updatedAt);
+            const prevTs = existing ? getFirestoreTimestampMs(existing.updatedAt) : 0;
+            if (!existing || incTs >= prevTs) {
+              byId.set(inc.partyId, inc);
+            }
+          }
+          return Array.from(byId.values());
+        });
+      },
+      onSubSheetUpdate: (relaySub) => {
+        setSubSheets((prev) => {
+          const byId = new Map<string, CloudPartySheetDoc>();
+          for (const s of prev) byId.set(s.partyId, s);
+          byId.set(relaySub.partyId, { ...relaySub, updatedAt: Date.now() });
+          return Array.from(byId.values());
+        });
+        const sig = serializeSheetEntries(
+          relaySub.entries1PM || [],
+          relaySub.entries6PM || [],
+          relaySub.entries8PM || []
+        );
+        const prevSig = prevSubSheetSigsRef.current[relaySub.partyId];
+        if (subSheetsHydratedRef.current && prevSig !== undefined && prevSig !== sig) {
+          AppSounds.add();
+          const msg = `Live Chain Entry aayi: ${relaySub.partyName || 'Sub-Seller'}`;
+          setLiveChainAlert(msg);
+          window.setTimeout(() => {
+            setLiveChainAlert((curr) => (curr === msg ? '' : curr));
+          }, 4500);
+        }
+        prevSubSheetSigsRef.current[relaySub.partyId] = sig;
+      },
+      onPaused: (reason) => {
+        setRevokedReason(reason);
+        setLoading(false);
+      },
     });
-  }, [adminPreviewMode, agencyId, uid, partyOwnerUid, partyId, partyRole, partyLabel]);
+  }, [adminPreviewMode, agencyId, partyId, uid, partyAccessKey]);
 
   // Subscribe to entire downline Chain (L2 + L3 + L4 + L5+) when this Seller has Master role
   const isMasterSeller = party?.role === 'master';
@@ -1525,26 +1587,83 @@ export function SellerPortalApp({
         window.clearTimeout(pendingSaveTimerRef.current);
         pendingSaveTimerRef.current = null;
       }
-
-      if (isFirestoreQuotaCooldownActive()) {
-        setSyncErrorMsg(
-          'Firebase daily limit aaj ke liye full ho gaya hai — aapki entries phone me safe hain. Reset ya upgrade ke baad Retry dabayein.'
-        );
-        setSyncState('error');
-        return;
+      if (relayPushTimerRef.current !== null) {
+        window.clearTimeout(relayPushTimerRef.current);
+        relayPushTimerRef.current = null;
       }
 
       setSyncState('saving');
+      setSyncErrorMsg('');
 
-      // Instant 1-second sync for Master & Seller entries (350ms for paste/load/add/delete, 1s for typing)
-      const debounceMs = instantDiscrete ? 350 : 1000;
+      // 1. INSTANT <1s ZERO-FIRESTORE LIVE RELAY PUSH (150ms discrete, 500ms typing — 0 Firebase Reads/Writes!)
+      // Streams Seller/Master entries to Main Admin & Parent Master in <1s even if Firestore quota is 0!
+      const relayDelayMs = instantDiscrete ? 150 : 500;
+      relayPushTimerRef.current = window.setTimeout(() => {
+        relayPushTimerRef.current = null;
+        const curParty = partyRef.current;
+        const curAgency = agencyRef.current;
+        if (!curParty || !curAgency) return;
+        const live = latestEntriesRef.current;
+        const r1 = sanitizeSheetEntriesForCloud(live['1PM'], curParty.name);
+        const r6 = sanitizeSheetEntriesForCloud(live['6PM'], curParty.name);
+        const r8 = sanitizeSheetEntriesForCloud(live['8PM'], curParty.name);
+        const liveSig = serializeSheetEntries(r1, r6, r8);
+        if (liveSig === lastRelaySigRef.current) return;
+        const targetDate = entriesDateRef.current || curAgency.date;
+        if (curAgency.date && targetDate && targetDate < curAgency.date) return;
+        const sentSessions = Array.from(pendingDirtySessionsRef.current).filter(
+          (s) => adminPreviewMode || !isSessionEditLocked(s)
+        );
+        if (sentSessions.length === 0) return;
+        void relayPushPartySheet({
+          agencyId,
+          partyId: curParty.partyId,
+          accessKey: curParty.accessKey || '',
+          date: targetDate,
+          entries1PM: r1,
+          entries6PM: r6,
+          entries8PM: r8,
+          changedSessions: sentSessions,
+        }).then((res) => {
+          if (res.paused && !adminPreviewMode) {
+            setRevokedReason('Admin ne aapka Seller ID pause kar diya hai.');
+            return;
+          }
+          if (res.ok) {
+            lastRelaySigRef.current = liveSig;
+            const latestNow = latestEntriesRef.current;
+            const latestSigNow = serializeSheetEntries(
+              sanitizeSheetEntriesForCloud(latestNow['1PM'], curParty.name),
+              sanitizeSheetEntriesForCloud(latestNow['6PM'], curParty.name),
+              sanitizeSheetEntriesForCloud(latestNow['8PM'], curParty.name)
+            );
+            if (latestSigNow === liveSig) {
+              setSyncState('synced');
+            }
+          } else if (!isFirestoreQuotaCooldownActive()) {
+            // Live Relay unreachable: accelerate Firestore save to ~900ms so Admin still gets data in 1s!
+            if (pendingSaveTimerRef.current !== null) {
+              window.clearTimeout(pendingSaveTimerRef.current);
+            }
+            pendingSaveTimerRef.current = window.setTimeout(() => {
+              pendingSaveTimerRef.current = null;
+              void flushCloudSave(latestEntriesRef.current, changedSessionId);
+            }, 900);
+          }
+        });
+      }, relayDelayMs);
 
-      pendingSaveTimerRef.current = window.setTimeout(() => {
-        pendingSaveTimerRef.current = null;
-        void flushCloudSave(latestEntriesRef.current, changedSessionId);
-      }, debounceMs);
+      // 2. Ultra-Low-Read/Write Firestore durability backup (6s discrete, 12s typing; flushes immediately on leave/background)
+      // Live Relay above already delivered the update to Admin in <1s at 0 Firestore Reads & 0 Firestore Writes!
+      if (!isFirestoreQuotaCooldownActive()) {
+        const debounceMs = instantDiscrete ? 6000 : 12000;
+        pendingSaveTimerRef.current = window.setTimeout(() => {
+          pendingSaveTimerRef.current = null;
+          void flushCloudSave(latestEntriesRef.current, changedSessionId);
+        }, debounceMs);
+      }
     },
-    [flushCloudSave]
+    [agencyId, adminPreviewMode, flushCloudSave, isSessionEditLocked]
   );
 
   // Auto-push any unsaved local entries recovered from boot cache once agency, party & live sheet check settle

@@ -4,6 +4,7 @@ import type {
   CloudAgencyDoc,
   CloudAgentDoc,
   CloudAgentSheetDoc,
+  CloudPartySheetDoc,
   CloudQuotaUsageReport,
 } from './cloudSync';
 
@@ -22,6 +23,18 @@ export interface RelayAgencyMetaPayload {
   agents?: Array<{
     agentId: string;
     name: string;
+    active: boolean;
+    accessKey: string;
+    assignedUid: string;
+  }>;
+  parties?: Array<{
+    partyId: string;
+    name: string;
+    role: 'master' | 'client';
+    parentMasterId: string;
+    parentMasterUid: string;
+    ancestorMasterIds: string[];
+    ancestorMasterUids: string[];
     active: boolean;
     accessKey: string;
     assignedUid: string;
@@ -100,6 +113,50 @@ export function relayQuotaToCloudQuota(raw: RelayQuotaReportWire): CloudQuotaUsa
     ...(raw.quotaExhausted ? { quotaExhausted: true } : {}),
     ...(raw.quotaExhaustedReason ? { quotaExhaustedReason: raw.quotaExhaustedReason } : {}),
     updatedAtMs: Number(raw.updatedAtMs) || Date.now(),
+  };
+}
+
+export interface RelayPartySheetWire {
+  agencyId: string;
+  sheetId: string;
+  partyId: string;
+  partyName: string;
+  role: 'master' | 'client';
+  ownerUid: string;
+  adminUids: string[];
+  assignedUid: string;
+  parentMasterId: string;
+  parentMasterUid: string;
+  ancestorMasterIds: string[];
+  ancestorMasterUids: string[];
+  date: string;
+  entries1PM: TicketEntryRow[];
+  entries6PM: TicketEntryRow[];
+  entries8PM: TicketEntryRow[];
+  updatedByUid: string;
+  updatedAtMs: number;
+}
+
+export function relayPartySheetToCloudPartySheet(sheet: RelayPartySheetWire): CloudPartySheetDoc {
+  return {
+    agencyId: sheet.agencyId,
+    sheetId: sheet.sheetId || sheet.partyId,
+    partyId: sheet.partyId,
+    partyName: sheet.partyName || 'SELLER',
+    role: sheet.role === 'master' ? 'master' : 'client',
+    ownerUid: sheet.ownerUid || '',
+    adminUids: Array.isArray(sheet.adminUids) ? sheet.adminUids : [],
+    assignedUid: sheet.assignedUid || '',
+    parentMasterId: sheet.parentMasterId || '',
+    parentMasterUid: sheet.parentMasterUid || '',
+    ancestorMasterIds: Array.isArray(sheet.ancestorMasterIds) ? sheet.ancestorMasterIds : [],
+    ancestorMasterUids: Array.isArray(sheet.ancestorMasterUids) ? sheet.ancestorMasterUids : [],
+    date: sheet.date || '',
+    entries1PM: Array.isArray(sheet.entries1PM) ? sheet.entries1PM : [],
+    entries6PM: Array.isArray(sheet.entries6PM) ? sheet.entries6PM : [],
+    entries8PM: Array.isArray(sheet.entries8PM) ? sheet.entries8PM : [],
+    updatedByUid: sheet.updatedByUid || '',
+    updatedAt: sheet.updatedAtMs || Date.now(),
   };
 }
 
@@ -207,19 +264,96 @@ async function fetchRelayJson<T>(
 
 export async function relaySyncAdminRegistry(
   payload: RelayAgencyMetaPayload
-): Promise<{ ok: boolean; sheets: CloudAgentSheetDoc[] } | null> {
+): Promise<{ ok: boolean; sheets: CloudAgentSheetDoc[]; partySheets: CloudPartySheetDoc[] } | null> {
   if (typeof window === 'undefined' || navigator.onLine === false) return null;
   try {
-    const res = await fetchRelayJson<{ ok: boolean; sheets?: RelayAgentSheetWire[] }>(
-      '/api/relay/admin/sync-registry',
-      { method: 'POST', body: payload, timeoutMs: 8000 }
-    );
+    const res = await fetchRelayJson<{
+      ok: boolean;
+      sheets?: RelayAgentSheetWire[];
+      partySheets?: RelayPartySheetWire[];
+    }>('/api/relay/admin/sync-registry', { method: 'POST', body: payload, timeoutMs: 8000 });
     return {
       ok: Boolean(res.ok),
       sheets: Array.isArray(res.sheets) ? res.sheets.map(relaySheetToCloudAgentSheet) : [],
+      partySheets: Array.isArray(res.partySheets)
+        ? res.partySheets.map(relayPartySheetToCloudPartySheet)
+        : [],
     };
   } catch {
     return null;
+  }
+}
+
+export async function relayPushPartySheet(params: {
+  agencyId: string;
+  partyId: string;
+  accessKey?: string;
+  date: string;
+  entries1PM: TicketEntryRow[];
+  entries6PM: TicketEntryRow[];
+  entries8PM: TicketEntryRow[];
+  changedSessions?: SessionId[];
+}): Promise<{
+  ok: boolean;
+  staleDate?: boolean;
+  paused?: boolean;
+  agencyDate?: string;
+  sheet?: CloudPartySheetDoc | null;
+}> {
+  if (typeof window === 'undefined' || navigator.onLine === false) {
+    return { ok: false };
+  }
+  try {
+    const res = await fetchRelayJson<{ ok: boolean; agencyDate?: string }>(
+      '/api/relay/party/sheet',
+      { method: 'POST', body: params, timeoutMs: 6000 }
+    );
+    return { ok: Boolean(res.ok), agencyDate: res.agencyDate };
+  } catch (err) {
+    const e = err as Error & { status?: number; payload?: Record<string, unknown> };
+    if (e.message === 'STALE_DATE' || e.status === 409) {
+      const payload = e.payload || {};
+      return {
+        ok: false,
+        staleDate: true,
+        agencyDate: typeof payload.agencyDate === 'string' ? payload.agencyDate : undefined,
+        sheet: payload.sheet
+          ? relayPartySheetToCloudPartySheet(payload.sheet as RelayPartySheetWire)
+          : null,
+      };
+    }
+    if (e.message === 'PARTY_PAUSED') {
+      return { ok: false, paused: true };
+    }
+    return { ok: false };
+  }
+}
+
+export async function relayPushAdminPartySheet(params: {
+  agencyId: string;
+  partyId: string;
+  partyName: string;
+  role: 'master' | 'client';
+  parentMasterId?: string;
+  parentMasterUid?: string;
+  ancestorMasterIds?: string[];
+  ancestorMasterUids?: string[];
+  date: string;
+  entries1PM: TicketEntryRow[];
+  entries6PM: TicketEntryRow[];
+  entries8PM: TicketEntryRow[];
+  changedSessions?: SessionId[];
+}): Promise<boolean> {
+  if (typeof window === 'undefined' || navigator.onLine === false) return false;
+  try {
+    const res = await fetchRelayJson<{ ok: boolean }>('/api/relay/admin/party-sheet', {
+      method: 'POST',
+      body: params,
+      timeoutMs: 6000,
+    });
+    return Boolean(res.ok);
+  } catch {
+    return false;
   }
 }
 
@@ -488,6 +622,8 @@ export function connectAdminLiveRelay(params: {
   agencyId: string;
   onSheets: (sheets: CloudAgentSheetDoc[]) => void;
   onSheetUpdate: (sheet: CloudAgentSheetDoc) => void;
+  onPartySheets?: (sheets: CloudPartySheetDoc[]) => void;
+  onPartySheetUpdate?: (sheet: CloudPartySheetDoc) => void;
   onQuotaReports?: (reports: CloudQuotaUsageReport[]) => void;
   onQuotaUpdate?: (report: CloudQuotaUsageReport) => void;
   onConnectedChange?: (connected: boolean) => void;
@@ -518,12 +654,20 @@ export function connectAdminLiveRelay(params: {
         const sheets = (msg.sheets as RelayAgentSheetWire[]).map(relaySheetToCloudAgentSheet);
         params.onSheets(sheets);
       }
+      if (Array.isArray(msg.partySheets)) {
+        const pSheets = (msg.partySheets as RelayPartySheetWire[]).map(
+          relayPartySheetToCloudPartySheet
+        );
+        params.onPartySheets?.(pSheets);
+      }
       if (Array.isArray(msg.quotaReports)) {
         const reports = (msg.quotaReports as RelayQuotaReportWire[]).map(relayQuotaToCloudQuota);
         params.onQuotaReports?.(reports);
       }
     } else if (msg.type === 'relay:agent-sheet' && msg.sheet && typeof msg.sheet === 'object') {
       params.onSheetUpdate(relaySheetToCloudAgentSheet(msg.sheet as RelayAgentSheetWire));
+    } else if (msg.type === 'relay:party-sheet' && msg.sheet && typeof msg.sheet === 'object') {
+      params.onPartySheetUpdate?.(relayPartySheetToCloudPartySheet(msg.sheet as RelayPartySheetWire));
     } else if (msg.type === 'relay:quota-update' && msg.report && typeof msg.report === 'object') {
       params.onQuotaUpdate?.(relayQuotaToCloudQuota(msg.report as RelayQuotaReportWire));
     }
@@ -780,6 +924,194 @@ export function connectAgentLiveRelay(params: {
             role: 'agent',
             agencyId: params.agencyId,
             agentId: params.agentId,
+            accessKey: params.accessKey || '',
+            idToken: token,
+          })
+        );
+        params.onConnectedChange?.(true);
+        pingTimer = window.setInterval(() => {
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25000);
+      };
+
+      socket.onmessage = (ev) => {
+        try {
+          const parsed = JSON.parse(String(ev.data)) as Record<string, unknown>;
+          handleMessage(parsed);
+        } catch {
+          // Ignore malformed frame
+        }
+      };
+
+      socket.onerror = () => {
+        if (!opened) wsFailures += 1;
+      };
+
+      socket.onclose = () => {
+        if (!opened) wsFailures += 1;
+        if (ws === socket) ws = null;
+        clearTimers();
+        scheduleReconnect();
+      };
+    } catch {
+      wsFailures += 1;
+      connectViaSse();
+    }
+  };
+
+  const handleOnline = () => {
+    if (!ws && !stopSse) {
+      wsFailures = 0;
+      clearTimers();
+      void connect();
+    }
+  };
+  window.addEventListener('online', handleOnline);
+  void connect();
+
+  return () => {
+    disposed = true;
+    window.removeEventListener('online', handleOnline);
+    clearTimers();
+    stopSse?.();
+    stopSse = null;
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        // Ignore
+      }
+      ws = null;
+    }
+  };
+}
+
+/**
+ * Real-time WebSocket (+ automatic SSE fallback) stream for Seller / Master to stay synced
+ * with Main Admin edits & Sub-Seller live chain entries in < 1 second at 0 Firestore Reads/Writes!
+ */
+export function connectPartyLiveRelay(params: {
+  agencyId: string;
+  partyId: string;
+  accessKey?: string;
+  onSheet: (sheet: CloudPartySheetDoc | null) => void;
+  onSubSheetUpdate?: (sheet: CloudPartySheetDoc) => void;
+  onSubSheetsInit?: (sheets: CloudPartySheetDoc[]) => void;
+  onPaused?: (reason: string) => void;
+  onConnectedChange?: (connected: boolean) => void;
+}): () => void {
+  if (typeof window === 'undefined') return () => {};
+  let disposed = false;
+  let ws: WebSocket | null = null;
+  let stopSse: (() => void) | null = null;
+  let reconnectTimer: number | null = null;
+  let pingTimer: number | null = null;
+  let wsFailures = 0;
+
+  const clearTimers = () => {
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (pingTimer !== null) {
+      window.clearInterval(pingTimer);
+      pingTimer = null;
+    }
+  };
+
+  const handleMessage = (msg: Record<string, unknown>) => {
+    if (disposed) return;
+    if (msg.type === 'relay:init') {
+      if (msg.sheet && typeof msg.sheet === 'object') {
+        params.onSheet(relayPartySheetToCloudPartySheet(msg.sheet as RelayPartySheetWire));
+      }
+      if (Array.isArray(msg.subSheets) && msg.subSheets.length > 0) {
+        params.onSubSheetsInit?.(
+          (msg.subSheets as RelayPartySheetWire[]).map(relayPartySheetToCloudPartySheet)
+        );
+      }
+    } else if (msg.type === 'relay:party-sheet' && msg.sheet && typeof msg.sheet === 'object') {
+      params.onSheet(relayPartySheetToCloudPartySheet(msg.sheet as RelayPartySheetWire));
+    } else if (msg.type === 'relay:sub-party-sheet' && msg.sheet && typeof msg.sheet === 'object') {
+      params.onSubSheetUpdate?.(relayPartySheetToCloudPartySheet(msg.sheet as RelayPartySheetWire));
+    } else if (msg.type === 'relay:party-paused') {
+      params.onPaused?.(
+        typeof msg.reason === 'string' && msg.reason
+          ? msg.reason
+          : 'Admin ne aapka Seller ID pause kar diya hai.'
+      );
+    }
+  };
+
+  const scheduleReconnect = () => {
+    if (disposed) return;
+    params.onConnectedChange?.(false);
+    clearTimers();
+    const delayMs = Math.min(12000, 1500 + wsFailures * 1500);
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      void connect();
+    }, delayMs);
+  };
+
+  const connectViaSse = () => {
+    if (disposed) return;
+    stopSse?.();
+    stopSse = startFetchSseStream({
+      url: `/api/relay/party/stream?agencyId=${encodeURIComponent(params.agencyId)}`,
+      extraHeaders: {
+        'X-Relay-Party-Id': params.partyId,
+        ...(params.accessKey ? { 'X-Relay-Access-Key': params.accessKey } : {}),
+      },
+      onOpen: () => {
+        wsFailures = 0;
+        params.onConnectedChange?.(true);
+      },
+      onMessage: handleMessage,
+      onClose: () => {
+        stopSse = null;
+        scheduleReconnect();
+      },
+    });
+  };
+
+  const connect = async () => {
+    if (disposed) return;
+    if (navigator.onLine === false) {
+      scheduleReconnect();
+      return;
+    }
+    const token = await getFreshIdToken();
+    if (disposed || !token) {
+      scheduleReconnect();
+      return;
+    }
+
+    if (wsFailures >= 2 || typeof WebSocket === 'undefined') {
+      connectViaSse();
+      return;
+    }
+
+    try {
+      const socket = new WebSocket(getRelayWsUrl());
+      ws = socket;
+      let opened = false;
+
+      socket.onopen = () => {
+        if (disposed) {
+          socket.close();
+          return;
+        }
+        opened = true;
+        wsFailures = 0;
+        socket.send(
+          JSON.stringify({
+            type: 'auth',
+            role: 'party',
+            agencyId: params.agencyId,
+            partyId: params.partyId,
             accessKey: params.accessKey || '',
             idToken: token,
           })

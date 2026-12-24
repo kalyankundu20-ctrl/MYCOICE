@@ -45,7 +45,6 @@ import {
   sanitizeSheetEntriesForCloud,
   saveAgentOwnSheet,
   serializeSheetEntries,
-  startQuotaUsageReporter,
   subscribeAgentPortal,
   unpackAgentPreviewString,
 } from '../services/cloudSync';
@@ -961,7 +960,7 @@ export function AgentEntryPortal({
     });
 
     const fallbackTimer = window.setTimeout(() => {
-      if (cancelled || receivedAgent) return;
+      if (cancelled || receivedAgent || isFirestoreQuotaCooldownActive()) return;
       void fetchAgentAccountOnce(agencyId, agentId).then((fetched) => {
         if (cancelled || receivedAgent || !fetched) return;
         if (!fetched.active && !adminPreviewMode) {
@@ -971,7 +970,7 @@ export function AgentEntryPortal({
         }
         handleAgentDoc(fetched);
       });
-    }, 8500);
+    }, 12000);
 
     return () => {
       cancelled = true;
@@ -980,21 +979,6 @@ export function AgentEntryPortal({
       unsubRelay();
     };
   }, [adminPreviewMode, agencyId, agentId, uid, portalRetryNonce]);
-
-  // Report live daily Firestore read/write usage from this Share Admin phone to Admin's Live Meter
-  const agentOwnerUid = agent?.ownerUid || '';
-  const agentLabel = agent?.name || '';
-  useEffect(() => {
-    if (adminPreviewMode || !uid || !agentOwnerUid || !agentId) return;
-    return startQuotaUsageReporter({
-      agencyId,
-      uid,
-      ownerUid: agentOwnerUid,
-      role: 'agent',
-      partyId: agentId,
-      label: agentLabel || 'SHARE ADMIN',
-    });
-  }, [adminPreviewMode, agencyId, uid, agentOwnerUid, agentId, agentLabel]);
 
   // Ultra-Low-Read On-Demand Team Preview Loader:
   // Only downloads `agentSync/preview` when Share Admin opens the Team Entries panel (or clicks Refresh),
@@ -1379,14 +1363,23 @@ export function AgentEntryPortal({
             if (latestSigNow === liveSig) {
               setSyncState('synced');
             }
+          } else if (!isFirestoreQuotaCooldownActive()) {
+            // If Live Relay is temporarily unreachable, speed up Firestore fallback so Admin still gets data fast
+            if (pendingSaveTimerRef.current !== null) {
+              window.clearTimeout(pendingSaveTimerRef.current);
+            }
+            pendingSaveTimerRef.current = window.setTimeout(() => {
+              pendingSaveTimerRef.current = null;
+              void flushCloudSave(latestEntriesRef.current, changedSessionId);
+            }, 900);
           }
         });
       }, relayDelayMs);
 
-      // 2. Instant Firestore persistence (300ms for paste/load/add/delete/batch-edit, 900ms for inline cell typing)
-      // Guarantees instant delivery to Main Admin even if Live Relay reconnects or on static-only deployments!
+      // 2. Ultra-Low-Read/Write Firestore durability backup (8s for paste/load/add/delete, 15s for inline typing;
+      //    flushes immediately on app background/pagehide). Instant <1s delivery to Admin already happens via Live Relay above!
       if (!isFirestoreQuotaCooldownActive()) {
-        const debounceMs = instantDiscrete ? 300 : 900;
+        const debounceMs = instantDiscrete ? 8000 : 15000;
         pendingSaveTimerRef.current = window.setTimeout(() => {
           pendingSaveTimerRef.current = null;
           void flushCloudSave(latestEntriesRef.current, changedSessionId);

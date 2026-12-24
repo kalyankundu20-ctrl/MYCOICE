@@ -77,6 +77,19 @@ service cloud.firestore {
         request.auth.token.email == 'kalyankundu20@gmail.com';
     }
 
+    // Zero-DB-read existing-doc admin check: lets Admin & Co-Admin pass get/update/delete
+    // with 0 rule reads, and prevents non-admin Seller/Master/Agent saves from burning
+    // wasted reads on admins/{uid} or multi-KB /agencies/{agencyId}.
+    function isExistingDocAdmin() {
+      return isBootstrapAdminEmail() || (
+        isVerifiedUser() &&
+        resource != null && (
+          ('ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid) ||
+          ('adminUids' in resource.data && request.auth.uid in resource.data.adminUids)
+        )
+      );
+    }
+
     // Full bootstrap admin check (for single-doc operations)
     function isBootstrapAdmin() {
       return isBootstrapAdminEmail() || (
@@ -749,10 +762,9 @@ service cloud.firestore {
     // 4. /agencies/{agencyId}
     match /agencies/{agencyId} {
       allow get: if isSignedIn() && isValidId(agencyId) && (
-        isBootstrapAdmin() ||
-        existing().ownerUid == request.auth.uid ||
-        request.auth.uid in existing().adminUids ||
-        isActiveAgencyMember(agencyId)
+        isExistingDocAdmin() ||
+        isActiveAgencyMember(agencyId) ||
+        isBootstrapAdmin()
       );
       allow list: if isVerifiedUser() && (
         isBootstrapAdminEmail() ||
@@ -772,7 +784,7 @@ service cloud.firestore {
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        isAgencyAdmin(agencyId) &&
+        (isExistingDocAdmin() || isAgencyAdmin(agencyId)) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'adminUids', 'date', 'limitThreshold', 'sellerLimitThreshold',
           'excludedPrizeNames', 'itemOptions',
@@ -921,16 +933,17 @@ service cloud.firestore {
       // 4c. /agencies/{agencyId}/parties/{partyId} (Non-PII Party Accounts)
       match /parties/{partyId} {
         allow get: if isSignedIn() && isValidId(agencyId) && isValidId(partyId) && (
-          isAgencyAdmin(agencyId) ||
-          (existing().assignedUid == request.auth.uid && existing().active == true && isActiveAgencyMember(agencyId)) ||
+          isExistingDocAdmin() ||
+          (resource != null && existing().assignedUid == request.auth.uid && existing().active == true && isActiveAgencyMember(agencyId)) ||
           (
-            isActiveMasterMember(agencyId) && (
+            isActiveMasterMember(agencyId) && resource != null && (
               existing().parentMasterUid == request.auth.uid ||
               existing().parentMasterId == getMemberDoc(agencyId).partyId ||
               ('ancestorMasterIds' in existing() && getMemberDoc(agencyId).partyId in existing().ancestorMasterIds) ||
               ('ancestorMasterUids' in existing() && request.auth.uid in existing().ancestorMasterUids)
             )
-          )
+          ) ||
+          isAgencyAdmin(agencyId)
         );
         allow list: if isSignedIn() && (
           isBootstrapAdminEmail() ||
@@ -973,8 +986,8 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (
             (
-              // Action 1: Admin full party management
-              isAgencyAdmin(agencyId) &&
+              // Action 1: Admin full party management (zero-DB-read fast path)
+              isExistingDocAdmin() &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'role', 'parentMasterId', 'parentMasterUid',
                 'ancestorMasterIds', 'ancestorMasterUids', 'adminUids',
@@ -1010,6 +1023,15 @@ service cloud.firestore {
               isActiveAgencyMember(agencyId) &&
               incoming().lastOpenedAt == request.time &&
               incoming().diff(existing()).affectedKeys().hasOnly(['lastOpenedAt', 'openCount', 'updatedAt'])
+            ) ||
+            (
+              // Action 5: Co-Admin fallback
+              isAgencyAdmin(agencyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'role', 'parentMasterId', 'parentMasterUid',
+                'ancestorMasterIds', 'ancestorMasterUids', 'adminUids',
+                'rate', 'due', 'joma', 'active', 'accessKey', 'assignedUid', 'updatedAt'
+              ])
             )
           );
         allow delete: if isSignedIn() && isValidId(agencyId) && isValidId(partyId) && (
@@ -1110,10 +1132,10 @@ service cloud.firestore {
       // 4e. /agencies/{agencyId}/sheets/{sheetId} (Per-Party Live Entry Sheets)
       match /sheets/{sheetId} {
         allow get: if isSignedIn() && isValidId(agencyId) && isValidId(sheetId) && (
-          isAgencyAdmin(agencyId) ||
+          isExistingDocAdmin() ||
           (
-            isActiveAgencyMember(agencyId) &&
             (resource == null || existing().assignedUid == request.auth.uid || existing().assignedUid == '') &&
+            isActiveAgencyMember(agencyId) &&
             isPartyActive(agencyId, sheetId) &&
             get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(sheetId)).data.assignedUid == request.auth.uid
           ) ||
@@ -1124,7 +1146,8 @@ service cloud.firestore {
               ('ancestorMasterIds' in existing() && getMemberDoc(agencyId).partyId in existing().ancestorMasterIds) ||
               ('ancestorMasterUids' in existing() && request.auth.uid in existing().ancestorMasterUids)
             )
-          )
+          ) ||
+          isAgencyAdmin(agencyId)
         );
         allow list: if isSignedIn() && (
           isBootstrapAdminEmail() ||
@@ -1188,8 +1211,8 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (
             (
-              // Action 1: Admin full sheet update (NEVER time-locked)
-              isAgencyAdmin(agencyId) &&
+              // Action 1: Admin full sheet update (zero-DB-read fast path, NEVER time-locked)
+              isExistingDocAdmin() &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'partyName', 'adminUids', 'assignedUid', 'parentMasterId', 'parentMasterUid',
                 'ancestorMasterIds', 'ancestorMasterUids',
@@ -1237,6 +1260,15 @@ service cloud.firestore {
               incoming().assignedUid == request.auth.uid &&
               getAfter(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(existing().partyId)).data.assignedUid == request.auth.uid &&
               incoming().diff(existing()).affectedKeys().hasOnly(['assignedUid', 'updatedByUid', 'updatedAt'])
+            ) ||
+            (
+              // Action 5: Co-Admin fallback
+              isAgencyAdmin(agencyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'partyName', 'adminUids', 'assignedUid', 'parentMasterId', 'parentMasterUid',
+                'ancestorMasterIds', 'ancestorMasterUids',
+                'date', 'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid', 'updatedAt'
+              ])
             )
           );
         allow delete: if isSignedIn() && isValidId(agencyId) && isValidId(sheetId) && (
@@ -1257,7 +1289,7 @@ service cloud.firestore {
       // 4f. /agencies/{agencyId}/archives/{snapshotId} (Admin Only)
       match /archives/{snapshotId} {
         allow get: if isVerifiedUser() && isValidId(agencyId) && isValidId(snapshotId) &&
-          isAgencyAdmin(agencyId);
+          (isExistingDocAdmin() || isAgencyAdmin(agencyId));
         allow list: if isVerifiedUser() && (
           isBootstrapAdminEmail() ||
           resource.data.ownerUid == request.auth.uid ||
@@ -1278,27 +1310,29 @@ service cloud.firestore {
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          isAgencyAdmin(agencyId) &&
+          (isExistingDocAdmin() || isAgencyAdmin(agencyId)) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'date', 'savedAt', 'trigger', 'payload', 'updatedAt']);
         allow delete: if isVerifiedUser() && isValidId(agencyId) && isValidId(snapshotId) &&
-          isAgencyAdmin(agencyId);
+          (isExistingDocAdmin() || isAgencyAdmin(agencyId));
       }
 
       // 4g. /agencies/{agencyId}/partyArchives/{snapshotId} (Master, Sub-Master & Sub-Seller Isolated Daily Archives)
       match /partyArchives/{snapshotId} {
         allow get: if isSignedIn() && isValidId(agencyId) && isValidId(snapshotId) && (
-          isAgencyAdmin(agencyId) ||
+          isExistingDocAdmin() ||
           (
+            resource != null &&
             isActiveAgencyMember(agencyId) &&
             isPartyActive(agencyId, existing().partyId) &&
             getMemberDoc(agencyId).partyId == existing().partyId
           ) ||
           (
-            isActiveMasterMember(agencyId) && (
+            isActiveMasterMember(agencyId) && resource != null && (
               existing().parentMasterUid == request.auth.uid ||
               existing().parentMasterId == getMemberDoc(agencyId).partyId
             )
-          )
+          ) ||
+          isAgencyAdmin(agencyId)
         );
         allow list: if isSignedIn() && (
           isBootstrapAdminEmail() ||
@@ -1338,7 +1372,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (
             (
-              isAgencyAdmin(agencyId) &&
+              isExistingDocAdmin() &&
               incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'assignedUid', 'date', 'payload', 'updatedAt'])
             ) ||
             (
@@ -1347,23 +1381,28 @@ service cloud.firestore {
               existing().partyId == getMemberDoc(agencyId).partyId &&
               (!incoming().diff(existing()).affectedKeys().hasAny(['assignedUid']) || incoming().assignedUid == request.auth.uid) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['assignedUid', 'date', 'payload', 'updatedAt'])
+            ) ||
+            (
+              isAgencyAdmin(agencyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'assignedUid', 'date', 'payload', 'updatedAt'])
             )
           );
         allow delete: if isSignedIn() && isValidId(agencyId) && isValidId(snapshotId) && (
-          isAgencyAdmin(agencyId) ||
+          isExistingDocAdmin() ||
           (
             isActiveAgencyMember(agencyId) &&
             resource != null &&
             isPartyActive(agencyId, existing().partyId) &&
             existing().partyId == getMemberDoc(agencyId).partyId
-          )
+          ) ||
+          isAgencyAdmin(agencyId)
         );
       }
 
       // 4h. /agencies/{agencyId}/adminLedgerChunks/{chunkId} (Admin-Only Permanent Chunked Ledger Backup)
       match /adminLedgerChunks/{chunkId} {
         allow get: if isVerifiedUser() && isValidId(agencyId) && isValidId(chunkId) &&
-          isAgencyAdmin(agencyId);
+          (isExistingDocAdmin() || isAgencyAdmin(agencyId));
         allow list: if isVerifiedUser() && (
           isBootstrapAdminEmail() ||
           resource.data.ownerUid == request.auth.uid ||
@@ -1384,25 +1423,27 @@ service cloud.firestore {
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          isAgencyAdmin(agencyId) &&
+          (isExistingDocAdmin() || isAgencyAdmin(agencyId)) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'sessionId', 'chunkIndex', 'totalChunks', 'date', 'revisionMs',
             'adminUids', 'rows', 'updatedByUid', 'updatedAt'
           ]);
         allow delete: if isVerifiedUser() && isValidId(agencyId) && isValidId(chunkId) &&
-          isAgencyAdmin(agencyId);
+          (isExistingDocAdmin() || isAgencyAdmin(agencyId));
       }
 
       // 4i. /agencies/{agencyId}/agents/{agentId} (Shareable Entry Agents — 1PM/6PM/8PM entry only)
       match /agents/{agentId} {
         allow get: if isSignedIn() && isValidId(agencyId) && isValidId(agentId) && (
-          isAgencyAdmin(agencyId) ||
+          isExistingDocAdmin() ||
           (
+            resource != null &&
             existing().assignedUid == request.auth.uid &&
             existing().active == true &&
             isActiveAgentMember(agencyId) &&
             getMemberDoc(agencyId).partyId == agentId
-          )
+          ) ||
+          isAgencyAdmin(agencyId)
         );
         allow list: if isVerifiedUser() && (
           isBootstrapAdminEmail() ||
@@ -1426,7 +1467,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (
             (
-              isAgencyAdmin(agencyId) &&
+              isExistingDocAdmin() &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'adminUids', 'active', 'accessKey', 'assignedUid', 'updatedAt'
               ])
@@ -1447,23 +1488,30 @@ service cloud.firestore {
               getMemberDoc(agencyId).partyId == agentId &&
               incoming().lastOpenedAt == request.time &&
               incoming().diff(existing()).affectedKeys().hasOnly(['lastOpenedAt', 'openCount', 'updatedAt'])
+            ) ||
+            (
+              isAgencyAdmin(agencyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'adminUids', 'active', 'accessKey', 'assignedUid', 'updatedAt'
+              ])
             )
           );
         allow delete: if isVerifiedUser() && isValidId(agencyId) && isValidId(agentId) &&
-          isAgencyAdmin(agencyId);
+          (isExistingDocAdmin() || isAgencyAdmin(agencyId));
       }
 
       // 4j. /agencies/{agencyId}/agentSheets/{agentId} (Per-Agent Isolated Live 1PM/6PM/8PM Sheet)
       match /agentSheets/{agentId} {
         allow get: if isSignedIn() && isValidId(agencyId) && isValidId(agentId) && (
-          isAgencyAdmin(agencyId) ||
+          isExistingDocAdmin() ||
           (
+            (resource == null || existing().assignedUid == request.auth.uid || existing().assignedUid == '') &&
             isActiveAgentMember(agencyId) &&
             getMemberDoc(agencyId).partyId == agentId &&
-            (resource == null || existing().assignedUid == request.auth.uid || existing().assignedUid == '') &&
             isAgentActive(agencyId, agentId) &&
             get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.assignedUid == request.auth.uid
-          )
+          ) ||
+          isAgencyAdmin(agencyId)
         );
         allow list: if isVerifiedUser() && (
           isBootstrapAdminEmail() ||
@@ -1498,7 +1546,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (
             (
-              isAgencyAdmin(agencyId) &&
+              isExistingDocAdmin() &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'agentName', 'adminUids', 'assignedUid', 'date',
                 'sellerNames', 'itemOptions', 'limitThreshold',
@@ -1527,22 +1575,31 @@ service cloud.firestore {
               incoming().assignedUid == request.auth.uid &&
               getAfter(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.assignedUid == request.auth.uid &&
               incoming().diff(existing()).affectedKeys().hasOnly(['assignedUid', 'updatedByUid', 'updatedAt'])
+            ) ||
+            (
+              isAgencyAdmin(agencyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'agentName', 'adminUids', 'assignedUid', 'date',
+                'sellerNames', 'itemOptions', 'limitThreshold',
+                'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid', 'updatedAt'
+              ])
             )
           );
         allow delete: if isVerifiedUser() && isValidId(agencyId) && isValidId(agentId) &&
-          isAgencyAdmin(agencyId);
+          (isExistingDocAdmin() || isAgencyAdmin(agencyId));
       }
 
       // 4k. /agencies/{agencyId}/agentSync/{syncId} (Read-Only Team/Admin Entry Preview for Agents)
       match /agentSync/{syncId} {
         allow get: if isSignedIn() && isValidId(agencyId) && isValidId(syncId) && (
-          isAgencyAdmin(agencyId) ||
+          isExistingDocAdmin() ||
           (
             syncId == 'preview' &&
             isActiveAgentMember(agencyId) &&
             isAgentActive(agencyId, getMemberDoc(agencyId).partyId) &&
             get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(getMemberDoc(agencyId).partyId)).data.assignedUid == request.auth.uid
-          )
+          ) ||
+          isAgencyAdmin(agencyId)
         );
         allow list: if false;
         allow create: if isVerifiedUser() && isValidId(agencyId) && isValidId(syncId) &&
@@ -1560,12 +1617,12 @@ service cloud.firestore {
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          isAgencyAdmin(agencyId) &&
+          (isExistingDocAdmin() || isAgencyAdmin(agencyId)) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'adminUids', 'date', 'packed1PM', 'packed6PM', 'packed8PM', 'updatedByUid', 'updatedAt'
           ]);
         allow delete: if isVerifiedUser() && isValidId(agencyId) && isValidId(syncId) &&
-          isAgencyAdmin(agencyId);
+          (isExistingDocAdmin() || isAgencyAdmin(agencyId));
       }
 
       // 4l. /agencies/{agencyId}/quotaUsage/{reporterUid} (Live Multi-Device Daily Quota Telemetry)

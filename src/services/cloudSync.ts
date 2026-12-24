@@ -2626,8 +2626,8 @@ export async function saveSellerOwnSheet(
     }
     const approxBytes = estimateSheetDocBytes(e1, e6, e8, 900);
     recordFirestoreWriteUnits(approxBytes, 1, 'sheets');
-    // Server security-rule check on Seller/Master save reads member + party + agency docs (~4 Read Units)
-    recordFirestoreReadUnits(12288, 4, 'sheets');
+    // Server security-rule check on Seller/Master save reads tiny member + party docs (~2 Read Units)
+    recordFirestoreReadUnits(4096, 2, 'sheets');
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -8593,8 +8593,8 @@ export async function saveAgentOwnSheet(
     }
     const approxBytes = estimateSheetDocBytes(e1, e6, e8, 900);
     recordFirestoreWriteUnits(approxBytes, 1, 'agentSheets');
-    // Server security-rule check on Share Admin save reads member + agent + agency docs (~4 Read Units)
-    recordFirestoreReadUnits(12288, 4, 'agentSheets');
+    // Server security-rule check on Share Admin save reads tiny member + agent docs (~2 Read Units)
+    recordFirestoreReadUnits(4096, 2, 'agentSheets');
   } catch (err) {
     handleFirestoreError(err, resolvedExists ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -8750,13 +8750,13 @@ export function startQuotaUsageReporter(params: {
     const writeUnits = Math.max(0, Math.min(500000, Math.round(usage.writeUnits || 0)));
     const writeOps = Math.max(0, Math.min(500000, Math.round(usage.writeOps || 0)));
 
-    // Allow the initial boot report (lastSentReads < 0) even when readUnits/writeUnits are 0
-    if (lastSentReads >= 0 && readUnits === 0 && writeUnits === 0) return;
+    // Skip Firestore backup when usage is still 0 (Live Relay already shows the phone online at 0 Firestore cost)
+    if (readUnits === 0 && writeUnits === 0) return;
 
     const readDelta = lastSentReads < 0 ? readUnits : Math.max(0, readUnits - lastSentReads);
     const writeDelta = lastSentWrites < 0 ? writeUnits : Math.max(0, writeUnits - lastSentWrites);
-    const minReadDelta = force ? 15 : 60;
-    const minWriteDelta = force ? 10 : 30;
+    const minReadDelta = force ? 150 : 400;
+    const minWriteDelta = force ? 75 : 200;
     if (lastSentReads >= 0 && readDelta < minReadDelta && writeDelta < minWriteDelta) {
       return;
     }
@@ -8835,19 +8835,17 @@ export function startQuotaUsageReporter(params: {
       }, delayMs);
     }
 
-    // 2. Cross-URL Firestore fallback backup schedule (keeps Dev & Shared URLs in ~60-90s sync)
-    if (lastSentReads >= 0 && readUnits === 0 && writeUnits === 0) return;
+    // 2. Ultra-frugal Firestore fallback backup schedule (Live Relay already updates Admin every ~1s at 0 Firestore cost!)
+    if (readUnits === 0 && writeUnits === 0) return;
 
     const readDelta = lastSentReads < 0 ? readUnits : Math.max(0, readUnits - lastSentReads);
     const writeDelta = lastSentWrites < 0 ? writeUnits : Math.max(0, writeUnits - lastSentWrites);
 
     let targetDelayMs: number | null = null;
-    if (lastSentReads < 0) {
-      targetDelayMs = 5000;
-    } else if (readDelta >= 150 || writeDelta >= 75) {
-      targetDelayMs = Math.max(10000, 45000 - (Date.now() - lastSentAt));
-    } else if (readDelta >= 60 || writeDelta >= 30) {
-      targetDelayMs = Math.max(15000, 90000 - (Date.now() - lastSentAt));
+    if (lastSentReads < 0 && (readUnits >= 50 || writeUnits >= 25)) {
+      targetDelayMs = 60_000;
+    } else if (readDelta >= 400 || writeDelta >= 200) {
+      targetDelayMs = Math.max(60_000, 10 * 60_000 - (Date.now() - lastSentAt));
     }
 
     if (targetDelayMs === null || firestoreTimerId !== null) return;
@@ -8866,7 +8864,6 @@ export function startQuotaUsageReporter(params: {
     if (typeof document === 'undefined') return;
     if (document.visibilityState === 'hidden') {
       void flushRelayNow(false, true);
-      void flushFirestoreNow(true);
     } else if (document.visibilityState === 'visible') {
       void flushRelayNow(true, false);
       if (lastSentReads < 0) {

@@ -23,28 +23,17 @@ import {
   auth,
   clearFirestoreQuotaCooldown,
   ensureAnonymousSellerAuth,
-  FIRESTORE_FREE_DAILY_READ_LIMIT,
-  FIRESTORE_FREE_DAILY_WRITE_LIMIT,
-  type FirestoreDailyUsage,
-  type FirestoreConsoleCalibration,
   formatFirebaseAuthError,
-  getFirestoreConsoleCalibration,
-  getFirestoreDailyUsage,
-  getFirestoreQuotaResetInfo,
   googleProvider,
   isFirestoreQuotaCooldownActive,
   isFirestoreQuotaExceededError,
   popupRedirectResolver,
   recoverFirestoreNetwork,
   setActiveCloudAudienceCount,
-  setLiveReportingRemoteCount,
-  subscribeFirestoreConsoleCalibration,
-  subscribeFirestoreDailyUsage,
   withNetworkTimeout,
 } from './firebase';
 import {
   AGENCY_ID,
-  aggregateAgencyQuotaUsage,
   bootstrapAdminAgency,
   claimSellerAccessKey,
   CloudAgencyDoc,
@@ -55,7 +44,6 @@ import {
   CloudPartyPrivateDoc,
   CloudPartySheetDoc,
   CloudPublicAnnouncement,
-  CloudQuotaUsageReport,
   computeFullAncestorChainFromParties,
   createAgentAccountCloud,
   createOrSyncSellerParty,
@@ -99,8 +87,6 @@ import {
   serializeFullSheetCanonical,
   serializeSheetEntries,
   serializeSheetEntriesCanonical,
-  fetchAgencyQuotaUsageOnce,
-  startQuotaUsageReporter,
   subscribeAdminAgents,
   subscribeAdminAgentSheets,
   subscribeAdminParties,
@@ -125,8 +111,8 @@ import {
 import {
   connectAdminLiveRelay,
   relayBootstrapAgent,
-  relayFetchQuotaSummary,
   relayPushAdminAgentSheet,
+  relayPushAdminPartySheet,
   relaySyncAdminRegistry,
 } from './services/liveRelay';
 import {
@@ -1030,11 +1016,6 @@ export default function App() {
   const [cloudSheets, setCloudSheets] = useState<CloudPartySheetDoc[]>([]);
   const [cloudAgents, setCloudAgents] = useState<CloudAgentDoc[]>([]);
   const [cloudAgentSheets, setCloudAgentSheets] = useState<CloudAgentSheetDoc[]>([]);
-  const [cloudQuotaReports, setCloudQuotaReports] = useState<CloudQuotaUsageReport[]>([]);
-  const [quotaRefreshNonce, setQuotaRefreshNonce] = useState(0);
-  const [localDailyQuota, setLocalDailyQuota] = useState<FirestoreDailyUsage>(() =>
-    getFirestoreDailyUsage()
-  );
   const [cloudHydrated, setCloudHydrated] = useState(false);
   const [localIdbReady, setLocalIdbReady] = useState(false);
   const [adminVaultHydrated, setAdminVaultHydrated] = useState(false);
@@ -1985,6 +1966,75 @@ export default function App() {
   const authUserUid = authUser?.uid || '';
   const privatesFetchedAtRef = useRef<number>(0);
   const refreshAdminPrivatesRef = useRef<((force?: boolean) => Promise<void>) | null>(null);
+  const liveRelayPartyTsRef = useRef<Record<string, number>>({});
+
+  // Merge incoming Seller/Master sheets so <1s Zero-Firestore Live Relay pushes are NEVER overwritten by slower Firestore snapshots
+  const mergeIncomingAdminPartySheets = useCallback(
+    (incomingList: CloudPartySheetDoc[], forceLive = false, isFullFirestoreSnapshot = false) => {
+      if (!Array.isArray(incomingList)) return;
+      if (!isFullFirestoreSnapshot && incomingList.length === 0) return;
+      const nowMs = Date.now();
+
+      if (isFullFirestoreSnapshot) {
+        const prevById = new Map<string, CloudPartySheetDoc>();
+        for (const existing of cloudSheetsRef.current) {
+          prevById.set(existing.partyId, existing);
+        }
+        const nextById = new Map<string, CloudPartySheetDoc>();
+        for (const inc of incomingList) {
+          const prev = prevById.get(inc.partyId);
+          const relayFresh = nowMs - (liveRelayPartyTsRef.current[inc.partyId] || 0) < 35_000;
+          const incTs = getFirestoreTimestampMs(inc.updatedAt);
+          const prevTs = prev ? getFirestoreTimestampMs(prev.updatedAt) : 0;
+          const isNewerDate = Boolean(inc.date && prev?.date && inc.date > prev.date);
+          if (prev && relayFresh && prevTs > incTs && !isNewerDate) {
+            nextById.set(inc.partyId, prev);
+          } else {
+            nextById.set(inc.partyId, inc);
+          }
+        }
+        // Preserve brand-new Seller/Master sheets pushed via Live Relay before their first Firestore doc lands
+        for (const [pid, prev] of prevById.entries()) {
+          if (!nextById.has(pid) && nowMs - (liveRelayPartyTsRef.current[pid] || 0) < 35_000) {
+            nextById.set(pid, prev);
+          }
+        }
+        const nextList = Array.from(nextById.values());
+        sheetsSnapshotSeqRef.current += 1;
+        cloudSheetsRef.current = nextList;
+        setCloudSheets(nextList);
+        return;
+      }
+
+      const byId = new Map<string, CloudPartySheetDoc>();
+      for (const existing of cloudSheetsRef.current) {
+        byId.set(existing.partyId, existing);
+      }
+      let changed = false;
+      for (const inc of incomingList) {
+        const prev = byId.get(inc.partyId);
+        const incTs = getFirestoreTimestampMs(inc.updatedAt);
+        const prevTs = prev ? getFirestoreTimestampMs(prev.updatedAt) : 0;
+        const isOlderDate = Boolean(prev?.date && inc.date && inc.date < prev.date);
+        if (isOlderDate) continue;
+        if (forceLive) {
+          const bumpedTs = Math.max(incTs, prevTs + 1, nowMs);
+          byId.set(inc.partyId, { ...inc, updatedAt: bumpedTs });
+          liveRelayPartyTsRef.current[inc.partyId] = nowMs;
+          changed = true;
+        } else if (!prev || incTs >= prevTs || incTs === 0) {
+          byId.set(inc.partyId, inc);
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      const nextList = Array.from(byId.values());
+      sheetsSnapshotSeqRef.current += 1;
+      cloudSheetsRef.current = nextList;
+      setCloudSheets(nextList);
+    },
+    []
+  );
 
   useEffect(() => {
     if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) {
@@ -2105,9 +2155,7 @@ export default function App() {
     const unsubSheets = subscribeAdminSheets(
       ownerUid,
       (sheets) => {
-        sheetsSnapshotSeqRef.current += 1;
-        cloudSheetsRef.current = sheets;
-        setCloudSheets(sheets);
+        mergeIncomingAdminPartySheets(sheets, false, true);
         gotSheets = true;
         markHydrated();
       },
@@ -2140,7 +2188,7 @@ export default function App() {
       unsubSheets();
       unsubAgents();
     };
-  }, [adminSubKind, adminSubOwnerUid, authUserUid]);
+  }, [adminSubKind, adminSubOwnerUid, authUserUid, mergeIncomingAdminPartySheets]);
 
   // Helper: merge incoming agent sheets so live relay pushes are NEVER dropped due to Firestore vs server clock skew
   const mergeIncomingAdminAgentSheets = useCallback(
@@ -2200,62 +2248,8 @@ export default function App() {
   const latestRelayRegistryPayloadRef = useRef<Parameters<typeof relaySyncAdminRegistry>[0] | null>(null);
   const lastRelayRegistrySigRef = useRef<string>('');
 
-  const mergeCloudQuotaReports = useCallback((incoming: CloudQuotaUsageReport[]) => {
-    if (!Array.isArray(incoming) || incoming.length === 0) return;
-    const { quotaDatePst } = getFirestoreQuotaResetInfo();
-    setCloudQuotaReports((prev) => {
-      const byUid = new Map<string, CloudQuotaUsageReport>();
-      for (const r of prev) {
-        if (r && r.uid && r.quotaDatePst === quotaDatePst) {
-          byUid.set(r.uid, r);
-        }
-      }
-      const mergeMaps = <K extends string>(
-        a?: Partial<Record<K, number>>,
-        b?: Partial<Record<K, number>>
-      ): Partial<Record<K, number>> | undefined => {
-        if (!a && !b) return undefined;
-        const out: Partial<Record<K, number>> = {};
-        const keys = new Set<string>([...Object.keys(a || {}), ...Object.keys(b || {})]);
-        for (const k of keys) {
-          const val = Math.max(
-            Number((a as Record<string, number> | undefined)?.[k]) || 0,
-            Number((b as Record<string, number> | undefined)?.[k]) || 0
-          );
-          if (val > 0) out[k as K] = val;
-        }
-        return out;
-      };
-      for (const r of incoming) {
-        if (!r || !r.uid || r.quotaDatePst !== quotaDatePst) continue;
-        const existing = byUid.get(r.uid);
-        if (!existing) {
-          byUid.set(r.uid, r);
-          continue;
-        }
-        const newer = r.updatedAtMs >= existing.updatedAtMs ? r : existing;
-        byUid.set(r.uid, {
-          ...newer,
-          readUnits: Math.max(existing.readUnits, r.readUnits),
-          readOps: Math.max(existing.readOps, r.readOps),
-          writeUnits: Math.max(existing.writeUnits, r.writeUnits),
-          writeOps: Math.max(existing.writeOps, r.writeOps),
-          readsBySource: mergeMaps(existing.readsBySource, r.readsBySource),
-          bySource: mergeMaps(existing.bySource, r.bySource),
-          quotaExhausted: Boolean(existing.quotaExhausted || r.quotaExhausted),
-          quotaExhaustedReason:
-            r.quotaExhaustedReason && r.quotaExhaustedReason !== 'unknown'
-              ? r.quotaExhaustedReason
-              : existing.quotaExhaustedReason,
-          updatedAtMs: Math.max(existing.updatedAtMs, r.updatedAtMs),
-        });
-      }
-      return Array.from(byUid.values());
-    });
-  }, []);
-
-  // Zero-Firestore Instant Live Relay for Main Admin <-> Share Admin + Live Quota Stream:
-  // Receives Share Admin 1PM/6PM/8PM entries AND live multi-device quota usage instantaneously!
+  // Zero-Firestore Instant 1-Second Live Relay for Main Admin <-> Share Admin + Seller/Master portals:
+  // Receives Share Admin & Seller/Master 1PM/6PM/8PM entries instantaneously at 0 Firebase Reads/Writes!
   useEffect(() => {
     if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) return;
     return connectAdminLiveRelay({
@@ -2266,15 +2260,15 @@ export default function App() {
       onSheetUpdate: (relaySheet) => {
         mergeIncomingAdminAgentSheets([relaySheet], true);
       },
-      onQuotaReports: (relayQuota) => {
-        mergeCloudQuotaReports(relayQuota);
+      onPartySheets: (relayPartySheets) => {
+        mergeIncomingAdminPartySheets(relayPartySheets, false, false);
       },
-      onQuotaUpdate: (relayQuota) => {
-        mergeCloudQuotaReports([relayQuota]);
+      onPartySheetUpdate: (relayPartySheet) => {
+        mergeIncomingAdminPartySheets([relayPartySheet], true, false);
       },
       onConnectedChange: (connected) => {
         if (connected && latestRelayRegistryPayloadRef.current) {
-          // Immediately re-register Share Admin roster after any server restart or reconnect
+          // Immediately re-register Share Admin & Seller/Master roster after any server restart or reconnect
           lastRelayRegistrySigRef.current = '';
           const payload = latestRelayRegistryPayloadRef.current;
           void relaySyncAdminRegistry(payload).then((res) => {
@@ -2283,14 +2277,23 @@ export default function App() {
               if (res.sheets.length > 0) {
                 mergeIncomingAdminAgentSheets(res.sheets, false);
               }
+              if (res.partySheets.length > 0) {
+                mergeIncomingAdminPartySheets(res.partySheets, false, false);
+              }
             }
           });
         }
       },
     });
-  }, [adminSubKind, adminSubOwnerUid, authUserUid, mergeIncomingAdminAgentSheets, mergeCloudQuotaReports]);
+  }, [
+    adminSubKind,
+    adminSubOwnerUid,
+    authUserUid,
+    mergeIncomingAdminAgentSheets,
+    mergeIncomingAdminPartySheets,
+  ]);
 
-  // Keep Server Live Relay updated with Main Admin's current billing date, sellers, items, and Share Admin roster
+  // Keep Server Live Relay updated with Main Admin's current billing date, sellers, items, Share Admins & Seller/Master roster
   useEffect(() => {
     if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) return;
     const sellerNamesList = Array.from(
@@ -2307,6 +2310,20 @@ export default function App() {
       accessKey: a.accessKey || '',
       assignedUid: a.assignedUid || '',
     }));
+    const partiesRoster = cloudParties
+      .filter((p) => p.role !== 'admin')
+      .map((p) => ({
+        partyId: p.partyId,
+        name: p.name,
+        role: (p.role === 'master' ? 'master' : 'client') as 'master' | 'client',
+        parentMasterId: p.parentMasterId || '',
+        parentMasterUid: p.parentMasterUid || '',
+        ancestorMasterIds: Array.isArray(p.ancestorMasterIds) ? p.ancestorMasterIds : [],
+        ancestorMasterUids: Array.isArray(p.ancestorMasterUids) ? p.ancestorMasterUids : [],
+        active: p.active !== false,
+        accessKey: p.accessKey || '',
+        assignedUid: p.assignedUid || '',
+      }));
     const payload = {
       agencyId: AGENCY_ID,
       name: 'KK Agency',
@@ -2320,6 +2337,7 @@ export default function App() {
       excludedPrizeNames: state.config.excludedPrizeNames,
       theme: resolveThemeOption(state.config.theme).id,
       agents: agentsRoster,
+      parties: partiesRoster,
     };
     latestRelayRegistryPayloadRef.current = payload;
     const sig = JSON.stringify(payload);
@@ -2331,6 +2349,9 @@ export default function App() {
           if (res.sheets.length > 0) {
             mergeIncomingAdminAgentSheets(res.sheets, false);
           }
+          if (res.partySheets.length > 0) {
+            mergeIncomingAdminPartySheets(res.partySheets, false, false);
+          }
         }
       });
     }, 150);
@@ -2340,6 +2361,7 @@ export default function App() {
     adminSubOwnerUid,
     authUserUid,
     cloudAgents,
+    cloudParties,
     state.date,
     state.sellers,
     state.extraNames,
@@ -2349,82 +2371,8 @@ export default function App() {
     state.config.excludedPrizeNames,
     state.config.theme,
     mergeIncomingAdminAgentSheets,
+    mergeIncomingAdminPartySheets,
   ]);
-
-  const [consoleCalibration, setConsoleCalibration] = useState<FirestoreConsoleCalibration>(() =>
-    getFirestoreConsoleCalibration()
-  );
-
-  // Local usage monitor + live relay + frugal Firestore per-device reporter
-  useEffect(() => {
-    if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) {
-      setCloudQuotaReports([]);
-      setLiveReportingRemoteCount(0);
-      return;
-    }
-    const unsubLocal = subscribeFirestoreDailyUsage(setLocalDailyQuota);
-    const unsubCal = subscribeFirestoreConsoleCalibration(setConsoleCalibration);
-    const stopReporter = startQuotaUsageReporter({
-      agencyId: AGENCY_ID,
-      uid: authUserUid,
-      ownerUid: adminSubOwnerUid,
-      role: 'admin',
-      partyId: 'admin',
-      label: 'Admin',
-    });
-    return () => {
-      unsubLocal();
-      unsubCal();
-      stopReporter();
-    };
-  }, [adminSubKind, adminSubOwnerUid, authUserUid]);
-
-  // Keep unreported-listener estimate accurate so server fan-out reads never double-count live phones
-  useEffect(() => {
-    if (adminSubKind !== 'admin') {
-      setLiveReportingRemoteCount(0);
-      return;
-    }
-    const { quotaDatePst } = getFirestoreQuotaResetInfo();
-    const cutoff = Date.now() - 10 * 60_000;
-    const activeRemoteUids = new Set<string>();
-    for (const r of cloudQuotaReports) {
-      if (r.quotaDatePst !== quotaDatePst) continue;
-      if (authUserUid && r.uid === authUserUid) continue;
-      if (r.updatedAtMs >= cutoff) {
-        activeRemoteUids.add(r.uid);
-      }
-    }
-    setLiveReportingRemoteCount(activeRemoteUids.size);
-  }, [adminSubKind, authUserUid, cloudQuotaReports]);
-
-  // On-demand + 30s refresh of multi-device quota reports while SettingsDrawer is open:
-  // Fetches BOTH zero-Firestore live relay summary (instant) + Firestore quotaUsage fallback in parallel!
-  useEffect(() => {
-    if (!settingsOpen || adminSubKind !== 'admin' || !adminSubOwnerUid) return;
-    let cancelled = false;
-    const pullQuota = () => {
-      const { quotaDatePst } = getFirestoreQuotaResetInfo();
-      void Promise.all([
-        relayFetchQuotaSummary(AGENCY_ID, quotaDatePst),
-        fetchAgencyQuotaUsageOnce(adminSubOwnerUid),
-      ]).then(([relayReports, firestoreReports]) => {
-        if (cancelled) return;
-        const combined: CloudQuotaUsageReport[] = [];
-        if (Array.isArray(firestoreReports)) combined.push(...firestoreReports);
-        if (Array.isArray(relayReports)) combined.push(...relayReports);
-        if (combined.length > 0) {
-          mergeCloudQuotaReports(combined);
-        }
-      });
-    };
-    pullQuota();
-    const timer = window.setInterval(pullQuota, 30_000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [settingsOpen, adminSubKind, adminSubOwnerUid, quotaRefreshNonce, mergeCloudQuotaReports]);
 
   // Refresh partyPrivate cache on demand when Admin opens the Seller IDs manager modal
   useEffect(() => {
@@ -4221,7 +4169,7 @@ export default function App() {
           }
           setCloudError(err instanceof Error ? err.message : 'Agency sync error');
         });
-    }, 1000);
+    }, 2500);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -4346,7 +4294,7 @@ export default function App() {
     if (ownSig === lastOwnLedgerSyncSigRef.current) {
       return;
     }
-    const debounceMs = 1000;
+    const debounceMs = 15000;
 
     let pendingTimer: number | null = null;
     const runLedgerChunkSync = () => {
@@ -4470,7 +4418,7 @@ export default function App() {
           persistAdminVaultMetaLocal(agencyId, ownerUid);
         })
         .catch(() => {});
-    }, 1000);
+    }, 6000);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -5497,11 +5445,7 @@ export default function App() {
         window.clearTimeout(existingTimer);
         delete partyPushTimersRef.current[targetPartyId];
       }
-      if (
-        dayCloseSyncingRef.current ||
-        isAdminRestoredViewRef.current ||
-        isFirestoreQuotaCooldownActive()
-      ) {
+      if (dayCloseSyncingRef.current || isAdminRestoredViewRef.current) {
         return;
       }
       const liveState = latestStateRef.current;
@@ -5641,6 +5585,31 @@ export default function App() {
         inFlightPartyPushSigRef.current[party.partyId] = sig;
         delete partyLastQueuedSigRef.current[party.partyId];
         lastSheetPushFlushAtRef.current = Date.now();
+        // Zero-Firestore Instant 1-Second Live Relay push to Seller/Master & parent Masters
+        void relayPushAdminPartySheet({
+          agencyId: party.agencyId,
+          partyId: party.partyId,
+          partyName: party.name,
+          role: party.role === 'master' ? 'master' : 'client',
+          parentMasterId: party.parentMasterId,
+          parentMasterUid: party.parentMasterUid,
+          ancestorMasterIds: party.ancestorMasterIds,
+          ancestorMasterUids: party.ancestorMasterUids,
+          date: liveState.date,
+          entries1PM: clean1,
+          entries6PM: clean6,
+          entries8PM: clean8,
+          changedSessions,
+        });
+        if (isFirestoreQuotaCooldownActive()) {
+          if (inFlightPartyPushSigRef.current[party.partyId] === sig) {
+            delete inFlightPartyPushSigRef.current[party.partyId];
+          }
+          if (partyPushTimersRef.current[party.partyId] === undefined) {
+            adminPendingRemoteMutationPartiesRef.current.delete(party.partyId);
+          }
+          return;
+        }
         void pushAdminSheetRowsForParty(
           adminUid,
           party,
@@ -5691,6 +5660,27 @@ export default function App() {
         inFlightPartyPushSigRef.current[party.partyId] = sig;
         delete partyLastQueuedSigRef.current[party.partyId];
         lastSheetPushFlushAtRef.current = Date.now();
+        // Zero-Firestore Instant 1-Second Live Relay push to Seller/Master & parent Masters
+        void relayPushAdminPartySheet({
+          agencyId: party.agencyId,
+          partyId: party.partyId,
+          partyName: party.name,
+          role: party.role === 'master' ? 'master' : 'client',
+          parentMasterId: party.parentMasterId,
+          parentMasterUid: party.parentMasterUid,
+          ancestorMasterIds: party.ancestorMasterIds,
+          ancestorMasterUids: party.ancestorMasterUids,
+          date: liveState.date,
+          entries1PM: clean1,
+          entries6PM: clean6,
+          entries8PM: clean8,
+        });
+        if (isFirestoreQuotaCooldownActive()) {
+          if (inFlightPartyPushSigRef.current[party.partyId] === sig) {
+            delete inFlightPartyPushSigRef.current[party.partyId];
+          }
+          return;
+        }
         void pushAdminSheetRowsForParty(
           adminUid,
           party,
@@ -5858,7 +5848,6 @@ export default function App() {
       if (
         dayCloseSyncingRef.current ||
         isAdminRestoredViewRef.current ||
-        isFirestoreQuotaCooldownActive() ||
         !sheetsHydratedOnceRef.current
       ) {
         return;
@@ -5925,6 +5914,31 @@ export default function App() {
         remoteSheet.date && liveState.date && remoteSheet.date >= liveState.date
           ? remoteSheet.date
           : liveState.date;
+      // Zero-Firestore Instant 1-Second Live Relay push to Sub-Seller & ancestor Masters
+      void relayPushAdminPartySheet({
+        agencyId: subParty.agencyId,
+        partyId: subParty.partyId,
+        partyName: subParty.name,
+        role: subParty.role === 'master' ? 'master' : 'client',
+        parentMasterId: subParty.parentMasterId,
+        parentMasterUid: subParty.parentMasterUid,
+        ancestorMasterIds: subParty.ancestorMasterIds,
+        ancestorMasterUids: subParty.ancestorMasterUids,
+        date: subPushDate,
+        entries1PM: clean1,
+        entries6PM: clean6,
+        entries8PM: clean8,
+        changedSessions,
+      });
+      if (isFirestoreQuotaCooldownActive()) {
+        if (inFlightSubPartyPushSigRef.current[subParty.partyId] === sig) {
+          delete inFlightSubPartyPushSigRef.current[subParty.partyId];
+        }
+        if (subPartyPushTimersRef.current[subParty.partyId] === undefined) {
+          adminPendingRemoteMutationPartiesRef.current.delete(subParty.partyId);
+        }
+        return;
+      }
       void pushAdminSheetRowsForParty(
         adminUid,
         subParty,
@@ -6627,7 +6641,7 @@ export default function App() {
         });
     };
 
-    const previewDebounceMs = 1000;
+    const previewDebounceMs = 20000;
     timer = window.setTimeout(flushPreviewNow, previewDebounceMs);
 
     return () => {
@@ -10635,22 +10649,13 @@ export default function App() {
   const combinedQuotaAlertPct = useMemo(() => {
     if (cloudSession.kind !== 'admin') return 0;
     if (
-      localDailyQuota.quotaExhausted ||
       isFirestoreQuotaCooldownActive() ||
       Boolean(cloudError && isFirestoreQuotaExceededError(cloudError))
     ) {
       return 100;
     }
-    const agg = aggregateAgencyQuotaUsage(
-      localDailyQuota,
-      authUser?.uid || '',
-      cloudQuotaReports,
-      consoleCalibration
-    );
-    const readPct = Math.round((agg.totalReadUnits / FIRESTORE_FREE_DAILY_READ_LIMIT) * 100);
-    const writePct = Math.round((agg.totalWriteUnits / FIRESTORE_FREE_DAILY_WRITE_LIMIT) * 100);
-    return Math.min(100, Math.max(readPct, writePct));
-  }, [cloudSession.kind, localDailyQuota, cloudError, authUser?.uid, cloudQuotaReports, consoleCalibration]);
+    return 0;
+  }, [cloudSession.kind, cloudError]);
 
   // Route 1A: Admin Previewing a Seller or Sub-Seller's Mobile App (with instant Back to Admin & NO time lock)
   if (cloudSession.kind === 'admin' && authUser && adminPreviewParty) {
@@ -11278,32 +11283,6 @@ export default function App() {
           onRestoreSnapshot={handleRestoreSnapshot}
           onArchiveNow={() => performArchiveAndRollover('manual')}
           onOpenArchiveSheet={() => setActiveTab('Archive')}
-          activePhonesCount={
-            cloudParties.filter((p) => p.active !== false && p.role !== 'admin').length +
-            cloudAgents.filter((a) => a.active !== false).length
-          }
-          quotaReports={cloudQuotaReports}
-          quotaDirectory={[
-            ...cloudParties
-              .filter((p) => p.active !== false && p.role !== 'admin')
-              .map((p) => ({
-                partyId: p.partyId,
-                uid: p.assignedUid || '',
-                role: (p.role === 'master' ? 'master' : 'client') as 'master' | 'client',
-                label: p.name || (p.role === 'master' ? 'Master' : 'Seller'),
-              })),
-            ...cloudAgents
-              .filter((a) => a.active !== false)
-              .map((a) => ({
-                partyId: a.agentId,
-                uid: a.assignedUid || '',
-                role: 'agent' as const,
-                label: a.name || 'Share Admin',
-              })),
-          ]}
-          onRefreshQuota={() => setQuotaRefreshNonce((n) => n + 1)}
-          currentUid={authUser?.uid || ''}
-          cloudError={cloudError}
         />
       )}
 
