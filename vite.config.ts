@@ -58,23 +58,24 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,css,ico,png,jpg,jpeg,webp,svg,wav,woff,woff2}'],
-          globIgnores: ['assets/aistudio/**', 'index.html'],
+          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,webp,svg,wav,woff,woff2}'],
+          globIgnores: ['assets/aistudio/**'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          navigateFallback: null,
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//, /^\/assets\//, /\.[a-z0-9]+$/i],
           runtimeCaching: [
             {
               urlPattern: ({ request }) => request.mode === 'navigate',
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'pages-nav-cache',
-                networkTimeoutSeconds: 4,
+                cacheName: 'pages-nav-cache-v2',
+                networkTimeoutSeconds: 3,
                 expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                  maxEntries: 6,
+                  maxAgeSeconds: 60 * 60 * 24 * 3,
                 },
                 cacheableResponse: {
-                  statuses: [0, 200],
+                  statuses: [200],
                 },
               },
             },

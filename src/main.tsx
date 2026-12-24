@@ -15,60 +15,61 @@ initAppTheme();
 
 // Recover gracefully if a dynamic chunk 404s right after a new deploy
 if (typeof window !== 'undefined') {
-  window.addEventListener('vite:preloadError', (event) => {
-    event.preventDefault();
+  // Strip any temporary recovery cache-buster query param without reloading
+  try {
+    const curUrl = new URL(window.location.href);
+    if (curUrl.searchParams.has('_r')) {
+      curUrl.searchParams.delete('_r');
+      window.history.replaceState(window.history.state, '', curUrl.pathname + curUrl.search + curUrl.hash);
+    }
+  } catch {
+    // Ignore history errors
+  }
+
+  const safeCacheBustReplace = (storageKey: string, cooldownMs: number) => {
     try {
-      const last = Number(window.sessionStorage.getItem('kk-chunk-reload-ts') || '0');
-      if (Date.now() - last < 12000) return;
-      window.sessionStorage.setItem('kk-chunk-reload-ts', String(Date.now()));
+      const last = Number(window.sessionStorage.getItem(storageKey) || '0');
+      if (Date.now() - last < cooldownMs) return;
+      window.sessionStorage.setItem(storageKey, String(Date.now()));
     } catch {
       // Ignore storage errors
     }
-    window.location.reload();
+    try {
+      const u = new URL(window.location.href);
+      u.searchParams.set('_r', String(Date.now()));
+      window.location.replace(u.toString());
+    } catch {
+      window.location.reload();
+    }
+  };
+
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    safeCacheBustReplace('kk-chunk-reload-ts', 18_000);
   });
 
-  // Safely check for Service Worker updates and reload once when a genuinely newer version
-  // activates (skipping first-ever SW install and deferring while typing so iOS PWAs never deadlock).
-  if ('serviceWorker' in navigator) {
-    let hadController = Boolean(navigator.serviceWorker.controller);
-    let swUpdatePendingReload = false;
-
-    const triggerSafeSwReload = () => {
-      try {
-        const last = Number(window.sessionStorage.getItem('kk-sw-reload-ts') || '0');
-        if (Date.now() - last < 30_000) return;
-        window.sessionStorage.setItem('kk-sw-reload-ts', String(Date.now()));
-      } catch {
-        // Ignore storage errors
-      }
-      window.location.reload();
-    };
-
-    const isUserTypingNow = () => {
-      const el = document.activeElement as HTMLElement | null;
-      if (!el) return false;
-      const tag = el.tagName;
-      return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
-    };
-
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!hadController) {
-        hadController = true;
-        return;
-      }
-      if (document.visibilityState === 'visible' && !isUserTypingNow()) {
-        window.setTimeout(triggerSafeSwReload, 350);
-      } else {
-        swUpdatePendingReload = true;
-      }
+  // iOS Standalone PWA Wake Guard:
+  // 1) NEVER call window.location.reload() on Service Worker controllerchange/visibilitychange
+  //    (calling reload during iOS WKWebView wake triggers the notorious pure-white screen freeze).
+  // 2) On pageshow/visibilitychange resume, nudge WebKit's GPU compositor to repaint #root
+  //    so reclaimed iOS backing stores never leave a blank white canvas.
+  const nudgeIosCompositorOnWake = () => {
+    const rootEl = document.getElementById('root');
+    if (!rootEl) return;
+    if (window.__KK_APP_MOUNTED__ && rootEl.childElementCount === 0) {
+      safeCacheBustReplace('kk-empty-root-recover-ts', 30_000);
+      return;
+    }
+    window.requestAnimationFrame(() => {
+      rootEl.style.opacity = '0.999';
+      window.requestAnimationFrame(() => {
+        rootEl.style.opacity = '';
+      });
     });
+  };
 
-    const checkForSwUpdate = () => {
-      if (swUpdatePendingReload && document.visibilityState === 'visible' && !isUserTypingNow()) {
-        swUpdatePendingReload = false;
-        triggerSafeSwReload();
-        return;
-      }
+  if ('serviceWorker' in navigator) {
+    const checkForSwUpdateQuietly = () => {
       if (navigator.onLine === false) return;
       navigator.serviceWorker
         .getRegistrations()
@@ -81,16 +82,25 @@ if (typeof window !== 'undefined') {
     };
 
     window.addEventListener('load', () => {
-      window.setTimeout(checkForSwUpdate, 1500);
+      window.setTimeout(checkForSwUpdateQuietly, 2500);
     });
     window.addEventListener('pageshow', (event) => {
+      nudgeIosCompositorOnWake();
       if (event.persisted) {
-        checkForSwUpdate();
+        window.setTimeout(checkForSwUpdateQuietly, 1200);
       }
     });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
-        checkForSwUpdate();
+        nudgeIosCompositorOnWake();
+        window.setTimeout(checkForSwUpdateQuietly, 1500);
+      }
+    });
+  } else {
+    window.addEventListener('pageshow', nudgeIosCompositorOnWake);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        nudgeIosCompositorOnWake();
       }
     });
   }

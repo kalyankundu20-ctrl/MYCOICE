@@ -35,9 +35,11 @@ import {
 import {
   clearFirestoreQuotaCooldown,
   detectFirestoreQuotaType,
+  getFirestoreDailyUsage,
   isFirestoreQuotaCooldownActive,
   isFirestoreQuotaExceededError,
   markFirestoreQuotaExceeded,
+  subscribeFirestoreDailyUsage,
 } from '../firebase';
 import {
   carryForwardSubSellerBalancesCloud,
@@ -66,6 +68,7 @@ import {
 import {
   connectPartyLiveRelay,
   relayPushPartySheet,
+  relayReportQuotaUsage,
 } from '../services/liveRelay';
 import {
   AgencyConfig,
@@ -1248,6 +1251,62 @@ export function SellerPortalApp({
       unsub();
     };
   }, [agencyId, partyId, uid, portalRetryNonce]);
+
+  // Zero-Firestore Quota Meter Reporter so Admin Settings accurately totals Master/Seller reads & writes (0 Firebase cost)
+  const partyOwnerUid = party?.ownerUid || agency?.ownerUid || '';
+  const partyRoleForQuota = party?.role === 'master' ? 'master' : 'client';
+  const partyNameForQuota = party?.name || '';
+  useEffect(() => {
+    if (adminPreviewMode || !uid || !agencyId || !partyId || !partyOwnerUid) return;
+    let lastSig = '';
+    let lastMs = 0;
+    let timer: number | null = null;
+
+    const push = () => {
+      const u = getFirestoreDailyUsage();
+      const sig = `${u.quotaDatePst}:${u.readUnits}:${u.writeUnits}`;
+      if (sig === lastSig) return;
+      lastSig = sig;
+      lastMs = Date.now();
+      void relayReportQuotaUsage({
+        agencyId,
+        ownerUid: partyOwnerUid,
+        role: partyRoleForQuota,
+        partyId,
+        label: partyNameForQuota || partyRoleForQuota,
+        quotaDatePst: u.quotaDatePst,
+        readUnits: u.readUnits,
+        readOps: u.readOps,
+        writeUnits: u.writeUnits,
+        writeOps: u.writeOps,
+        readsBySource: u.readsBySource || {},
+        bySource: u.bySource || {},
+        quotaExhausted: u.quotaExhausted,
+        quotaExhaustedReason: u.quotaExhaustedReason,
+      });
+    };
+
+    const unsub = subscribeFirestoreDailyUsage(() => {
+      const elapsed = Date.now() - lastMs;
+      if (elapsed >= 30_000) {
+        if (timer !== null) {
+          window.clearTimeout(timer);
+          timer = null;
+        }
+        push();
+      } else if (timer === null) {
+        timer = window.setTimeout(() => {
+          timer = null;
+          push();
+        }, 30_000 - elapsed);
+      }
+    });
+
+    return () => {
+      unsub();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [adminPreviewMode, uid, agencyId, partyId, partyOwnerUid, partyRoleForQuota, partyNameForQuota]);
 
   // Zero-Firestore 1-Second Live Relay for Seller / Master <-> Main Admin (& Sub-Seller Chain):
   // Delivers Admin edits & Sub-Seller entries in <1s with 0 Firebase Read/Write cost!

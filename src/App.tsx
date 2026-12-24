@@ -24,12 +24,15 @@ import {
   clearFirestoreQuotaCooldown,
   ensureAnonymousSellerAuth,
   formatFirebaseAuthError,
+  getFirestoreDailyUsage,
+  getFirestoreQuotaResetInfo,
   googleProvider,
   isFirestoreQuotaCooldownActive,
   isFirestoreQuotaExceededError,
   popupRedirectResolver,
   recoverFirestoreNetwork,
   setActiveCloudAudienceCount,
+  subscribeFirestoreDailyUsage,
   withNetworkTimeout,
 } from './firebase';
 import {
@@ -44,6 +47,7 @@ import {
   CloudPartyPrivateDoc,
   CloudPartySheetDoc,
   CloudPublicAnnouncement,
+  CloudQuotaUsageReport,
   computeFullAncestorChainFromParties,
   createAgentAccountCloud,
   createOrSyncSellerParty,
@@ -111,8 +115,10 @@ import {
 import {
   connectAdminLiveRelay,
   relayBootstrapAgent,
+  relayFetchQuotaSummary,
   relayPushAdminAgentSheet,
   relayPushAdminPartySheet,
+  relayReportQuotaUsage,
   relaySyncAdminRegistry,
 } from './services/liveRelay';
 import {
@@ -1016,6 +1022,7 @@ export default function App() {
   const [cloudSheets, setCloudSheets] = useState<CloudPartySheetDoc[]>([]);
   const [cloudAgents, setCloudAgents] = useState<CloudAgentDoc[]>([]);
   const [cloudAgentSheets, setCloudAgentSheets] = useState<CloudAgentSheetDoc[]>([]);
+  const [cloudQuotaReports, setCloudQuotaReports] = useState<CloudQuotaUsageReport[]>([]);
   const [cloudHydrated, setCloudHydrated] = useState(false);
   const [localIdbReady, setLocalIdbReady] = useState(false);
   const [adminVaultHydrated, setAdminVaultHydrated] = useState(false);
@@ -1101,6 +1108,10 @@ export default function App() {
     restoredSnapId?: string;
     restoredTrigger?: DaySnapshot['trigger'];
     restoredOriginalTotals?: Record<string, number>;
+    restoredComputedBaselineTotals?: Record<string, number>;
+    restoredOriginalSellers?: Seller[];
+    restoredOriginalEntriesWinSig?: string;
+    restoredChangedSellerNames?: string[];
     liveDate: string;
     liveBackup: DaySnapshot;
     liveOriginalSellers?: Seller[];
@@ -1133,6 +1144,7 @@ export default function App() {
     recycleBin: DaySnapshot[];
     cascadedSnapshots: DaySnapshot[];
     updatedLiveSellers: Seller[];
+    changedSellerNames: string[];
     config: AgencyConfig;
   } | null>(null);
   const [restoredSyncState, setRestoredSyncState] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
@@ -2266,6 +2278,16 @@ export default function App() {
       onPartySheetUpdate: (relayPartySheet) => {
         mergeIncomingAdminPartySheets([relayPartySheet], true, false);
       },
+      onQuotaReports: (reports) => {
+        setCloudQuotaReports(reports);
+      },
+      onQuotaUpdate: (report) => {
+        setCloudQuotaReports((prev) => {
+          const next = prev.filter((r) => r.uid !== report.uid);
+          next.push(report);
+          return next;
+        });
+      },
       onConnectedChange: (connected) => {
         if (connected && latestRelayRegistryPayloadRef.current) {
           // Immediately re-register Share Admin & Seller/Master roster after any server restart or reconnect
@@ -2292,6 +2314,68 @@ export default function App() {
     mergeIncomingAdminAgentSheets,
     mergeIncomingAdminPartySheets,
   ]);
+
+  // Zero-Firestore Admin Quota Meter Reporter (HTTP to server relay only — 0 Firebase Reads/Writes)
+  useEffect(() => {
+    if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) return;
+    let lastSentSig = '';
+    let lastSentMs = 0;
+    let pendingTimer: number | null = null;
+
+    const pushUsage = (keepalive = false) => {
+      const u = getFirestoreDailyUsage();
+      const sig = `${u.quotaDatePst}:${u.readUnits}:${u.writeUnits}`;
+      if (!keepalive && sig === lastSentSig) return;
+      lastSentSig = sig;
+      lastSentMs = Date.now();
+      void relayReportQuotaUsage(
+        {
+          agencyId: AGENCY_ID,
+          ownerUid: adminSubOwnerUid,
+          role: 'admin',
+          partyId: 'admin',
+          label: 'Admin',
+          quotaDatePst: u.quotaDatePst,
+          readUnits: u.readUnits,
+          readOps: u.readOps,
+          writeUnits: u.writeUnits,
+          writeOps: u.writeOps,
+          readsBySource: u.readsBySource || {},
+          bySource: u.bySource || {},
+          quotaExhausted: u.quotaExhausted,
+          quotaExhaustedReason: u.quotaExhaustedReason,
+        },
+        keepalive
+      );
+    };
+
+    const schedulePush = () => {
+      const elapsed = Date.now() - lastSentMs;
+      if (elapsed >= 25_000) {
+        if (pendingTimer !== null) {
+          window.clearTimeout(pendingTimer);
+          pendingTimer = null;
+        }
+        pushUsage(false);
+      } else if (pendingTimer === null) {
+        pendingTimer = window.setTimeout(() => {
+          pendingTimer = null;
+          pushUsage(false);
+        }, 25_000 - elapsed);
+      }
+    };
+
+    const unsub = subscribeFirestoreDailyUsage(() => {
+      schedulePush();
+    });
+
+    return () => {
+      unsub();
+      if (pendingTimer !== null) {
+        window.clearTimeout(pendingTimer);
+      }
+    };
+  }, [adminSubKind, adminSubOwnerUid, authUserUid]);
 
   // Keep Server Live Relay updated with Main Admin's current billing date, sellers, items, Share Admins & Seller/Master roster
   useEffect(() => {
@@ -7644,31 +7728,286 @@ export default function App() {
     []
   );
 
-  const serializeRestoredWorkingSig = useCallback((curState: AppState): string => {
-    const sellersSig = curState.sellers
-      .map((s) => `${s.id}|${s.name.trim().toUpperCase()}|${s.rate}|${s.due}|${s.joma}`)
-      .join(';');
-    const winSig = `${curState.winningRaw['1PM'] || ''}|${curState.winningRaw['6PM'] || ''}|${curState.winningRaw['8PM'] || ''}`;
-    const entriesSig = (['1PM', '6PM', '8PM'] as SessionId[])
-      .map((sid) =>
-        (curState.entries[sid] || [])
-          .filter((r) => !isRowBlank(r))
-          .map((r) => `${r.id}:${r.name}:${r.item}:${r.start}:${r.end}:${r.qtyOverride}:${r.rangeOverride}`)
-          .join(',')
-      )
-      .join('||');
-    return `${curState.date}##${sellersSig}##${winSig}##${entriesSig}`;
-  }, []);
+  const serializeEntriesAndWinningSig = useCallback(
+    (entries: Record<SessionId, TicketEntryRow[]>, winningRaw: Record<SessionId, string>): string => {
+      const winSig = `${winningRaw['1PM'] || ''}|${winningRaw['6PM'] || ''}|${winningRaw['8PM'] || ''}`;
+      const entriesSig = (['1PM', '6PM', '8PM'] as SessionId[])
+        .map((sid) =>
+          (entries[sid] || [])
+            .filter((r) => !isRowBlank(r))
+            .map((r) => `${r.id}:${r.name}:${r.item}:${r.start}:${r.end}:${r.qtyOverride}:${r.rangeOverride}`)
+            .join(',')
+        )
+        .join('||');
+      return `${winSig}##${entriesSig}`;
+    },
+    []
+  );
+
+  const serializeRestoredWorkingSig = useCallback(
+    (curState: AppState): string => {
+      const sellersSig = curState.sellers
+        .map((s) => `${s.id}|${s.name.trim().toUpperCase()}|${s.rate}|${s.due}|${s.joma}`)
+        .join(';');
+      return `${curState.date}##${sellersSig}##${serializeEntriesAndWinningSig(
+        curState.entries,
+        curState.winningRaw
+      )}`;
+    },
+    [serializeEntriesAndWinningSig]
+  );
+
+  // Surgical Restored Snapshot Builder:
+  // When Admin edits ONLY 1 seller's Due/Joma (or Rate) on a Restored Archive, NEVER recompute or overwrite
+  // any other seller's saved archive numbers! Only the edited seller(s) are updated.
+  const buildSurgicalRestoredSnapshot = useCallback(
+    (
+      curState: AppState,
+      mode: AdminRestoredArchiveMode,
+      existingBaselineSnap: DaySnapshot | undefined
+    ): {
+      editedSnap: DaySnapshot;
+      changedSellerNames: Set<string>;
+      baselineTotalsForDelta: Record<string, number>;
+    } => {
+      const trigger = mode.restoredTrigger || existingBaselineSnap?.trigger || 'manual';
+      const preserveId = mode.restoredSnapId || existingBaselineSnap?.id;
+      const preserveSavedAt = existingBaselineSnap?.savedAt;
+
+      const curEntriesWinSig = serializeEntriesAndWinningSig(curState.entries, curState.winningRaw);
+      const baselineEntriesWinSig =
+        mode.restoredOriginalEntriesWinSig !== undefined
+          ? mode.restoredOriginalEntriesWinSig
+          : existingBaselineSnap
+          ? serializeEntriesAndWinningSig(
+              existingBaselineSnap.entries,
+              existingBaselineSnap.winningRaw
+            )
+          : '';
+      const entriesOrWinningChanged =
+        Boolean(baselineEntriesWinSig) && curEntriesWinSig !== baselineEntriesWinSig;
+
+      const origSellers = mode.restoredOriginalSellers || existingBaselineSnap?.sellers || [];
+      const origByUpper = new Map<string, Seller>();
+      for (const os of origSellers) {
+        const k = (os.name || '').trim().toUpperCase();
+        if (k) origByUpper.set(k, os);
+      }
+
+      const sellerBalanceOrRateChanged = new Set<string>(
+        (mode.restoredChangedSellerNames || [])
+          .map((n) => (n || '').trim().toUpperCase())
+          .filter(Boolean)
+      );
+      const sellerRateChanged = new Set<string>();
+      const curByUpper = new Map<string, Seller>();
+      for (const cs of curState.sellers || []) {
+        const k = (cs.name || '').trim().toUpperCase();
+        if (!k) continue;
+        curByUpper.set(k, cs);
+        const orig = origByUpper.get(k);
+        if (!orig) {
+          if (Math.abs(Number(cs.due) || 0) >= 0.001 || Math.abs(Number(cs.joma) || 0) >= 0.001) {
+            sellerBalanceOrRateChanged.add(k);
+          }
+          continue;
+        }
+        const dueChanged = Math.abs((Number(cs.due) || 0) - (Number(orig.due) || 0)) >= 0.001;
+        const jomaChanged = Math.abs((Number(cs.joma) || 0) - (Number(orig.joma) || 0)) >= 0.001;
+        const rateChanged = Math.abs((Number(cs.rate) || 0) - (Number(orig.rate) || 0)) >= 0.001;
+        if (dueChanged || jomaChanged || rateChanged) {
+          sellerBalanceOrRateChanged.add(k);
+        }
+        if (rateChanged) {
+          sellerRateChanged.add(k);
+        }
+      }
+
+      // FAST, ZERO-DATA-LOSS PATH: Admin ONLY edited Due / Joma (or Rate) on specific seller(s).
+      // Keep every untouched seller's archived summary & saved data 100% intact!
+      if (!entriesOrWinningChanged && existingBaselineSnap) {
+        const baselineTotals: Record<string, number> = {};
+        if (mode.restoredOriginalTotals) {
+          Object.assign(baselineTotals, mode.restoredOriginalTotals);
+        } else {
+          for (const sum of existingBaselineSnap.sellerSummaries || []) {
+            const k = (sum.name || '').trim().toUpperCase();
+            if (k) baselineTotals[k] = round2(sum.total);
+          }
+        }
+
+        const recomputedForRate =
+          sellerRateChanged.size > 0
+            ? buildExactSnapshotFromState(curState, trigger, preserveId, preserveSavedAt)
+            : null;
+        const recomputedSummaryByUpper = new Map<
+          string,
+          DaySnapshot['sellerSummaries'][number]
+        >();
+        if (recomputedForRate) {
+          for (const rs of recomputedForRate.sellerSummaries || []) {
+            const k = (rs.name || '').trim().toUpperCase();
+            if (k) recomputedSummaryByUpper.set(k, rs);
+          }
+        }
+
+        const existingSummaryNames = new Set<string>();
+        const nextSummaries = (existingBaselineSnap.sellerSummaries || []).map((sum) => {
+          const k = (sum.name || '').trim().toUpperCase();
+          if (k) existingSummaryNames.add(k);
+          if (!k || !sellerBalanceOrRateChanged.has(k)) {
+            // Untouched seller: preserve exact saved archive summary byte-for-byte!
+            return sum;
+          }
+          const editedSeller = curByUpper.get(k);
+          if (!editedSeller) return sum;
+          const nextDue = round2(Number(editedSeller.due) || 0);
+          const nextJoma = round2(Number(editedSeller.joma) || 0);
+          if (sellerRateChanged.has(k)) {
+            const rs = recomputedSummaryByUpper.get(k);
+            if (rs) {
+              return {
+                ...rs,
+                due: nextDue,
+                joma: nextJoma,
+                total: round2(rs.fresh + nextDue - nextJoma),
+              };
+            }
+          }
+          return {
+            ...sum,
+            due: nextDue,
+            joma: nextJoma,
+            total: round2(sum.fresh + nextDue - nextJoma),
+          };
+        });
+
+        // If an edited seller wasn't previously in sellerSummaries (e.g. had 0 activity before), add only that seller
+        for (const k of sellerBalanceOrRateChanged) {
+          if (existingSummaryNames.has(k)) continue;
+          const editedSeller = curByUpper.get(k);
+          if (!editedSeller) continue;
+          const nextDue = round2(Number(editedSeller.due) || 0);
+          const nextJoma = round2(Number(editedSeller.joma) || 0);
+          nextSummaries.push({
+            name: editedSeller.name,
+            mor: 0,
+            day: 0,
+            eve: 0,
+            sold: 0,
+            amt1pm: 0,
+            amt6pm: 0,
+            amt8pm: 0,
+            bill: 0,
+            prizeTotal: 0,
+            fresh: 0,
+            joma: nextJoma,
+            due: nextDue,
+            total: round2(nextDue - nextJoma),
+          });
+        }
+
+        const baseSellersList =
+          existingBaselineSnap.sellers && existingBaselineSnap.sellers.length > 0
+            ? existingBaselineSnap.sellers
+            : origSellers;
+        const baseSellerNames = new Set<string>();
+        const nextSellers: Seller[] = baseSellersList.map((bs) => {
+          const k = (bs.name || '').trim().toUpperCase();
+          if (k) baseSellerNames.add(k);
+          if (!k || !sellerBalanceOrRateChanged.has(k)) return bs;
+          const editedSeller = curByUpper.get(k);
+          if (!editedSeller) return bs;
+          return {
+            ...bs,
+            rate: editedSeller.rate,
+            due: round2(Number(editedSeller.due) || 0),
+            joma: round2(Number(editedSeller.joma) || 0),
+            mobile: editedSeller.mobile ?? bs.mobile,
+          };
+        });
+        for (const k of sellerBalanceOrRateChanged) {
+          if (baseSellerNames.has(k)) continue;
+          const editedSeller = curByUpper.get(k);
+          if (editedSeller) nextSellers.push(editedSeller);
+        }
+
+        const nextTotalBill = round2(nextSummaries.reduce((a, b) => a + b.bill, 0));
+        const nextTotalNetPayable = round2(nextSummaries.reduce((a, b) => a + b.total, 0));
+
+        const surgicalSnap: DaySnapshot = {
+          ...existingBaselineSnap,
+          id: preserveId || existingBaselineSnap.id,
+          savedAt: preserveSavedAt || existingBaselineSnap.savedAt,
+          trigger,
+          totalBill: sellerRateChanged.size > 0 ? nextTotalBill : existingBaselineSnap.totalBill,
+          totalNetPayable: nextTotalNetPayable,
+          sellerSummaries: nextSummaries,
+          sellers: nextSellers,
+        };
+
+        return {
+          editedSnap: surgicalSnap,
+          changedSellerNames: sellerBalanceOrRateChanged,
+          baselineTotalsForDelta: baselineTotals,
+        };
+      }
+
+      // ENTRIES / WINNING NUMBERS CHANGED PATH: recompute full snapshot, but compare against
+      // computed baseline at restore time so untouched sellers with config drift NEVER get fake deltas!
+      const recomputedSnap = buildExactSnapshotFromState(curState, trigger, preserveId, preserveSavedAt);
+      const baselineTotals: Record<string, number> = {};
+      if (mode.restoredComputedBaselineTotals) {
+        Object.assign(baselineTotals, mode.restoredComputedBaselineTotals);
+      } else if (mode.restoredOriginalTotals) {
+        Object.assign(baselineTotals, mode.restoredOriginalTotals);
+      } else if (existingBaselineSnap) {
+        for (const sum of existingBaselineSnap.sellerSummaries || []) {
+          const k = (sum.name || '').trim().toUpperCase();
+          if (k) baselineTotals[k] = round2(sum.total);
+        }
+      }
+
+      const changedSet = new Set<string>(sellerBalanceOrRateChanged);
+      for (const sum of recomputedSnap.sellerSummaries || []) {
+        const k = (sum.name || '').trim().toUpperCase();
+        if (!k) continue;
+        const oldT = baselineTotals[k] ?? 0;
+        if (Math.abs(round2(sum.total) - oldT) >= 0.001) {
+          changedSet.add(k);
+        }
+      }
+      for (const k of Object.keys(baselineTotals)) {
+        const match = (recomputedSnap.sellerSummaries || []).find(
+          (sum) => (sum.name || '').trim().toUpperCase() === k
+        );
+        const newT = match ? round2(match.total) : 0;
+        if (Math.abs(newT - (baselineTotals[k] ?? 0)) >= 0.001) {
+          changedSet.add(k);
+        }
+      }
+
+      return {
+        editedSnap: recomputedSnap,
+        changedSellerNames: changedSet,
+        baselineTotalsForDelta: baselineTotals,
+      };
+    },
+    [serializeEntriesAndWinningSig, buildExactSnapshotFromState]
+  );
 
   const cascadeRestoredEdit = useCallback(
     (
       editedRestoredSnap: DaySnapshot,
       mode: AdminRestoredArchiveMode,
-      currentHistory: DaySnapshot[]
+      currentHistory: DaySnapshot[],
+      changedSellerNames?: Set<string>,
+      baselineTotalsOverride?: Record<string, number>
     ): {
       nextHistory: DaySnapshot[];
       updatedLiveSellers: Seller[];
       cascadedSnapshots: DaySnapshot[];
+      changedSellerNames: Set<string>;
     } => {
       const nextHistory = [...currentHistory];
       const existingRestoredIdx = nextHistory.findIndex(
@@ -7681,7 +8020,9 @@ export default function App() {
 
       // Baseline pre-edit totals on restoredDate
       const baselinePrevTotals: Record<string, number> = {};
-      if (mode.restoredOriginalTotals) {
+      if (baselineTotalsOverride) {
+        Object.assign(baselinePrevTotals, baselineTotalsOverride);
+      } else if (mode.restoredOriginalTotals) {
         Object.assign(baselinePrevTotals, mode.restoredOriginalTotals);
       } else if (existingBaselineSnap) {
         for (const sum of existingBaselineSnap.sellerSummaries || []) {
@@ -7698,6 +8039,20 @@ export default function App() {
         if (k) prevNewTotals[k] = round2(sum.total);
       }
 
+      // Strictly track which sellers ACTUALLY changed (never cascade untouched sellers!)
+      const effectiveChanged = new Set<string>(changedSellerNames ? Array.from(changedSellerNames) : []);
+      if (!changedSellerNames) {
+        const allKeys = new Set<string>([
+          ...Object.keys(prevOldTotals),
+          ...Object.keys(prevNewTotals),
+        ]);
+        for (const k of allKeys) {
+          if (Math.abs((prevNewTotals[k] ?? 0) - (prevOldTotals[k] ?? 0)) >= 0.001) {
+            effectiveChanged.add(k);
+          }
+        }
+      }
+
       if (existingRestoredIdx !== -1) {
         nextHistory[existingRestoredIdx] = editedRestoredSnap;
       } else {
@@ -7706,7 +8061,7 @@ export default function App() {
 
       const cascadedSnapshots: DaySnapshot[] = [editedRestoredSnap];
 
-      // Cascade through any intermediate archived dates strictly between restoredDate and liveDate
+      // Cascade ONLY for sellers in effectiveChanged through intermediate archived dates
       const intermediateOriginals = (
         mode.intermediateOriginalHistory && mode.intermediateOriginalHistory.length > 0
           ? mode.intermediateOriginalHistory
@@ -7723,6 +8078,7 @@ export default function App() {
 
         const updatedInterSellers = (origInter.sellers || []).map((s) => {
           const k = (s.name || '').trim().toUpperCase();
+          if (!effectiveChanged.has(k)) return s;
           const oldPrev = prevOldTotals[k] ?? 0;
           const newPrev = prevNewTotals[k] ?? 0;
           if (Math.abs(newPrev - oldPrev) < 0.001) return s;
@@ -7734,6 +8090,10 @@ export default function App() {
           const k = (sum.name || '').trim().toUpperCase();
           const oldTotal = round2(sum.total);
           if (k) nextOldTotals[k] = oldTotal;
+          if (!effectiveChanged.has(k)) {
+            if (k) nextNewTotals[k] = oldTotal;
+            return sum;
+          }
           const oldPrev = prevOldTotals[k] ?? 0;
           const newPrev = prevNewTotals[k] ?? 0;
           if (Math.abs(newPrev - oldPrev) < 0.001) {
@@ -7764,25 +8124,14 @@ export default function App() {
         prevNewTotals = nextNewTotals;
       }
 
-      // Finally cascade carried-forward Due/Joma into Current Day (liveDate) sellers without touching live entries
+      // Finally cascade carried-forward Due/Joma into Current Day (liveDate) STRICTLY for edited seller(s) ONLY!
+      // NEVER touch any unedited seller's Live Due/Joma!
       const baseLiveSellers = mode.liveOriginalSellers || mode.liveBackup.sellers || [];
-      const liveVisibleSellers = baseLiveSellers;
-      const liveAllZero =
-        liveVisibleSellers.length > 0 &&
-        liveVisibleSellers.every(
-          (s) => Math.abs(Number(s.due) || 0) < 0.001 && Math.abs(Number(s.joma) || 0) < 0.001
-        );
       const updatedLiveSellers = baseLiveSellers.map((s) => {
         const k = (s.name || '').trim().toUpperCase();
+        if (!effectiveChanged.has(k)) return s;
         const oldPrev = prevOldTotals[k] ?? 0;
         const newPrev = prevNewTotals[k] ?? 0;
-        if (liveAllZero && Math.abs(newPrev) >= 0.001) {
-          return {
-            ...s,
-            due: newPrev > 0 ? round2(newPrev) : 0,
-            joma: newPrev < 0 ? round2(Math.abs(newPrev)) : 0,
-          };
-        }
         if (Math.abs(newPrev - oldPrev) < 0.001) return s;
         const { due, joma } = applyCarryForwardDelta(s.due, s.joma, oldPrev, newPrev);
         return { ...s, due, joma };
@@ -7792,6 +8141,7 @@ export default function App() {
         nextHistory: preserveSavedSnapshots(nextHistory).slice(0, 180),
         updatedLiveSellers,
         cascadedSnapshots,
+        changedSellerNames: effectiveChanged,
       };
     },
     [applyCarryForwardDelta]
@@ -7803,13 +8153,25 @@ export default function App() {
       recycleBin: DaySnapshot[],
       cascadedSnapshots: DaySnapshot[],
       updatedLiveSellers: Seller[],
-      configSnapshot: AgencyConfig
+      configSnapshot: AgencyConfig,
+      changedSellerNames?: Set<string> | string[]
     ): Promise<boolean> => {
       if (cloudSession.kind !== 'admin' || !authUser || !cloudAgencyRef.current) return false;
       const agencyId = cloudSession.agencyId;
       const ownerUid = cloudAgencyRef.current.ownerUid || cloudSession.ownerUid;
       const actorUid = authUser.uid;
       const adminUids = cloudAgencyRef.current.adminUids;
+
+      const changedSet = new Set<string>(
+        changedSellerNames
+          ? Array.from(changedSellerNames).map((n) => n.trim().toUpperCase()).filter(Boolean)
+          : []
+      );
+      const hasScopedSellers = changedSellerNames !== undefined;
+      if (hasScopedSellers && changedSet.size === 0) {
+        setRestoredSyncState('synced');
+        return true;
+      }
 
       setRestoredSyncState('syncing');
       let syncedOk = false;
@@ -7833,26 +8195,39 @@ export default function App() {
           console.error('[KK Agency] Restored Admin archive vault sync failed:', err);
         }
 
-        // 2. Propagate edited/cascaded archive dates (only current + previous day) to Master, Sub-Master & Seller partyArchives
+        // 2. Propagate edited archive date ONLY to the edited seller(s) (and their Sub-Master/Sub-Seller chain)
+        //    so unedited sellers' saved partyArchives are NEVER touched or overwritten!
         let partialFailedNames: string[] = [];
         try {
           const liveBillingDate =
             adminRestoredModeRef.current?.liveBackup?.date ||
             latestStateRef.current.date ||
             getTodayIsoDate();
-          syncedPartyDocs = await syncAdminArchivesBatchToPartiesCloud(
-            agencyId,
-            ownerUid,
-            actorUid,
-            cascadedSnapshots,
-            cloudPartiesRef.current,
-            configSnapshot,
-            true,
-            (names) => {
-              partialFailedNames = names;
-            },
-            liveBillingDate
-          );
+          const allPartiesNow = cloudPartiesRef.current;
+          const scopedParties = hasScopedSellers
+            ? allPartiesNow.filter((p) => {
+                if (p.role === 'admin') return false;
+                const ownUp = (p.name || '').trim().toUpperCase();
+                if (changedSet.has(ownUp)) return true;
+                const root = resolveTopLevelMasterParty(p.partyId, allPartiesNow);
+                return Boolean(root && changedSet.has((root.name || '').trim().toUpperCase()));
+              })
+            : allPartiesNow;
+          if (scopedParties.length > 0) {
+            syncedPartyDocs = await syncAdminArchivesBatchToPartiesCloud(
+              agencyId,
+              ownerUid,
+              actorUid,
+              cascadedSnapshots,
+              scopedParties,
+              configSnapshot,
+              true,
+              (names) => {
+                partialFailedNames = names;
+              },
+              liveBillingDate
+            );
+          }
           if (partialFailedNames.length > 0) {
             hadFailure = true;
           }
@@ -7874,9 +8249,8 @@ export default function App() {
           return;
         }
 
-        // 3. ONLY AFTER Archived Day synced cleanly to Admin Vault + Master/Seller Archives:
-        //    Update affected top-level Masters / Sellers' LIVE Current Day Due & Joma in Firestore
-        //    (strictly due & joma only — current day date, sheets & winning numbers remain untouched!)
+        // 3. ONLY AFTER Archived Day synced cleanly:
+        //    Update LIVE Current Day Due & Joma in Firestore STRICTLY for the edited seller(s) ONLY!
         const liveByUpper = new Map<string, Seller>();
         for (const s of updatedLiveSellers) {
           const k = (s.name || '').trim().toUpperCase();
@@ -7887,6 +8261,7 @@ export default function App() {
         );
         for (const party of directParties) {
           const k = (party.name || '').trim().toUpperCase();
+          if (hasScopedSellers && !changedSet.has(k)) continue;
           const target = liveByUpper.get(k);
           if (!target) continue;
           const nextDue = round2(target.due || 0);
@@ -7910,14 +8285,27 @@ export default function App() {
           showToast('Live Current Day Due/Joma sync pending — Retry Sync dabayein', 4500);
         } else {
           syncedOk = true;
-          // Archive + Live balances ALL synced cleanly — now commit updatedLiveSellers into liveBackup!
+          // Archive + Live balances ALL synced cleanly — commit ONLY edited sellers' Due/Joma into liveBackup!
           const activeMode = adminRestoredModeRef.current;
           if (activeMode) {
+            const mergedChangedNames = Array.from(
+              new Set([
+                ...(activeMode.restoredChangedSellerNames || []),
+                ...Array.from(changedSet),
+              ])
+            );
+            const nextLiveBackupSellers = (activeMode.liveBackup.sellers || []).map((ls) => {
+              const k = (ls.name || '').trim().toUpperCase();
+              if (hasScopedSellers && !changedSet.has(k)) return ls;
+              const match = liveByUpper.get(k);
+              return match ? { ...ls, due: match.due, joma: match.joma } : ls;
+            });
             updateAdminRestoredMode({
               ...activeMode,
+              restoredChangedSellerNames: mergedChangedNames,
               liveBackup: {
                 ...activeMode.liveBackup,
-                sellers: updatedLiveSellers,
+                sellers: nextLiveBackupSellers,
               },
             });
           }
@@ -7969,18 +8357,14 @@ export default function App() {
     const existingSnap = cur.history.find(
       (h) => (mode.restoredSnapId && h.id === mode.restoredSnapId) || h.date === mode.restoredDate
     );
-    const editedSnap = buildExactSnapshotFromState(
+    const { editedSnap, changedSellerNames, baselineTotalsForDelta } = buildSurgicalRestoredSnapshot(
       cur,
-      mode.restoredTrigger || existingSnap?.trigger || 'manual',
-      mode.restoredSnapId || existingSnap?.id,
-      existingSnap?.savedAt
+      mode,
+      existingSnap
     );
 
-    const { nextHistory, updatedLiveSellers, cascadedSnapshots } = cascadeRestoredEdit(
-      editedSnap,
-      mode,
-      cur.history
-    );
+    const { nextHistory, updatedLiveSellers, cascadedSnapshots, changedSellerNames: finalChanged } =
+      cascadeRestoredEdit(editedSnap, mode, cur.history, changedSellerNames, baselineTotalsForDelta);
 
     const isCloudAdminMode =
       cloudSession.kind === 'admin' && Boolean(authUser) && Boolean(cloudAgencyRef.current);
@@ -7988,6 +8372,9 @@ export default function App() {
     updateAdminRestoredMode({
       ...mode,
       restoredSnapId: editedSnap.id,
+      restoredChangedSellerNames: Array.from(
+        new Set([...(mode.restoredChangedSellerNames || []), ...Array.from(finalChanged)])
+      ),
       ...(isCloudAdminMode
         ? {}
         : {
@@ -8008,13 +8395,14 @@ export default function App() {
       cur.recycleBin || [],
       cascadedSnapshots,
       updatedLiveSellers,
-      cur.config
+      cur.config,
+      finalChanged
     );
   }, [
     cloudSession.kind,
     authUser,
     serializeRestoredWorkingSig,
-    buildExactSnapshotFromState,
+    buildSurgicalRestoredSnapshot,
     cascadeRestoredEdit,
     updateAdminRestoredMode,
     setState,
@@ -8283,6 +8671,7 @@ export default function App() {
       if (
         isAdminRestoredViewRef.current ||
         dayCloseSyncingRef.current ||
+        Boolean(pendingRestoredCloudPromiseRef.current) ||
         isFirestoreQuotaCooldownActive()
       ) {
         return;
@@ -8363,26 +8752,35 @@ export default function App() {
       const existingSnap = cur.history.find(
         (h) => (mode.restoredSnapId && h.id === mode.restoredSnapId) || h.date === mode.restoredDate
       );
-      const editedSnap = buildExactSnapshotFromState(
-        cur,
-        mode.restoredTrigger || existingSnap?.trigger || 'manual',
-        mode.restoredSnapId || existingSnap?.id,
-        existingSnap?.savedAt
-      );
+      const { editedSnap, changedSellerNames, baselineTotalsForDelta } =
+        buildSurgicalRestoredSnapshot(cur, mode, existingSnap);
 
-      const { nextHistory, updatedLiveSellers, cascadedSnapshots } = cascadeRestoredEdit(
+      if (changedSellerNames.size === 0) return;
+
+      const {
+        nextHistory,
+        updatedLiveSellers,
+        cascadedSnapshots,
+        changedSellerNames: finalChanged,
+      } = cascadeRestoredEdit(
         editedSnap,
         mode,
-        cur.history
+        cur.history,
+        changedSellerNames,
+        baselineTotalsForDelta
       );
 
       // Only update liveBackup.sellers immediately in local-only mode; in Cloud Admin mode
-      // pushRestoredCascadeToCloud commits liveBackup.sellers strictly AFTER archive cloud sync succeeds!
+      // pushRestoredCascadeToCloud commits ONLY edited sellers into liveBackup.sellers strictly AFTER archive cloud sync succeeds!
       const isCloudAdminMode =
         cloudSession.kind === 'admin' && Boolean(authUser) && Boolean(cloudAgencyRef.current);
+      const changedList = Array.from(finalChanged);
       updateAdminRestoredMode({
         ...mode,
         restoredSnapId: editedSnap.id,
+        restoredChangedSellerNames: Array.from(
+          new Set([...(mode.restoredChangedSellerNames || []), ...changedList])
+        ),
         ...(isCloudAdminMode
           ? {}
           : {
@@ -8398,8 +8796,8 @@ export default function App() {
         history: nextHistory,
       }));
 
-      // Coalesce rapid archive edits (~2.5s quiet window; instant flush on minimize/Back-to-Live)
-      // so edits reach Master/Sub-Master Archives within seconds without spamming every keystroke.
+      // Coalesce rapid archive edits (~700ms quiet window; instant flush on minimize/Back-to-Live)
+      // syncing STRICTLY the edited seller(s) only!
       setRestoredSyncState('syncing');
       restoredCloudDirtyRef.current = true;
       pendingRestoredCloudPayloadRef.current = {
@@ -8407,6 +8805,7 @@ export default function App() {
         recycleBin: cur.recycleBin || [],
         cascadedSnapshots,
         updatedLiveSellers,
+        changedSellerNames: changedList,
         config: cur.config,
       };
       if (restoredCloudFlushTimerRef.current !== null) {
@@ -8423,7 +8822,8 @@ export default function App() {
           payload.recycleBin,
           payload.cascadedSnapshots,
           payload.updatedLiveSellers,
-          payload.config
+          payload.config,
+          payload.changedSellerNames
         );
       }, 700);
     }, 300);
@@ -8436,7 +8836,7 @@ export default function App() {
     state.entries,
     state.winningRaw,
     serializeRestoredWorkingSig,
-    buildExactSnapshotFromState,
+    buildSurgicalRestoredSnapshot,
     cascadeRestoredEdit,
     updateAdminRestoredMode,
     pushRestoredCascadeToCloud,
@@ -8460,7 +8860,8 @@ export default function App() {
         payload.recycleBin,
         payload.cascadedSnapshots,
         payload.updatedLiveSellers,
-        payload.config
+        payload.config,
+        payload.changedSellerNames
       );
     };
     const onVis = () => {
@@ -8496,21 +8897,27 @@ export default function App() {
     let nextHistory = cur.history;
     let updatedLiveSellers = liveBackup.sellers;
     let cascadedSnapshots: DaySnapshot[] = [];
+    let unflushedChangedSet = new Set<string>();
+    let unflushedUpdatedLiveForCloud: Seller[] = liveBackup.sellers;
     if (hasUnflushedEdits) {
       const existingSnap = cur.history.find(
         (h) => (mode.restoredSnapId && h.id === mode.restoredSnapId) || h.date === mode.restoredDate
       );
-      const editedRestoredSnap = buildExactSnapshotFromState(
-        cur,
-        mode.restoredTrigger || existingSnap?.trigger || 'manual',
-        mode.restoredSnapId || existingSnap?.id,
-        existingSnap?.savedAt
+      const { editedSnap, changedSellerNames, baselineTotalsForDelta } =
+        buildSurgicalRestoredSnapshot(cur, mode, existingSnap);
+      const cascaded = cascadeRestoredEdit(
+        editedSnap,
+        mode,
+        cur.history,
+        changedSellerNames,
+        baselineTotalsForDelta
       );
-      const cascaded = cascadeRestoredEdit(editedRestoredSnap, mode, cur.history);
       nextHistory = cascaded.nextHistory;
       // In Cloud Admin mode, do NOT apply unsynced archive deltas onto Current Day before cloud archive sync succeeds!
       updatedLiveSellers = isCloudAdminMode ? liveBackup.sellers : cascaded.updatedLiveSellers;
+      unflushedUpdatedLiveForCloud = cascaded.updatedLiveSellers;
       cascadedSnapshots = cascaded.cascadedSnapshots;
+      unflushedChangedSet = cascaded.changedSellerNames;
     }
 
     // Clear restored flag FIRST so cloud live sync can resume cleanly on the live date
@@ -8541,10 +8948,20 @@ export default function App() {
       updatedLiveSellers,
       preservedCurrentSellers
     );
-    hasLocalSellerMutationRef.current = true;
-    markPendingSellerSync(
-      mergedLiveSellers.flatMap((s) => [s.id, s.name.trim().toUpperCase()])
-    );
+    // ONLY mark the actually edited seller(s) as pending sync (NEVER mark untouched sellers!)
+    const allEditedNamesInSession = new Set<string>([
+      ...(mode.restoredChangedSellerNames || []),
+      ...Array.from(unflushedChangedSet),
+    ]);
+    if (allEditedNamesInSession.size > 0) {
+      hasLocalSellerMutationRef.current = true;
+      const editedKeys = mergedLiveSellers
+        .filter((s) => allEditedNamesInSession.has(s.name.trim().toUpperCase()))
+        .flatMap((s) => [s.id, s.name.trim().toUpperCase()]);
+      if (editedKeys.length > 0) {
+        markPendingSellerSync(editedKeys);
+      }
+    }
     applyImmediateState(
       {
         ...prevCur,
@@ -8565,39 +8982,31 @@ export default function App() {
       true
     );
 
-    // Only push archive cascade to Firestore if Admin actually edited this restored archive
-    // (0 Firestore reads/writes when merely inspecting a past day!).
-    if (hasUnflushedEdits) {
-      const existingSnap = cur.history.find(
-        (h) => (mode.restoredSnapId && h.id === mode.restoredSnapId) || h.date === mode.restoredDate
-      );
-      const editedRestoredSnap = buildExactSnapshotFromState(
-        cur,
-        mode.restoredTrigger || existingSnap?.trigger || 'manual',
-        mode.restoredSnapId || existingSnap?.id,
-        existingSnap?.savedAt
-      );
-      const cascadedForCloud = cascadeRestoredEdit(editedRestoredSnap, mode, cur.history);
+    // Only push archive cascade to Firestore if Admin actually edited seller(s) on this restored archive
+    if (hasUnflushedEdits && unflushedChangedSet.size > 0) {
       void pushRestoredCascadeToCloud(
         nextHistory,
         cur.recycleBin || [],
         cascadedSnapshots,
-        cascadedForCloud.updatedLiveSellers,
-        cur.config
+        unflushedUpdatedLiveForCloud,
+        cur.config,
+        unflushedChangedSet
       ).then((syncedOk) => {
-        // Apply updated Due/Joma onto live state ONLY if cloud archive sync succeeded!
+        // Apply updated Due/Joma onto live state ONLY for the edited seller(s) AND only after cloud archive sync succeeded!
         if (syncedOk) {
           setState((prevLive) => {
             if (prevLive.date !== liveDate) return prevLive;
             const liveByUpper = new Map<string, Seller>();
-            for (const s of cascadedForCloud.updatedLiveSellers) {
+            for (const s of unflushedUpdatedLiveForCloud) {
               const k = (s.name || '').trim().toUpperCase();
               if (k) liveByUpper.set(k, s);
             }
             return {
               ...prevLive,
               sellers: prevLive.sellers.map((s) => {
-                const match = liveByUpper.get((s.name || '').trim().toUpperCase());
+                const k = (s.name || '').trim().toUpperCase();
+                if (!unflushedChangedSet.has(k)) return s;
+                const match = liveByUpper.get(k);
                 return match ? { ...s, due: match.due, joma: match.joma } : s;
               }),
             };
@@ -9951,9 +10360,23 @@ export default function App() {
       return map;
     };
 
-    // Reset edit sig so initial load of the restored date does not trigger a spurious sync
-    lastRestoredEditSigRef.current = '';
-    setRestoredSyncState('idle');
+    // Compute baseline from the restored snapshot under current config so entry/winning diffs NEVER produce fake deltas
+    const buildComputedBaselineTotals = (targetSnap: DaySnapshot, baseConfig: AgencyConfig): Record<string, number> => {
+      const tempState: AppState = {
+        ...latestStateRef.current,
+        date: targetSnap.date,
+        config: baseConfig,
+        sellers: targetSnap.sellers || [],
+        entries: {
+          '1PM': targetSnap.entries?.['1PM'] || [],
+          '6PM': targetSnap.entries?.['6PM'] || [],
+          '8PM': targetSnap.entries?.['8PM'] || [],
+        },
+        winningRaw: targetSnap.winningRaw || { '1PM': '', '6PM': '', '8PM': '' },
+      };
+      const computed = buildExactSnapshotFromState(tempState, targetSnap.trigger, targetSnap.id, targetSnap.savedAt);
+      return buildTotalsMap(computed);
+    };
 
     // Enter (or switch within) Admin-only Restored Archive mode BEFORE mutating state so
     // NO live cloud sync effect overwrites Master or Sub-Master current-day sheets/date!
@@ -9967,37 +10390,58 @@ export default function App() {
         restoredSnapId: snap.id,
         restoredTrigger: snap.trigger,
         restoredOriginalTotals: buildTotalsMap(snap),
+        restoredComputedBaselineTotals: buildComputedBaselineTotals(snap, latestStateRef.current.config),
+        restoredOriginalSellers: (snap.sellers || []).map((s) => ({ ...s })),
+        restoredOriginalEntriesWinSig: serializeEntriesAndWinningSig(
+          snap.entries || { '1PM': [], '6PM': [], '8PM': [] },
+          snap.winningRaw || { '1PM': '', '6PM': '', '8PM': '' }
+        ),
+        restoredChangedSellerNames: [],
         liveDate: state.date,
         liveBackup: liveSnapshot,
-        liveOriginalSellers: liveSnapshot.sellers,
+        liveOriginalSellers: (liveSnapshot.sellers || []).map((s) => ({ ...s })),
         intermediateOriginalHistory: intermediates,
       });
     } else {
-      // Flush any unsynced edits from the previously viewed restored date before switching
+      // Flush ONLY if Admin actually edited the previously viewed restored date before switching
       const cur = latestStateRef.current;
-      const prevExisting = cur.history.find(
-        (h) =>
-          (adminRestoredMode.restoredSnapId && h.id === adminRestoredMode.restoredSnapId) ||
-          h.date === adminRestoredMode.restoredDate
-      );
-      const editedPrevSnap = buildExactSnapshotFromState(
-        cur,
-        adminRestoredMode.restoredTrigger || prevExisting?.trigger || 'manual',
-        adminRestoredMode.restoredSnapId || prevExisting?.id,
-        prevExisting?.savedAt
-      );
-      const { nextHistory, updatedLiveSellers, cascadedSnapshots } = cascadeRestoredEdit(
-        editedPrevSnap,
-        adminRestoredMode,
-        cur.history
-      );
-      void pushRestoredCascadeToCloud(
-        nextHistory,
-        cur.recycleBin || [],
-        cascadedSnapshots,
-        updatedLiveSellers,
-        cur.config
-      );
+      const latestWorkingSig = serializeRestoredWorkingSig(cur);
+      const hadPrevEdits =
+        restoredCloudDirtyRef.current ||
+        Boolean(lastRestoredEditSigRef.current && latestWorkingSig !== lastRestoredEditSigRef.current);
+      restoredCloudDirtyRef.current = false;
+      pendingRestoredCloudPayloadRef.current = null;
+
+      let nextHistory = cur.history;
+      let nextLiveSellers = adminRestoredMode.liveBackup.sellers;
+      if (hadPrevEdits) {
+        const prevExisting = cur.history.find(
+          (h) =>
+            (adminRestoredMode.restoredSnapId && h.id === adminRestoredMode.restoredSnapId) ||
+            h.date === adminRestoredMode.restoredDate
+        );
+        const { editedSnap, changedSellerNames, baselineTotalsForDelta } =
+          buildSurgicalRestoredSnapshot(cur, adminRestoredMode, prevExisting);
+        if (changedSellerNames.size > 0) {
+          const cascaded = cascadeRestoredEdit(
+            editedSnap,
+            adminRestoredMode,
+            cur.history,
+            changedSellerNames,
+            baselineTotalsForDelta
+          );
+          nextHistory = cascaded.nextHistory;
+          nextLiveSellers = cascaded.updatedLiveSellers;
+          void pushRestoredCascadeToCloud(
+            cascaded.nextHistory,
+            cur.recycleBin || [],
+            cascaded.cascadedSnapshots,
+            cascaded.updatedLiveSellers,
+            cur.config,
+            cascaded.changedSellerNames
+          );
+        }
+      }
 
       const refreshedTarget =
         nextHistory.find((h) => h.id === snap.id || h.date === snap.date) || snap;
@@ -10010,14 +10454,25 @@ export default function App() {
         restoredSnapId: refreshedTarget.id,
         restoredTrigger: refreshedTarget.trigger,
         restoredOriginalTotals: buildTotalsMap(refreshedTarget),
+        restoredComputedBaselineTotals: buildComputedBaselineTotals(refreshedTarget, cur.config),
+        restoredOriginalSellers: (refreshedTarget.sellers || []).map((s) => ({ ...s })),
+        restoredOriginalEntriesWinSig: serializeEntriesAndWinningSig(
+          refreshedTarget.entries || { '1PM': [], '6PM': [], '8PM': [] },
+          refreshedTarget.winningRaw || { '1PM': '', '6PM': '', '8PM': '' }
+        ),
+        restoredChangedSellerNames: [],
         liveBackup: {
           ...adminRestoredMode.liveBackup,
-          sellers: updatedLiveSellers,
+          sellers: nextLiveSellers,
         },
-        liveOriginalSellers: updatedLiveSellers,
+        liveOriginalSellers: (nextLiveSellers || []).map((s) => ({ ...s })),
         intermediateOriginalHistory: intermediates,
       });
     }
+
+    // Reset edit sig AFTER flushing any previous restored date so initial load of the new date does not trigger a spurious sync
+    lastRestoredEditSigRef.current = '';
+    setRestoredSyncState('idle');
 
     setState((prev) => {
       // Keep all permanently created sellers even when restoring an older archive date
@@ -10076,11 +10531,14 @@ export default function App() {
 
   // Seller CRUD Handlers
   const handleUpdateSeller = (sellerId: string, patch: Partial<Seller>) => {
-    hasLocalSellerMutationRef.current = true;
     const prev = latestStateRef.current;
-    const target = prev.sellers.find((s) => s.id === sellerId);
-    const nextName = (patch.name ?? target?.name ?? '').trim().toUpperCase();
-    markPendingSellerSync([sellerId, target?.name?.trim().toUpperCase() || '', nextName]);
+    // Never taint Live Current Day pendingSellerSync while editing an Archived Restored date!
+    if (!isAdminRestoredViewRef.current) {
+      hasLocalSellerMutationRef.current = true;
+      const target = prev.sellers.find((s) => s.id === sellerId);
+      const nextName = (patch.name ?? target?.name ?? '').trim().toUpperCase();
+      markPendingSellerSync([sellerId, target?.name?.trim().toUpperCase() || '', nextName]);
+    }
     applyImmediateState(
       {
         ...prev,
@@ -11283,6 +11741,15 @@ export default function App() {
           onRestoreSnapshot={handleRestoreSnapshot}
           onArchiveNow={() => performArchiveAndRollover('manual')}
           onOpenArchiveSheet={() => setActiveTab('Archive')}
+          cloudQuotaReports={cloudQuotaReports}
+          currentUid={authUser?.uid || ''}
+          onRefreshQuotaSummary={() => {
+            if (cloudSession.kind !== 'admin' || !authUser) return;
+            const { quotaDatePst } = getFirestoreQuotaResetInfo();
+            void relayFetchQuotaSummary(AGENCY_ID, quotaDatePst).then((reports) => {
+              if (reports) setCloudQuotaReports(reports);
+            });
+          }}
         />
       )}
 

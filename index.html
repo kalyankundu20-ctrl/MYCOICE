@@ -69,7 +69,7 @@
       }
     </style>
   </head>
-  <body>
+  <body style="background-color:#0B1E47;margin:0;">
     <div id="root">
       <div id="kk-boot-splash">
         <img src="/kk-icon-180.png" alt="KK Agency" width="56" height="56" style="border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,0.4);" />
@@ -83,10 +83,16 @@
     <script>
       (function () {
         var RECOVERY_KEY = 'kk-pwa-boot-recover-ts';
-        function clearStaleSwAndReload(force) {
+        function showBootRetry(message) {
+          var label = document.getElementById('kk-boot-label');
+          var retry = document.getElementById('kk-boot-retry');
+          if (label && message) label.textContent = message;
+          if (retry) retry.style.display = 'inline-block';
+        }
+        function clearStaleSwAndNavigate(force) {
           try {
             var last = Number(sessionStorage.getItem(RECOVERY_KEY) || '0');
-            if (!force && Date.now() - last < 15000) return false;
+            if (!force && Date.now() - last < 25000) return false;
             sessionStorage.setItem(RECOVERY_KEY, String(Date.now()));
           } catch (e) {}
           var tasks = [];
@@ -105,7 +111,13 @@
             );
           }
           Promise.all(tasks).finally(function () {
-            window.location.reload();
+            try {
+              var u = new URL(window.location.href);
+              u.searchParams.set('_r', String(Date.now()));
+              window.location.replace(u.toString());
+            } catch (e) {
+              window.location.reload();
+            }
           });
           return true;
         }
@@ -113,25 +125,23 @@
           if (window.__KK_APP_MOUNTED__) return;
           var target = ev && ev.target;
           if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
-            clearStaleSwAndReload(false);
+            if (!clearStaleSwAndNavigate(false)) {
+              showBootRetry('App update load fail hua. Niche Reload tap karein.');
+            }
+          } else {
+            showBootRetry('App open hone me dikkat aayi. Niche Reload tap karein.');
           }
         }, true);
         var btn = document.getElementById('kk-boot-retry');
         if (btn) {
           btn.addEventListener('click', function () {
-            clearStaleSwAndReload(true);
+            clearStaleSwAndNavigate(true);
           });
         }
         window.setTimeout(function () {
           if (window.__KK_APP_MOUNTED__) return;
-          var tried = clearStaleSwAndReload(false);
-          if (!tried) {
-            var label = document.getElementById('kk-boot-label');
-            var retry = document.getElementById('kk-boot-retry');
-            if (label) label.textContent = 'App load hone me samay lag raha hai. Niche tap karein.';
-            if (retry) retry.style.display = 'inline-block';
-          }
-        }, 6500);
+          showBootRetry('Network slow hai — ruk sakte hain ya Reload tap karein.');
+        }, 8500);
       })();
     </script>
     <script type="module" src="/src/main.tsx"></script>
