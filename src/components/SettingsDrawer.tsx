@@ -168,7 +168,13 @@ export function SettingsDrawer({
       : liveProbe
         ? liveProbe.status === 'live' && cachedQuotaExhausted && cachedQuotaReason === 'write'
           ? 'write-full'
-          : liveProbe.status
+          : (liveProbe.status === 'offline' || liveProbe.status === 'error') && cachedQuotaExhausted
+            ? cachedQuotaReason === 'read'
+              ? 'read-full'
+              : cachedQuotaReason === 'write'
+                ? 'write-full'
+                : 'quota-full'
+            : liveProbe.status
         : cachedQuotaExhausted
           ? cachedQuotaReason === 'read'
             ? 'read-full'
@@ -409,6 +415,25 @@ export function SettingsDrawer({
                         <span>{writePct}% used</span>
                       </div>
                     </div>
+
+                    {(readStatusIsBad || writeHardFull) && (
+                      <div className="rounded-md bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 px-2.5 py-2 text-[10px] leading-relaxed font-medium text-rose-800 dark:text-rose-200">
+                        {readStatusIsBad ? (
+                          <>
+                            <span className="font-bold">Google Cloud server par 50,000 Read Limit poora ho chuka hai.</span>{' '}
+                            {combined.totalReadUnits < FIRESTORE_FREE_DAILY_READ_LIMIT
+                              ? `Niche dikhne wala hisaab (${combined.totalReadUnits.toLocaleString()}) sirf in phones ka local estimate hai — baaki reads server rules, reconnects, aur dusre open tabs/phones se kharch hue hain.`
+                              : null}{' '}
+                            Free limit <span className="font-bold">{resetInfo.nextResetIstLabel}</span> par reset hoga.
+                          </>
+                        ) : (
+                          <>
+                            <span className="font-bold">Google Cloud server par 40,000 Write Limit poora ho chuka hai.</span>{' '}
+                            Free limit <span className="font-bold">{resetInfo.nextResetIstLabel}</span> par reset hoga.
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Who Is Using How Much (All IDs: Live + Waiting, strictly one row per name) */}
@@ -444,7 +469,7 @@ export function SettingsDrawer({
                       <div className="rounded-lg bg-white/95 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-700/60 px-3 py-2 space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
-                            Kon Kitna Use Kar Raha Hai
+                            Kon Kitna Use Kar Raha Hai <span className="text-[9px] font-semibold text-slate-400 dark:text-slate-500">(Est.)</span>
                           </span>
                           <span className="text-[10px] font-bold font-mono-tabular text-slate-500 dark:text-slate-400">
                             {combined.reportingDeviceCount} / {totalExpected} live

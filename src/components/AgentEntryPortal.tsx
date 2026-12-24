@@ -1250,20 +1250,22 @@ export function AgentEntryPortal({
       const totalFilledRows = clean1.length + clean6.length + clean8.length;
       const elapsedSinceFirstEdit = nowMs - firstPendingEditAtRef.current;
       const debounceMs = instantDiscrete
-        ? totalFilledRows > 250
-          ? 6500
-          : totalFilledRows > 100
-            ? 4000
-            : 2000
-        : elapsedSinceFirstEdit >= 60000
-          ? 2500
-          : totalFilledRows > 350
-            ? 45000
+        ? totalFilledRows > 300
+          ? 20000
+          : totalFilledRows > 150
+            ? 14000
+            : totalFilledRows > 50
+              ? 8000
+              : 3500
+        : elapsedSinceFirstEdit >= 75000
+          ? 3500
+          : totalFilledRows > 300
+            ? 60000
             : totalFilledRows > 150
-              ? 30000
+              ? 45000
               : totalFilledRows > 50
-                ? 20000
-                : 12000;
+                ? 30000
+                : 18000;
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;
         void flushCloudSave(latestEntriesRef.current, changedSessionId);

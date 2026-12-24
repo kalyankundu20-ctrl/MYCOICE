@@ -94,12 +94,12 @@ import {
   serializeFullSheetCanonical,
   serializeSheetEntries,
   serializeSheetEntriesCanonical,
+  fetchAgencyQuotaUsageOnce,
   startQuotaUsageReporter,
   subscribeAdminAgents,
   subscribeAdminAgentSheets,
   subscribeAdminParties,
   subscribeAdminSheets,
-  subscribeAgencyQuotaUsage,
   syncAdminAgencyState,
   syncAdminAgencyTheme,
   syncAdminAgentPreviewCloud,
@@ -2053,14 +2053,13 @@ export default function App() {
     };
   }, [adminSubKind, adminSubOwnerUid, authUserUid, hasActiveCloudAgents]);
 
-  // Live combined multi-device quota monitor (Admin + Masters + Sellers + Share Admin)
+  // Local usage monitor + frugal per-device reporter (no always-on 24/7 quotaUsage onSnapshot!)
   useEffect(() => {
     if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) {
       setCloudQuotaReports([]);
       return;
     }
     const unsubLocal = subscribeFirestoreDailyUsage(setLocalDailyQuota);
-    const unsubRemote = subscribeAgencyQuotaUsage(adminSubOwnerUid, setCloudQuotaReports);
     const stopReporter = startQuotaUsageReporter({
       agencyId: AGENCY_ID,
       uid: authUserUid,
@@ -2071,10 +2070,23 @@ export default function App() {
     });
     return () => {
       unsubLocal();
-      unsubRemote();
       stopReporter();
     };
-  }, [adminSubKind, adminSubOwnerUid, authUserUid, quotaRefreshNonce]);
+  }, [adminSubKind, adminSubOwnerUid, authUserUid]);
+
+  // On-demand one-shot fetch of multi-device quota reports ONLY when SettingsDrawer opens or Refresh is tapped
+  useEffect(() => {
+    if (!settingsOpen || adminSubKind !== 'admin' || !adminSubOwnerUid) return;
+    let cancelled = false;
+    void fetchAgencyQuotaUsageOnce(adminSubOwnerUid).then((reports) => {
+      if (!cancelled && reports !== null) {
+        setCloudQuotaReports(reports);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsOpen, adminSubKind, adminSubOwnerUid, quotaRefreshNonce]);
 
   // Refresh partyPrivate cache on demand when Admin opens the Seller IDs manager modal
   useEffect(() => {

@@ -1540,18 +1540,20 @@ export function SellerPortalApp({
       // (local boot cache saves instantaneously in 0ms; pagehide/unload still flushes immediately!).
       const totalFilledRows = clean1.length + clean6.length + clean8.length;
       const debounceMs = instantDiscrete
-        ? totalFilledRows > 250
-          ? 7000
-          : totalFilledRows > 100
-            ? 4500
-            : 2500
+        ? totalFilledRows > 300
+          ? 20000
+          : totalFilledRows > 150
+            ? 14000
+            : totalFilledRows > 50
+              ? 8000
+              : 3500
         : totalFilledRows > 300
           ? 60000
           : totalFilledRows > 150
-            ? 40000
+            ? 45000
             : totalFilledRows > 50
-              ? 25000
-              : 15000;
+              ? 30000
+              : 18000;
 
       pendingSaveTimerRef.current = window.setTimeout(() => {
         pendingSaveTimerRef.current = null;

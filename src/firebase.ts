@@ -826,8 +826,10 @@ export function recordFirestoreReadUnits(
 ): void {
   const current = getFirestoreDailyUsage();
   const safeDocs = Math.max(1, Math.floor(docCount));
-  // Firestore Enterprise bills 4 KiB per Read / Real-Time Update Unit (minimum 1 unit per doc).
-  const units = Math.max(safeDocs, Math.ceil(Math.max(512, approxBytes) / 4096));
+  // Firestore Enterprise bills 4 KiB per Read / Real-Time Update Unit (minimum 1 unit per doc)
+  // including document path, field names, and index entry scan overhead (~1.35x raw payload).
+  const billedBytes = Math.max(512, Math.round(approxBytes * 1.35));
+  const units = Math.max(safeDocs, Math.ceil(billedBytes / 4096));
   const now = Date.now();
   const nextReadsBySource: Partial<Record<FirestoreReadSource, number>> = {
     ...(current.readsBySource || {}),

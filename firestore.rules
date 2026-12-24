@@ -113,8 +113,14 @@ service cloud.firestore {
       return isActiveAgencyMember(agencyId) && getMemberDoc(agencyId).role == 'agent';
     }
 
+    // Quota-optimized admin check: evaluates zero-read bootstrap email FIRST, then tiny
+    // ~300B members/{uid} doc (reused by isActiveAgencyMember), then tiny admins/{uid},
+    // and ONLY LAST reads multi-KB /agencies/{agencyId} (which carries winning pastes).
     function isAgencyAdmin(agencyId) {
-      return isBootstrapAdmin() || isAgencyOwner(agencyId) || isActiveAdminMember(agencyId);
+      return isBootstrapAdminEmail() ||
+        isActiveAdminMember(agencyId) ||
+        (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))) ||
+        isAgencyOwner(agencyId);
     }
 
     function isPartyActive(agencyId, partyId) {
@@ -1107,6 +1113,7 @@ service cloud.firestore {
           isAgencyAdmin(agencyId) ||
           (
             isActiveAgencyMember(agencyId) &&
+            (resource == null || existing().assignedUid == request.auth.uid || existing().assignedUid == '') &&
             isPartyActive(agencyId, sheetId) &&
             get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(sheetId)).data.assignedUid == request.auth.uid
           ) ||
@@ -1191,6 +1198,7 @@ service cloud.firestore {
             ) ||
             (
               // Action 2: Active Party editing their own entry sheet (enforces 12:55 / 5:55 / 7:55 IST cutoffs)
+              (existing().assignedUid == request.auth.uid || existing().assignedUid == '') &&
               isActiveAgencyMember(agencyId) &&
               isPartyActive(agencyId, existing().partyId) &&
               get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(existing().partyId)).data.assignedUid == request.auth.uid &&
@@ -1452,6 +1460,7 @@ service cloud.firestore {
           (
             isActiveAgentMember(agencyId) &&
             getMemberDoc(agencyId).partyId == agentId &&
+            (resource == null || existing().assignedUid == request.auth.uid || existing().assignedUid == '') &&
             isAgentActive(agencyId, agentId) &&
             get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.assignedUid == request.auth.uid
           )
@@ -1497,6 +1506,7 @@ service cloud.firestore {
               ])
             ) ||
             (
+              (existing().assignedUid == request.auth.uid || existing().assignedUid == '') &&
               isActiveAgentMember(agencyId) &&
               getMemberDoc(agencyId).partyId == agentId &&
               isAgentActive(agencyId, agentId) &&
@@ -1573,13 +1583,14 @@ service cloud.firestore {
           incoming().agencyId == agencyId &&
           incoming().updatedAt == request.time &&
           (
-            isAgencyAdmin(agencyId) ||
+            isBootstrapAdminEmail() ||
             (
               isActiveAgencyMember(agencyId) &&
               incoming().ownerUid == getMemberDoc(agencyId).ownerUid &&
               incoming().role == getMemberDoc(agencyId).role &&
               incoming().partyId == getMemberDoc(agencyId).partyId
-            )
+            ) ||
+            isAgencyAdmin(agencyId)
           );
         allow update: if isSignedIn() && isValidId(agencyId) && isValidId(reporterUid) &&
           reporterUid == request.auth.uid &&
@@ -1589,12 +1600,13 @@ service cloud.firestore {
           incoming().ownerUid == existing().ownerUid &&
           incoming().updatedAt == request.time &&
           (
-            isAgencyAdmin(agencyId) ||
+            isBootstrapAdminEmail() ||
             (
               isActiveAgencyMember(agencyId) &&
               incoming().role == getMemberDoc(agencyId).role &&
               incoming().partyId == getMemberDoc(agencyId).partyId
-            )
+            ) ||
+            isAgencyAdmin(agencyId)
           ) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'role', 'partyId', 'label', 'quotaDatePst',
