@@ -1,20 +1,10 @@
 import {
-  Database,
-  ExternalLink,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import { FIREBASE_FIRESTORE_USAGE_URL } from '../firebase';
 import { AgencyConfig, AppState, DaySnapshot } from '../types/ledger';
-import { AppSounds, setSoundEnabled } from '../utils/sound';
-
-export interface QuotaDirectoryEntry {
-  partyId: string;
-  uid?: string;
-  role: 'master' | 'agent' | 'client';
-  label: string;
-}
+import { AppSounds, setSoundEnabled, wakeSoundEngine } from '../utils/sound';
 
 interface SettingsDrawerProps {
   isOpen: boolean;
@@ -41,6 +31,7 @@ export function SettingsDrawer({
     setSoundEnabled(next);
     onUpdateConfig({ soundEnabled: next });
     if (next) {
+      wakeSoundEngine();
       AppSounds.success();
     }
   };
@@ -79,37 +70,6 @@ export function SettingsDrawer({
             </div>
 
             <div className="p-5 pb-[max(2.25rem,env(safe-area-inset-bottom))] space-y-6 flex-1 min-w-0">
-              {/* Direct Firebase Console Button */}
-              <section className="min-w-0">
-                <a
-                  href={FIREBASE_FIRESTORE_USAGE_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => AppSounds.tap()}
-                  className="w-full flex items-center justify-between gap-3 rounded-xl border border-slate-200/90 dark:border-slate-700/70 bg-slate-50/80 dark:bg-slate-900/65 hover:bg-slate-100/90 dark:hover:bg-slate-800/80 px-3.5 py-2.5 transition-colors"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-7 h-7 rounded-lg bg-[var(--kk-tint)] border border-[var(--kk-tint-border)] text-[var(--kk-brand)] dark:text-teal-300 flex items-center justify-center shrink-0">
-                      <Database className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                        Firebase Console
-                      </div>
-                      <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 truncate">
-                        Read / Write usage live dekhein
-                      </div>
-                    </div>
-                  </div>
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-lg bg-slate-900 dark:bg-teal-600 text-white shrink-0">
-                    <ExternalLink className="w-3 h-3" />
-                    <span>Console</span>
-                  </span>
-                </a>
-              </section>
-
-              <hr className="border-slate-200 dark:border-slate-700/70" />
-
               {/* Date & Agency Config */}
               <section className="space-y-3 min-w-0">
                 <h3 className="text-xs font-bold text-slate-900 dark:text-white">
