@@ -26,7 +26,9 @@ import {
   FIRESTORE_FREE_DAILY_READ_LIMIT,
   FIRESTORE_FREE_DAILY_WRITE_LIMIT,
   type FirestoreDailyUsage,
+  type FirestoreConsoleCalibration,
   formatFirebaseAuthError,
+  getFirestoreConsoleCalibration,
   getFirestoreDailyUsage,
   getFirestoreQuotaResetInfo,
   googleProvider,
@@ -35,6 +37,8 @@ import {
   popupRedirectResolver,
   recoverFirestoreNetwork,
   setActiveCloudAudienceCount,
+  setLiveReportingRemoteCount,
+  subscribeFirestoreConsoleCalibration,
   subscribeFirestoreDailyUsage,
   withNetworkTimeout,
 } from './firebase';
@@ -2347,13 +2351,19 @@ export default function App() {
     mergeIncomingAdminAgentSheets,
   ]);
 
+  const [consoleCalibration, setConsoleCalibration] = useState<FirestoreConsoleCalibration>(() =>
+    getFirestoreConsoleCalibration()
+  );
+
   // Local usage monitor + live relay + frugal Firestore per-device reporter
   useEffect(() => {
     if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) {
       setCloudQuotaReports([]);
+      setLiveReportingRemoteCount(0);
       return;
     }
     const unsubLocal = subscribeFirestoreDailyUsage(setLocalDailyQuota);
+    const unsubCal = subscribeFirestoreConsoleCalibration(setConsoleCalibration);
     const stopReporter = startQuotaUsageReporter({
       agencyId: AGENCY_ID,
       uid: authUserUid,
@@ -2364,30 +2374,55 @@ export default function App() {
     });
     return () => {
       unsubLocal();
+      unsubCal();
       stopReporter();
     };
   }, [adminSubKind, adminSubOwnerUid, authUserUid]);
 
-  // On-demand refresh of multi-device quota reports when SettingsDrawer opens or Refresh is tapped:
+  // Keep unreported-listener estimate accurate so server fan-out reads never double-count live phones
+  useEffect(() => {
+    if (adminSubKind !== 'admin') {
+      setLiveReportingRemoteCount(0);
+      return;
+    }
+    const { quotaDatePst } = getFirestoreQuotaResetInfo();
+    const cutoff = Date.now() - 10 * 60_000;
+    const activeRemoteUids = new Set<string>();
+    for (const r of cloudQuotaReports) {
+      if (r.quotaDatePst !== quotaDatePst) continue;
+      if (authUserUid && r.uid === authUserUid) continue;
+      if (r.updatedAtMs >= cutoff) {
+        activeRemoteUids.add(r.uid);
+      }
+    }
+    setLiveReportingRemoteCount(activeRemoteUids.size);
+  }, [adminSubKind, authUserUid, cloudQuotaReports]);
+
+  // On-demand + 30s refresh of multi-device quota reports while SettingsDrawer is open:
   // Fetches BOTH zero-Firestore live relay summary (instant) + Firestore quotaUsage fallback in parallel!
   useEffect(() => {
     if (!settingsOpen || adminSubKind !== 'admin' || !adminSubOwnerUid) return;
     let cancelled = false;
-    const { quotaDatePst } = getFirestoreQuotaResetInfo();
-    void Promise.all([
-      relayFetchQuotaSummary(AGENCY_ID, quotaDatePst),
-      fetchAgencyQuotaUsageOnce(adminSubOwnerUid),
-    ]).then(([relayReports, firestoreReports]) => {
-      if (cancelled) return;
-      const combined: CloudQuotaUsageReport[] = [];
-      if (Array.isArray(firestoreReports)) combined.push(...firestoreReports);
-      if (Array.isArray(relayReports)) combined.push(...relayReports);
-      if (combined.length > 0) {
-        mergeCloudQuotaReports(combined);
-      }
-    });
+    const pullQuota = () => {
+      const { quotaDatePst } = getFirestoreQuotaResetInfo();
+      void Promise.all([
+        relayFetchQuotaSummary(AGENCY_ID, quotaDatePst),
+        fetchAgencyQuotaUsageOnce(adminSubOwnerUid),
+      ]).then(([relayReports, firestoreReports]) => {
+        if (cancelled) return;
+        const combined: CloudQuotaUsageReport[] = [];
+        if (Array.isArray(firestoreReports)) combined.push(...firestoreReports);
+        if (Array.isArray(relayReports)) combined.push(...relayReports);
+        if (combined.length > 0) {
+          mergeCloudQuotaReports(combined);
+        }
+      });
+    };
+    pullQuota();
+    const timer = window.setInterval(pullQuota, 30_000);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
     };
   }, [settingsOpen, adminSubKind, adminSubOwnerUid, quotaRefreshNonce, mergeCloudQuotaReports]);
 
@@ -10606,11 +10641,16 @@ export default function App() {
     ) {
       return 100;
     }
-    const agg = aggregateAgencyQuotaUsage(localDailyQuota, authUser?.uid || '', cloudQuotaReports);
+    const agg = aggregateAgencyQuotaUsage(
+      localDailyQuota,
+      authUser?.uid || '',
+      cloudQuotaReports,
+      consoleCalibration
+    );
     const readPct = Math.round((agg.totalReadUnits / FIRESTORE_FREE_DAILY_READ_LIMIT) * 100);
     const writePct = Math.round((agg.totalWriteUnits / FIRESTORE_FREE_DAILY_WRITE_LIMIT) * 100);
     return Math.min(100, Math.max(readPct, writePct));
-  }, [cloudSession.kind, localDailyQuota, cloudError, authUser?.uid, cloudQuotaReports]);
+  }, [cloudSession.kind, localDailyQuota, cloudError, authUser?.uid, cloudQuotaReports, consoleCalibration]);
 
   // Route 1A: Admin Previewing a Seller or Sub-Seller's Mobile App (with instant Back to Admin & NO time lock)
   if (cloudSession.kind === 'admin' && authUser && adminPreviewParty) {

@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Database,
   ExternalLink,
@@ -12,17 +13,23 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  calibrateWithFirebaseConsole,
   checkLiveFirestoreQuotaStatus,
+  clearFirestoreConsoleCalibration,
   detectFirestoreQuotaType,
   FIREBASE_FIRESTORE_UPGRADE_URL,
+  FIREBASE_FIRESTORE_USAGE_URL,
   FIRESTORE_FREE_DAILY_READ_LIMIT,
   FIRESTORE_FREE_DAILY_WRITE_LIMIT,
+  type FirestoreConsoleCalibration,
   type FirestoreDailyUsage,
+  getFirestoreConsoleCalibration,
   getFirestoreDailyUsage,
   getFirestoreQuotaResetInfo,
   isFirestoreQuotaCooldownActive,
   isFirestoreQuotaExceededError,
   type LiveFirestoreQuotaProbe,
+  subscribeFirestoreConsoleCalibration,
   subscribeFirestoreDailyUsage,
 } from '../firebase';
 import {
@@ -104,9 +111,16 @@ export function SettingsDrawer({
 }: SettingsDrawerProps) {
   const soundOn = state.config.soundEnabled !== false;
   const [usage, setUsage] = useState<FirestoreDailyUsage>(() => getFirestoreDailyUsage());
+  const [consoleCal, setConsoleCal] = useState<FirestoreConsoleCalibration>(() =>
+    getFirestoreConsoleCalibration()
+  );
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [liveProbe, setLiveProbe] = useState<LiveFirestoreQuotaProbe | null>(null);
   const [checkingLive, setCheckingLive] = useState(false);
+  const [showPhoneList, setShowPhoneList] = useState(false);
+  const [showConsoleMatch, setShowConsoleMatch] = useState(false);
+  const [consoleReadInput, setConsoleReadInput] = useState('');
+  const [consoleWriteInput, setConsoleWriteInput] = useState('');
   const lastAutoProbeAtRef = useRef<number>(0);
 
   const runLiveQuotaCheck = useCallback(async () => {
@@ -128,6 +142,10 @@ export function SettingsDrawer({
       setUsage(next);
       setNowTick(Date.now());
     });
+    const unsubCal = subscribeFirestoreConsoleCalibration((next) => {
+      setConsoleCal(next);
+      setNowTick(Date.now());
+    });
     setNowTick(Date.now());
     if (Date.now() - lastAutoProbeAtRef.current >= 5 * 60_000) {
       void runLiveQuotaCheck();
@@ -135,6 +153,7 @@ export function SettingsDrawer({
     const timer = window.setInterval(() => setNowTick(Date.now()), 2_000);
     return () => {
       unsub();
+      unsubCal();
       window.clearInterval(timer);
     };
   }, [isOpen, runLiveQuotaCheck]);
@@ -183,7 +202,7 @@ export function SettingsDrawer({
               : 'quota-full'
           : 'checking';
 
-  const combined = aggregateAgencyQuotaUsage(usage, currentUid, quotaReports);
+  const combined = aggregateAgencyQuotaUsage(usage, currentUid, quotaReports, consoleCal);
 
   const remoteExhausted = combined.anyRemoteQuotaExhausted;
   const remoteReason = combined.remoteQuotaExhaustedReason || 'unknown';
@@ -456,45 +475,33 @@ export function SettingsDrawer({
                     )}
                   </div>
 
-                  {/* Kaha Kharch Hua (Live Per-Category Breakdown across ALL phones) */}
+                  {/* Short Total Kharch Summary (4 compact buckets = 100% exact match with Total Kharch) */}
                   {(() => {
                     const r = combined.readsBySource || {};
                     const w = combined.writesBySource || {};
                     const categories = [
                       {
                         key: 'sheets',
-                        label: 'Seller / Master Sheets',
-                        reads: r.sheets || 0,
-                        writes: w.sheets || 0,
-                      },
-                      {
-                        key: 'agent',
-                        label: 'Share Admin Sync',
-                        reads: (r.agentSheets || 0) + (r.agentSync || 0),
-                        writes: (w.agentSheets || 0) + (w.agentSync || 0),
+                        label: 'Sheets & Entry',
+                        reads: (r.sheets || 0) + (r.agentSheets || 0) + (r.agentSync || 0),
+                        writes: (w.sheets || 0) + (w.agentSheets || 0) + (w.agentSync || 0),
                       },
                       {
                         key: 'archives',
-                        label: 'Archives & Day Close',
-                        reads: r.archives || 0,
-                        writes: w.archives || 0,
-                      },
-                      {
-                        key: 'vault',
-                        label: 'Cloud Backup / Vault',
-                        reads: r.vault || 0,
-                        writes: (w.backup || 0) + (w.config || 0),
+                        label: 'Archives & Backup',
+                        reads: (r.archives || 0) + (r.vault || 0),
+                        writes: (w.archives || 0) + (w.backup || 0) + (w.config || 0),
                       },
                       {
                         key: 'agency',
-                        label: 'Agency, IDs & Rules',
+                        label: 'Agency & Rules',
                         reads: r.agency || 0,
                         writes: (w.agency || 0) + (w.presence || 0),
                       },
                       {
-                        key: 'other',
-                        label: 'Checks & Other',
-                        reads: r.other || 0,
+                        key: 'external',
+                        label: 'Bahar / Server',
+                        reads: (r.external || 0) + (r.other || 0),
                         writes: w.other || 0,
                       },
                     ]
@@ -503,27 +510,27 @@ export function SettingsDrawer({
 
                     if (categories.length === 0) return null;
                     return (
-                      <div className="rounded-lg bg-white/95 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-700/60 px-3 py-2 space-y-1.5">
+                      <div className="rounded-lg bg-white/95 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-700/60 px-2.5 py-2 space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
-                            Kaha Kharch Hua <span className="text-[9px] font-semibold text-emerald-600 dark:text-emerald-400">(Live)</span>
+                          <span className="text-[10.5px] font-bold text-slate-800 dark:text-slate-100">
+                            Total Kharch Kaha Hua
                           </span>
-                          <span className="text-[9px] font-semibold text-slate-400 dark:text-slate-500">
-                            Sabhi phones milakar
+                          <span className="text-[9.5px] font-bold font-mono-tabular text-slate-500 dark:text-slate-400">
+                            R {combined.totalReadUnits.toLocaleString()} · W {combined.totalWriteUnits.toLocaleString()}
                           </span>
                         </div>
-                        <div className="grid grid-cols-1 gap-1">
+                        <div className="grid grid-cols-2 gap-1.5">
                           {categories.map((cat) => (
                             <div
                               key={cat.key}
-                              className="flex items-center justify-between gap-2 text-[10px] py-0.5"
+                              className="rounded-md bg-slate-50/90 dark:bg-slate-900/75 border border-slate-200/70 dark:border-slate-800 px-2 py-1.5 min-w-0"
                             >
-                              <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                              <div className="text-[10px] font-bold text-slate-700 dark:text-slate-200 truncate">
                                 {cat.label}
-                              </span>
-                              <span className="font-bold font-mono-tabular text-slate-600 dark:text-slate-300 shrink-0">
-                                R {cat.reads.toLocaleString()} · W {cat.writes.toLocaleString()}
-                              </span>
+                              </div>
+                              <div className="text-[10px] font-extrabold font-mono-tabular text-slate-900 dark:text-white mt-0.5">
+                                R {cat.reads.toLocaleString()} <span className="text-slate-400 font-semibold">·</span> W {cat.writes.toLocaleString()}
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -531,7 +538,7 @@ export function SettingsDrawer({
                     );
                   })()}
 
-                  {/* Who Is Using How Much (All IDs: Live + Waiting, strictly one row per name) */}
+                  {/* Collapsible 1-Line Phone Summary (Tap to inspect individual phones) */}
                   {(() => {
                     const normKey = (role: string, label: string) =>
                       `${role}:${(label || '').trim().replace(/\s+/g, ' ').toUpperCase()}`;
@@ -561,27 +568,37 @@ export function SettingsDrawer({
                       combined.reportingDeviceCount
                     );
                     return (
-                      <div className="rounded-lg bg-white/95 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-700/60 px-3 py-2 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
-                            Kon Kitna Use Kar Raha Hai <span className="text-[9px] font-semibold text-slate-400 dark:text-slate-500">(Est.)</span>
-                          </span>
-                          <span className="text-[10px] font-bold font-mono-tabular text-slate-500 dark:text-slate-400">
-                            {combined.reportingDeviceCount} / {totalExpected} live
-                          </span>
-                        </div>
-                        <div className="divide-y divide-slate-200/70 dark:divide-slate-800 max-h-56 overflow-y-auto">
-                          {combined.devices.map((dev) => {
-                            const roleMeta = ROLE_BADGE_META[dev.role];
-                            const devReadPct = Math.min(
-                              100,
-                              Math.round((dev.readUnits / FIRESTORE_FREE_DAILY_READ_LIMIT) * 100)
-                            );
-                            return (
-                              <div key={dev.uid} className="py-1.5 first:pt-0.5 last:pb-0.5 space-y-1">
-                                <div className="flex items-center justify-between gap-2">
+                      <div className="rounded-lg bg-white/95 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-700/60 overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            AppSounds.tap();
+                            setShowPhoneList((prev) => !prev);
+                          }}
+                          className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left hover:bg-slate-50/80 dark:hover:bg-slate-900/60 transition-colors cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[10.5px] font-bold text-slate-800 dark:text-slate-100">
+                              Phones ({combined.reportingDeviceCount}/{totalExpected} live)
+                            </div>
+                            <div className="text-[9.5px] font-semibold font-mono-tabular text-slate-500 dark:text-slate-400 truncate">
+                              Admin R {combined.localReadUnits.toLocaleString()} · Others R {combined.remoteReadUnits.toLocaleString()}
+                            </div>
+                          </div>
+                          <ChevronDown
+                            className={`w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0 transition-transform duration-200 ${
+                              showPhoneList ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+                        {showPhoneList && (
+                          <div className="px-2.5 pb-2 border-t border-slate-200/70 dark:border-slate-800 divide-y divide-slate-200/70 dark:divide-slate-800 max-h-48 overflow-y-auto">
+                            {combined.devices.map((dev) => {
+                              const roleMeta = ROLE_BADGE_META[dev.role];
+                              return (
+                                <div key={dev.uid} className="py-1.5 flex items-center justify-between gap-2">
                                   <div className="flex items-center gap-1.5 min-w-0">
-                                    <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate">
+                                    <span className="text-[10.5px] font-bold text-slate-900 dark:text-white truncate">
                                       {dev.label}
                                     </span>
                                     <span
@@ -590,60 +607,117 @@ export function SettingsDrawer({
                                       {roleMeta.label}
                                     </span>
                                   </div>
-                                  <div className="text-[10px] font-bold font-mono-tabular text-slate-700 dark:text-slate-200 shrink-0">
-                                    R {dev.readUnits.toLocaleString()} · W {dev.writeUnits.toLocaleString()}
+                                  <div className="text-right shrink-0">
+                                    <div className="text-[10px] font-bold font-mono-tabular text-slate-700 dark:text-slate-200">
+                                      R {dev.readUnits.toLocaleString()} · W {dev.writeUnits.toLocaleString()}
+                                    </div>
+                                    <div className="text-[8.5px] font-semibold text-slate-400 dark:text-slate-500 font-mono-tabular">
+                                      {formatTimeAgoShort(dev.updatedAtMs, nowTick)}
+                                    </div>
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-2">
-                                  <div className="h-1 flex-1 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
-                                    <div
-                                      className={`h-full rounded-full ${
-                                        devReadPct >= 40
-                                          ? 'bg-rose-500'
-                                          : devReadPct >= 20
-                                            ? 'bg-amber-500'
-                                            : 'bg-emerald-500'
-                                      }`}
-                                      style={{ width: `${Math.max(dev.readUnits > 0 ? 3 : 0, devReadPct)}%` }}
-                                    />
+                              );
+                            })}
+                            {waitingRows.map((entry) => {
+                              const roleMeta = ROLE_BADGE_META[entry.role];
+                              return (
+                                <div
+                                  key={entry.partyId}
+                                  className="py-1.5 flex items-center justify-between gap-2 opacity-70"
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="text-[10.5px] font-semibold text-slate-700 dark:text-slate-300 truncate">
+                                      {entry.label}
+                                    </span>
+                                    <span
+                                      className={`px-1 py-0.5 rounded text-[8px] font-extrabold uppercase shrink-0 ${roleMeta.badgeClass}`}
+                                    >
+                                      {roleMeta.label}
+                                    </span>
                                   </div>
-                                  <span className="text-[9px] font-semibold text-slate-400 dark:text-slate-500 font-mono-tabular shrink-0">
-                                    {formatTimeAgoShort(dev.updatedAtMs, nowTick)}
+                                  <span className="text-[9px] font-semibold text-slate-400 dark:text-slate-500 shrink-0">
+                                    {readStatusIsBad ? 'Reset ke baad' : 'Refresh baaki'}
                                   </span>
                                 </div>
-                              </div>
-                            );
-                          })}
-                          {waitingRows.map((entry) => {
-                            const roleMeta = ROLE_BADGE_META[entry.role];
-                            return (
-                              <div
-                                key={entry.partyId}
-                                className="py-1.5 last:pb-0.5 flex items-center justify-between gap-2 opacity-70"
-                              >
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 truncate">
-                                    {entry.label}
-                                  </span>
-                                  <span
-                                    className={`px-1 py-0.5 rounded text-[8px] font-extrabold uppercase shrink-0 ${roleMeta.badgeClass}`}
-                                  >
-                                    {roleMeta.label}
-                                  </span>
-                                </div>
-                                <span className="text-[9px] font-semibold text-slate-400 dark:text-slate-500 shrink-0">
-                                  {readStatusIsBad ? 'Reset ke baad live hoga' : 'Refresh baaki'}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     );
                   })()}
 
+                  {/* Compact Inline Console Sync (Match Google Firebase Console Exact Meter) */}
+                  {showConsoleMatch && (
+                    <div className="rounded-lg bg-white/95 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-700/60 px-2.5 py-2 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold text-slate-800 dark:text-slate-100">
+                          Firebase Console Se Match Karein
+                        </span>
+                        {(consoleCal.extraReadUnits > 0 || consoleCal.extraWriteUnits > 0) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              AppSounds.tap();
+                              clearFirestoreConsoleCalibration();
+                              setConsoleReadInput('');
+                              setConsoleWriteInput('');
+                            }}
+                            className="text-[9.5px] font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          max={500000}
+                          placeholder={`Reads (${combined.totalReadUnits})`}
+                          value={consoleReadInput}
+                          onChange={(e) => setConsoleReadInput(e.target.value)}
+                          className="w-full min-w-0 px-2 py-1 text-[11px] font-mono-tabular font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-[var(--kk-brand)]"
+                        />
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          max={500000}
+                          placeholder={`Writes (${combined.totalWriteUnits})`}
+                          value={consoleWriteInput}
+                          onChange={(e) => setConsoleWriteInput(e.target.value)}
+                          className="w-full min-w-0 px-2 py-1 text-[11px] font-mono-tabular font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-[var(--kk-brand)]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const rVal = consoleReadInput.trim() === '' ? null : Number(consoleReadInput);
+                            const wVal = consoleWriteInput.trim() === '' ? null : Number(consoleWriteInput);
+                            if (rVal === null && wVal === null) return;
+                            AppSounds.success();
+                            calibrateWithFirebaseConsole(
+                              rVal,
+                              wVal,
+                              combined.trackedReadUnits,
+                              combined.trackedWriteUnits
+                            );
+                            setShowConsoleMatch(false);
+                          }}
+                          className="px-2.5 py-1 text-[10.5px] font-bold rounded-md bg-[var(--kk-brand)] text-white shrink-0 cursor-pointer"
+                        >
+                          Save
+                        </button>
+                      </div>
+                      <p className="text-[9px] text-slate-500 dark:text-slate-400 leading-snug">
+                        Console me dikhne wala Read/Write dalein — bahar ka kharch add hokar live ginta rahega (1:30 PM IST par auto-reset).
+                      </p>
+                    </div>
+                  )}
+
                   {/* Compact Action Row */}
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       disabled={checkingLive}
@@ -652,19 +726,41 @@ export function SettingsDrawer({
                         onRefreshQuota?.();
                         void runLiveQuotaCheck();
                       }}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-bold rounded-lg bg-slate-900 dark:bg-teal-600 text-white hover:bg-slate-800 dark:hover:bg-teal-500 transition-colors cursor-pointer disabled:opacity-60"
+                      className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-[10.5px] font-bold rounded-lg bg-slate-900 dark:bg-teal-600 text-white hover:bg-slate-800 dark:hover:bg-teal-500 transition-colors cursor-pointer disabled:opacity-60"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${checkingLive ? 'animate-spin' : ''}`} />
-                      <span>{checkingLive ? 'Checking...' : 'Refresh'}</span>
+                      <RefreshCw className={`w-3 h-3 ${checkingLive ? 'animate-spin' : ''}`} />
+                      <span>{checkingLive ? 'Checking' : 'Refresh'}</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        AppSounds.tap();
+                        setShowConsoleMatch((prev) => !prev);
+                      }}
+                      className={`inline-flex items-center justify-center px-2.5 py-1.5 text-[10.5px] font-bold rounded-lg border transition-colors cursor-pointer ${
+                        showConsoleMatch || consoleCal.extraReadUnits > 0 || consoleCal.extraWriteUnits > 0
+                          ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-500/50'
+                          : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      Match
+                    </button>
+                    <a
+                      href={FIREBASE_FIRESTORE_USAGE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-[10.5px] font-bold rounded-lg bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>Console</span>
+                    </a>
                     <a
                       href={FIREBASE_FIRESTORE_UPGRADE_URL}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center gap-1 px-3 py-1.5 text-[11px] font-bold rounded-lg bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                      className="inline-flex items-center justify-center px-2.5 py-1.5 text-[10.5px] font-bold rounded-lg bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                     >
-                      <ExternalLink className="w-3 h-3" />
-                      <span>Upgrade</span>
+                      Upgrade
                     </a>
                   </div>
                 </div>

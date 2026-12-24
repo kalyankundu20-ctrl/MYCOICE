@@ -504,6 +504,7 @@ export type FirestoreReadSource =
   | 'archives'
   | 'vault'
   | 'agency'
+  | 'external'
   | 'other';
 
 export interface FirestoreDailyUsage {
@@ -531,10 +532,15 @@ export interface FirestoreDailyUsage {
 // so real-time onSnapshot fan-out pushes are accounted for immediately at 0 extra Firestore cost.
 let activeAudiencePartyCount = 0;
 let activeAudienceAgentCount = 0;
+let liveReportingRemoteCount = 0;
 
 export function setActiveCloudAudienceCount(partyCount: number, agentCount = 0): void {
   activeAudiencePartyCount = Math.max(0, Math.min(200, Math.floor(Number(partyCount) || 0)));
   activeAudienceAgentCount = Math.max(0, Math.min(50, Math.floor(Number(agentCount) || 0)));
+}
+
+export function setLiveReportingRemoteCount(remoteCount: number): void {
+  liveReportingRemoteCount = Math.max(0, Math.min(250, Math.floor(Number(remoteCount) || 0)));
 }
 
 export function getActiveCloudAudienceCount(): { parties: number; agents: number; total: number } {
@@ -543,6 +549,17 @@ export function getActiveCloudAudienceCount(): { parties: number; agents: number
     agents: activeAudienceAgentCount,
     total: activeAudiencePartyCount + activeAudienceAgentCount,
   };
+}
+
+/**
+ * Estimates listeners that are NOT actively sending live-relay telemetry to this server
+ * (e.g. phones on Shared/Preview URL, old cached tabs, or background mobile browsers) so Admin
+ * captures silent server fan-out reads without double-counting live-reporting phones.
+ */
+export function getUnreportedAudienceCount(): number {
+  const total = activeAudiencePartyCount + activeAudienceAgentCount;
+  if (total <= 0) return 0;
+  return Math.max(0, total - liveReportingRemoteCount);
 }
 
 /**
@@ -884,6 +901,144 @@ export function subscribeFirestoreDailyUsage(
   listener(getFirestoreDailyUsage());
   return () => {
     usageListeners.delete(listener);
+  };
+}
+
+// Daily Firebase Console calibration offset (captures external/Console/old-tab reads
+// occurring outside this browser; auto-resets every day at Pacific Midnight / 1:30 PM IST).
+const FIRESTORE_CONSOLE_CAL_KEY = 'kk_firestore_console_cal_v1';
+
+export interface FirestoreConsoleCalibration {
+  quotaDatePst: string;
+  extraReadUnits: number;
+  extraWriteUnits: number;
+  updatedAt: number;
+}
+
+let cachedConsoleCalibration: FirestoreConsoleCalibration | null = null;
+const consoleCalListeners = new Set<(cal: FirestoreConsoleCalibration) => void>();
+
+function createEmptyConsoleCalibration(quotaDatePst: string): FirestoreConsoleCalibration {
+  return {
+    quotaDatePst,
+    extraReadUnits: 0,
+    extraWriteUnits: 0,
+    updatedAt: 0,
+  };
+}
+
+function parseConsoleCalibration(
+  raw: string | null,
+  quotaDatePst: string
+): FirestoreConsoleCalibration | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<FirestoreConsoleCalibration>;
+    if (!parsed || parsed.quotaDatePst !== quotaDatePst) return null;
+    return {
+      quotaDatePst,
+      extraReadUnits: Math.max(0, Math.min(500000, Math.round(Number(parsed.extraReadUnits) || 0))),
+      extraWriteUnits: Math.max(0, Math.min(500000, Math.round(Number(parsed.extraWriteUnits) || 0))),
+      updatedAt: Number(parsed.updatedAt) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function notifyConsoleCalListeners(cal: FirestoreConsoleCalibration): void {
+  const copy = { ...cal };
+  consoleCalListeners.forEach((fn) => fn(copy));
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (ev) => {
+    if (ev.key !== FIRESTORE_CONSOLE_CAL_KEY) return;
+    const { quotaDatePst } = getFirestoreQuotaResetInfo();
+    const next =
+      parseConsoleCalibration(ev.newValue, quotaDatePst) ||
+      createEmptyConsoleCalibration(quotaDatePst);
+    cachedConsoleCalibration = next;
+    notifyConsoleCalListeners(next);
+  });
+}
+
+export function getFirestoreConsoleCalibration(): FirestoreConsoleCalibration {
+  const { quotaDatePst } = getFirestoreQuotaResetInfo();
+  if (cachedConsoleCalibration && cachedConsoleCalibration.quotaDatePst === quotaDatePst) {
+    return { ...cachedConsoleCalibration };
+  }
+  if (typeof window !== 'undefined') {
+    const restored = parseConsoleCalibration(
+      window.localStorage.getItem(FIRESTORE_CONSOLE_CAL_KEY),
+      quotaDatePst
+    );
+    if (restored) {
+      cachedConsoleCalibration = restored;
+      return { ...restored };
+    }
+  }
+  cachedConsoleCalibration = createEmptyConsoleCalibration(quotaDatePst);
+  return { ...cachedConsoleCalibration };
+}
+
+export function calibrateWithFirebaseConsole(
+  consoleReadTotal: number | null,
+  consoleWriteTotal: number | null,
+  trackedReadsWithoutOffset: number,
+  trackedWritesWithoutOffset: number
+): FirestoreConsoleCalibration {
+  const { quotaDatePst } = getFirestoreQuotaResetInfo();
+  const prev = getFirestoreConsoleCalibration();
+  const extraReadUnits =
+    consoleReadTotal !== null && Number.isFinite(consoleReadTotal)
+      ? Math.max(0, Math.min(500000, Math.round(consoleReadTotal) - Math.max(0, Math.round(trackedReadsWithoutOffset))))
+      : prev.extraReadUnits;
+  const extraWriteUnits =
+    consoleWriteTotal !== null && Number.isFinite(consoleWriteTotal)
+      ? Math.max(0, Math.min(500000, Math.round(consoleWriteTotal) - Math.max(0, Math.round(trackedWritesWithoutOffset))))
+      : prev.extraWriteUnits;
+
+  const next: FirestoreConsoleCalibration = {
+    quotaDatePst,
+    extraReadUnits,
+    extraWriteUnits,
+    updatedAt: Date.now(),
+  };
+  cachedConsoleCalibration = next;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(FIRESTORE_CONSOLE_CAL_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
+  notifyConsoleCalListeners(next);
+  return { ...next };
+}
+
+export function clearFirestoreConsoleCalibration(): FirestoreConsoleCalibration {
+  const { quotaDatePst } = getFirestoreQuotaResetInfo();
+  const next = createEmptyConsoleCalibration(quotaDatePst);
+  cachedConsoleCalibration = next;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(FIRESTORE_CONSOLE_CAL_KEY);
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
+  notifyConsoleCalListeners(next);
+  return { ...next };
+}
+
+export function subscribeFirestoreConsoleCalibration(
+  listener: (cal: FirestoreConsoleCalibration) => void
+): () => void {
+  consoleCalListeners.add(listener);
+  listener(getFirestoreConsoleCalibration());
+  return () => {
+    consoleCalListeners.delete(listener);
   };
 }
 

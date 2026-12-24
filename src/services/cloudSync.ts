@@ -34,11 +34,13 @@ import {
   estimateFirestoreDocBytes,
   getFirestoreDailyUsage,
   getFirestoreQuotaResetInfo,
+  getUnreportedAudienceCount,
   handleFirestoreError,
   isFirestoreQuotaCooldownActive,
   isFirestoreQuotaExceededError,
   markFirestoreQuotaExceeded,
   OperationType,
+  recordFirestoreFanoutReads,
   recordFirestoreReadUnits,
   recordFirestoreWriteUnits,
   recoverFirestoreNetwork,
@@ -1284,6 +1286,8 @@ export async function syncAdminAgencyState(state: AppState): Promise<void> {
       String(state.winningRaw['6PM'] || '').length +
       String(state.winningRaw['8PM'] || '').length;
     recordFirestoreWriteUnits(approxBytes, 1, 'agency');
+    const unreportedAudience = getUnreportedAudienceCount();
+    recordFirestoreFanoutReads(approxBytes, unreportedAudience, 'external', 1);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -1304,6 +1308,8 @@ export async function syncAdminAgencyTheme(theme: AppThemeId): Promise<void> {
       10000
     );
     recordFirestoreWriteUnits(768, 1, 'agency');
+    const unreportedAudience = getUnreportedAudienceCount();
+    recordFirestoreFanoutReads(1024, unreportedAudience, 'external', 1);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -1898,6 +1904,7 @@ export async function syncAllSellerPartiesBatch(
           'NETWORK_TIMEOUT: Seller IDs sync timeout ho gaya. 1 baar dubara Sync IDs dabayein.'
         );
         recordFirestoreWriteUnits(chunk.length * 1600, chunk.length, 'agency');
+        recordFirestoreReadUnits(chunk.length * 1024, chunk.length, 'external');
       } catch (batchErr) {
         const msg = batchErr instanceof Error ? batchErr.message : String(batchErr);
         const lower = msg.toLowerCase();
@@ -2627,6 +2634,24 @@ export async function saveSellerOwnSheet(
 }
 
 /**
+ * Tracks initial server sync & >28-min resume-token reconnects for collection onSnapshot listeners.
+ * Without this, IndexedDB-cached reloads emit `fromCache: false` with `docChanges: []`, hiding
+ * real Firestore Enterprise query + index scan reads.
+ */
+function createSnapshotReadTracker() {
+  let hadServerSync = false;
+  let lastServerSyncAt = 0;
+  return (fromCache: boolean): { isInitialOrReconnect: boolean } => {
+    if (fromCache) return { isInitialOrReconnect: false };
+    const now = Date.now();
+    const isInitialOrReconnect = !hadServerSync || now - lastServerSyncAt >= 28 * 60_000;
+    hadServerSync = true;
+    lastServerSyncAt = now;
+    return { isInitialOrReconnect };
+  };
+}
+
+/**
  * Admin real-time subscriptions (secure list queries adhering to Pillar 8).
  */
 export function subscribeAdminParties(
@@ -2639,12 +2664,21 @@ export function subscribeAdminParties(
     collection(db, 'agencies', AGENCY_ID, 'parties'),
     where('ownerUid', '==', ownerUid)
   );
+  const trackSync = createSnapshotReadTracker();
   return onSnapshot(
     q,
     (snap) => {
       if (!snap.metadata.fromCache) {
+        const { isInitialOrReconnect } = trackSync(false);
         const changed = snap.docChanges().length;
-        if (changed > 0) recordFirestoreReadUnits(changed * 900, changed, 'agency');
+        const billedCount = isInitialOrReconnect ? Math.max(1, snap.docs.length) : changed;
+        if (billedCount > 0) {
+          recordFirestoreReadUnits(
+            billedCount * 900,
+            billedCount,
+            isInitialOrReconnect && changed === 0 ? 'external' : 'agency'
+          );
+        }
       }
       onData(snap.docs.map((d) => d.data() as CloudPartyDoc));
     },
@@ -2687,12 +2721,21 @@ export function subscribeAdminPartyPrivates(
     collection(db, 'agencies', AGENCY_ID, 'partyPrivate'),
     where('ownerUid', '==', ownerUid)
   );
+  const trackSync = createSnapshotReadTracker();
   return onSnapshot(
     q,
     (snap) => {
       if (!snap.metadata.fromCache) {
+        const { isInitialOrReconnect } = trackSync(false);
         const changed = snap.docChanges().length;
-        if (changed > 0) recordFirestoreReadUnits(changed * 750, changed, 'agency');
+        const billedCount = isInitialOrReconnect ? Math.max(1, snap.docs.length) : changed;
+        if (billedCount > 0) {
+          recordFirestoreReadUnits(
+            billedCount * 750,
+            billedCount,
+            isInitialOrReconnect && changed === 0 ? 'external' : 'agency'
+          );
+        }
       }
       onData(snap.docs.map((d) => d.data() as CloudPartyPrivateDoc));
     },
@@ -2713,19 +2756,34 @@ export function subscribeAdminSheets(
     collection(db, 'agencies', AGENCY_ID, 'sheets'),
     where('ownerUid', '==', ownerUid)
   );
+  const trackSync = createSnapshotReadTracker();
   return onSnapshot(
     q,
     (snap) => {
       const sheets = snap.docs.map((d) => hydrateCloudSheetDoc(d.data() as CloudPartySheetDoc));
       if (!snap.metadata.fromCache) {
+        const { isInitialOrReconnect } = trackSync(false);
         const changedDocs = snap.docChanges();
-        if (changedDocs.length > 0) {
+        if (isInitialOrReconnect && snap.docs.length > changedDocs.length) {
+          let approxBytes = 0;
+          for (const docSnap of snap.docs) {
+            const d = docSnap.data() as Partial<CloudPartySheetDoc>;
+            approxBytes += estimateSheetDocBytes(d.entries1PM, d.entries6PM, d.entries8PM, 900);
+          }
+          recordFirestoreReadUnits(
+            approxBytes,
+            snap.docs.length,
+            changedDocs.length === 0 ? 'external' : 'sheets'
+          );
+        } else if (changedDocs.length > 0) {
           let approxBytes = 0;
           for (const ch of changedDocs) {
             const d = ch.doc.data() as Partial<CloudPartySheetDoc>;
             approxBytes += estimateSheetDocBytes(d.entries1PM, d.entries6PM, d.entries8PM, 900);
           }
           recordFirestoreReadUnits(approxBytes, changedDocs.length, 'sheets');
+        } else if (isInitialOrReconnect) {
+          recordFirestoreReadUnits(512, 1, 'external');
         }
       }
       onData(sheets);
@@ -3746,12 +3804,21 @@ export function subscribeMasterSubChain(
       callbacks.onSubSheets(sheets);
     };
 
+    const trackAdminPartiesSync = createSnapshotReadTracker();
     const unsubParties = onSnapshot(
       query(collection(db, 'agencies', agencyId, 'parties'), where('ownerUid', '==', queryUid)),
       (snap) => {
         if (!snap.metadata.fromCache) {
+          const { isInitialOrReconnect } = trackAdminPartiesSync(false);
           const changed = snap.docChanges().length;
-          if (changed > 0) recordFirestoreReadUnits(changed * 900, changed, 'agency');
+          const billedCount = isInitialOrReconnect ? Math.max(1, snap.docs.length) : changed;
+          if (billedCount > 0) {
+            recordFirestoreReadUnits(
+              billedCount * 900,
+              billedCount,
+              isInitialOrReconnect && changed === 0 ? 'external' : 'agency'
+            );
+          }
         }
         latestAgencyParties = snap.docs.map((d) => d.data() as CloudPartyDoc);
         emitFromAdmin();
@@ -3761,12 +3828,21 @@ export function subscribeMasterSubChain(
       }
     );
 
+    const trackAdminPrivatesSync = createSnapshotReadTracker();
     const unsubPrivates = onSnapshot(
       query(collection(db, 'agencies', agencyId, 'partyPrivate'), where('ownerUid', '==', queryUid)),
       (snap) => {
         if (!snap.metadata.fromCache) {
+          const { isInitialOrReconnect } = trackAdminPrivatesSync(false);
           const changed = snap.docChanges().length;
-          if (changed > 0) recordFirestoreReadUnits(changed * 750, changed, 'agency');
+          const billedCount = isInitialOrReconnect ? Math.max(1, snap.docs.length) : changed;
+          if (billedCount > 0) {
+            recordFirestoreReadUnits(
+              billedCount * 750,
+              billedCount,
+              isInitialOrReconnect && changed === 0 ? 'external' : 'agency'
+            );
+          }
         }
         callbacks.onSubPrivates(snap.docs.map((d) => d.data() as CloudPartyPrivateDoc));
       },
@@ -3775,18 +3851,33 @@ export function subscribeMasterSubChain(
       }
     );
 
+    const trackAdminSheetsSync = createSnapshotReadTracker();
     const unsubSheets = onSnapshot(
       query(collection(db, 'agencies', agencyId, 'sheets'), where('ownerUid', '==', queryUid)),
       (snap) => {
         if (!snap.metadata.fromCache) {
+          const { isInitialOrReconnect } = trackAdminSheetsSync(false);
           const changedDocs = snap.docChanges();
-          if (changedDocs.length > 0) {
+          if (isInitialOrReconnect && snap.docs.length > changedDocs.length) {
+            let approxBytes = 0;
+            for (const docSnap of snap.docs) {
+              const d = docSnap.data() as Partial<CloudPartySheetDoc>;
+              approxBytes += estimateSheetDocBytes(d.entries1PM, d.entries6PM, d.entries8PM, 900);
+            }
+            recordFirestoreReadUnits(
+              approxBytes,
+              snap.docs.length,
+              changedDocs.length === 0 ? 'external' : 'sheets'
+            );
+          } else if (changedDocs.length > 0) {
             let approxBytes = 0;
             for (const ch of changedDocs) {
               const d = ch.doc.data() as Partial<CloudPartySheetDoc>;
               approxBytes += estimateSheetDocBytes(d.entries1PM, d.entries6PM, d.entries8PM, 900);
             }
             recordFirestoreReadUnits(approxBytes, changedDocs.length, 'sheets');
+          } else if (isInitialOrReconnect) {
+            recordFirestoreReadUnits(512, 1, 'external');
           }
         }
         latestAgencySheets = snap.docs.map((d) => hydrateCloudSheetDoc(d.data() as CloudPartySheetDoc));
@@ -3886,6 +3977,8 @@ export function subscribeMasterSubChain(
       });
       if (snap.docs.length > 0) {
         recordFirestoreReadUnits(snap.docs.length * 600, snap.docs.length, 'agency');
+      } else {
+        recordFirestoreReadUnits(512, 1, 'agency');
       }
       privatesLoadedOnce = true;
       emitPrivates();
@@ -3910,6 +4003,7 @@ export function subscribeMasterSubChain(
 
   const attachDirectSheetListener = () => {
     if (unsubDirectSheets) return;
+    const trackDirectSheetsSync = createSnapshotReadTracker();
     unsubDirectSheets = onSnapshot(
       query(
         collection(db, 'agencies', agencyId, 'sheets'),
@@ -3917,14 +4011,28 @@ export function subscribeMasterSubChain(
       ),
       (snap) => {
         if (!snap.metadata.fromCache) {
+          const { isInitialOrReconnect } = trackDirectSheetsSync(false);
           const changed = snap.docChanges();
-          if (changed.length > 0) {
+          if (isInitialOrReconnect && snap.docs.length > changed.length) {
+            let bytes = 4096; // member rule lookup
+            for (const docSnap of snap.docs) {
+              const raw = docSnap.data() as Partial<CloudPartySheetDoc>;
+              bytes += estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900);
+            }
+            recordFirestoreReadUnits(
+              bytes,
+              snap.docs.length + 1,
+              changed.length === 0 ? 'external' : 'sheets'
+            );
+          } else if (changed.length > 0) {
             let bytes = 0;
             for (const ch of changed) {
               const raw = ch.doc.data() as Partial<CloudPartySheetDoc>;
               bytes += estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900);
             }
             recordFirestoreReadUnits(bytes, changed.length, 'sheets');
+          } else if (isInitialOrReconnect) {
+            recordFirestoreReadUnits(4096, 2, 'external');
           }
         }
         directSheetMap.clear();
@@ -3987,6 +4095,7 @@ export function subscribeMasterSubChain(
     if (deepListenersActive) return;
     deepListenersActive = true;
 
+    const trackDeepPartiesSync = createSnapshotReadTracker();
     unsubDeepParties = onSnapshot(
       query(
         collection(db, 'agencies', agencyId, 'parties'),
@@ -3994,9 +4103,15 @@ export function subscribeMasterSubChain(
       ),
       (snap) => {
         if (!snap.metadata.fromCache) {
+          const { isInitialOrReconnect } = trackDeepPartiesSync(false);
           const changed = snap.docChanges();
-          if (changed.length > 0) {
-            recordFirestoreReadUnits(changed.length * 800, changed.length, 'agency');
+          const billedCount = isInitialOrReconnect ? Math.max(1, snap.docs.length) : changed.length;
+          if (billedCount > 0) {
+            recordFirestoreReadUnits(
+              billedCount * 800 + (isInitialOrReconnect ? 4096 : 0),
+              billedCount + (isInitialOrReconnect ? 1 : 0),
+              isInitialOrReconnect && changed.length === 0 ? 'external' : 'agency'
+            );
           }
         }
         deepPartyMap.clear();
@@ -4012,6 +4127,7 @@ export function subscribeMasterSubChain(
       }
     );
 
+    const trackDeepSheetsSync = createSnapshotReadTracker();
     unsubDeepSheets = onSnapshot(
       query(
         collection(db, 'agencies', agencyId, 'sheets'),
@@ -4019,14 +4135,28 @@ export function subscribeMasterSubChain(
       ),
       (snap) => {
         if (!snap.metadata.fromCache) {
+          const { isInitialOrReconnect } = trackDeepSheetsSync(false);
           const changed = snap.docChanges();
-          if (changed.length > 0) {
+          if (isInitialOrReconnect && snap.docs.length > changed.length) {
+            let bytes = 4096; // member rule lookup
+            for (const docSnap of snap.docs) {
+              const raw = docSnap.data() as Partial<CloudPartySheetDoc>;
+              bytes += estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900);
+            }
+            recordFirestoreReadUnits(
+              bytes,
+              snap.docs.length + 1,
+              changed.length === 0 ? 'external' : 'sheets'
+            );
+          } else if (changed.length > 0) {
             let bytes = 0;
             for (const ch of changed) {
               const raw = ch.doc.data() as Partial<CloudPartySheetDoc>;
               bytes += estimateSheetDocBytes(raw.entries1PM, raw.entries6PM, raw.entries8PM, 900);
             }
             recordFirestoreReadUnits(bytes, changed.length, 'sheets');
+          } else if (isInitialOrReconnect) {
+            recordFirestoreReadUnits(4096, 2, 'external');
           }
         }
         deepSheetMap.clear();
@@ -4072,6 +4202,7 @@ export function subscribeMasterSubChain(
     }
   };
 
+  const trackDirectPartiesSync = createSnapshotReadTracker();
   const unsubDirectParties = onSnapshot(
     query(
       collection(db, 'agencies', agencyId, 'parties'),
@@ -4079,9 +4210,15 @@ export function subscribeMasterSubChain(
     ),
     (snap) => {
       if (!snap.metadata.fromCache) {
+        const { isInitialOrReconnect } = trackDirectPartiesSync(false);
         const changed = snap.docChanges();
-        if (changed.length > 0) {
-          recordFirestoreReadUnits(changed.length * 800, changed.length, 'agency');
+        const billedCount = isInitialOrReconnect ? Math.max(1, snap.docs.length) : changed.length;
+        if (billedCount > 0) {
+          recordFirestoreReadUnits(
+            billedCount * 800 + (isInitialOrReconnect ? 4096 : 0),
+            billedCount + (isInitialOrReconnect ? 1 : 0),
+            isInitialOrReconnect && changed.length === 0 ? 'external' : 'agency'
+          );
         }
       }
       directPartyMap.clear();
@@ -4834,6 +4971,7 @@ export function subscribePartyArchives(
     collection(db, 'agencies', agencyId, 'partyArchives'),
     where('partyId', '==', partyId)
   );
+  const trackArchiveSync = createSnapshotReadTracker();
   return onSnapshot(
     q,
     (snap) => {
@@ -4844,13 +4982,28 @@ export function subscribePartyArchives(
       }
       const nowMs = Date.now();
       const list: DaySnapshot[] = [];
-      let totalArchiveReadBytes = 0;
-      const changedDocs = snap.docChanges();
-      for (const ch of changedDocs) {
-        totalArchiveReadBytes += estimateFirestoreDocBytes(ch.doc.data(), 1024);
-      }
-      if (changedDocs.length > 0) {
-        recordFirestoreReadUnits(totalArchiveReadBytes, changedDocs.length, 'archives');
+      if (!snap.metadata.fromCache) {
+        const { isInitialOrReconnect } = trackArchiveSync(false);
+        const changedDocs = snap.docChanges();
+        if (isInitialOrReconnect && snap.docs.length > changedDocs.length) {
+          let totalBytes = 0;
+          for (const d of snap.docs) {
+            totalBytes += estimateFirestoreDocBytes(d.data(), 1024);
+          }
+          recordFirestoreReadUnits(
+            totalBytes,
+            snap.docs.length,
+            changedDocs.length === 0 ? 'external' : 'archives'
+          );
+        } else if (changedDocs.length > 0) {
+          let totalArchiveReadBytes = 0;
+          for (const ch of changedDocs) {
+            totalArchiveReadBytes += estimateFirestoreDocBytes(ch.doc.data(), 1024);
+          }
+          recordFirestoreReadUnits(totalArchiveReadBytes, changedDocs.length, 'archives');
+        } else if (isInitialOrReconnect) {
+          recordFirestoreReadUnits(512, 1, 'external');
+        }
       }
       for (const d of snap.docs) {
         const data = d.data() as CloudPartyArchiveDoc;
@@ -6625,6 +6778,8 @@ export async function savePublicAnnouncementCloud(
       cleanMessage.length +
       512;
     recordFirestoreWriteUnits(adBytes, 1, 'agency');
+    const unreportedAudience = getUnreportedAudienceCount();
+    recordFirestoreFanoutReads(adBytes, Math.min(unreportedAudience, 5), 'external', 1);
     writeCachedPublicAnnouncement(cleanAgencyId, result);
     return result;
   } catch (err) {
@@ -7872,12 +8027,21 @@ export function subscribeAdminAgents(
     collection(db, 'agencies', AGENCY_ID, 'agents'),
     where('ownerUid', '==', ownerUid)
   );
+  const trackAgentsSync = createSnapshotReadTracker();
   return onSnapshot(
     q,
     (snap) => {
       if (!snap.metadata.fromCache) {
+        const { isInitialOrReconnect } = trackAgentsSync(false);
         const changed = snap.docChanges().length;
-        if (changed > 0) recordFirestoreReadUnits(changed * 750, changed, 'agentSheets');
+        const billedCount = isInitialOrReconnect ? Math.max(1, snap.docs.length) : changed;
+        if (billedCount > 0) {
+          recordFirestoreReadUnits(
+            billedCount * 750,
+            billedCount,
+            isInitialOrReconnect && changed === 0 ? 'external' : 'agentSheets'
+          );
+        }
       }
       onData(snap.docs.map((d) => d.data() as CloudAgentDoc));
     },
@@ -7898,19 +8062,34 @@ export function subscribeAdminAgentSheets(
     collection(db, 'agencies', AGENCY_ID, 'agentSheets'),
     where('ownerUid', '==', ownerUid)
   );
+  const trackAgentSheetsSync = createSnapshotReadTracker();
   return onSnapshot(
     q,
     (snap) => {
       const sheets = snap.docs.map((d) => hydrateAgentSheetDoc(d.data() as CloudAgentSheetDoc));
       if (!snap.metadata.fromCache) {
+        const { isInitialOrReconnect } = trackAgentSheetsSync(false);
         const changedDocs = snap.docChanges();
-        if (changedDocs.length > 0) {
+        if (isInitialOrReconnect && snap.docs.length > changedDocs.length) {
+          let approxBytes = 0;
+          for (const docSnap of snap.docs) {
+            const d = docSnap.data() as Partial<CloudAgentSheetDoc>;
+            approxBytes += estimateSheetDocBytes(d.entries1PM, d.entries6PM, d.entries8PM, 900);
+          }
+          recordFirestoreReadUnits(
+            approxBytes,
+            snap.docs.length,
+            changedDocs.length === 0 ? 'external' : 'agentSheets'
+          );
+        } else if (changedDocs.length > 0) {
           let approxBytes = 0;
           for (const ch of changedDocs) {
             const d = ch.doc.data() as Partial<CloudAgentSheetDoc>;
             approxBytes += estimateSheetDocBytes(d.entries1PM, d.entries6PM, d.entries8PM, 900);
           }
           recordFirestoreReadUnits(approxBytes, changedDocs.length, 'agentSheets');
+        } else if (isInitialOrReconnect) {
+          recordFirestoreReadUnits(512, 1, 'external');
         }
       }
       onData(sheets);
@@ -8576,8 +8755,8 @@ export function startQuotaUsageReporter(params: {
 
     const readDelta = lastSentReads < 0 ? readUnits : Math.max(0, readUnits - lastSentReads);
     const writeDelta = lastSentWrites < 0 ? writeUnits : Math.max(0, writeUnits - lastSentWrites);
-    const minReadDelta = force ? 60 : 200;
-    const minWriteDelta = force ? 30 : 100;
+    const minReadDelta = force ? 15 : 60;
+    const minWriteDelta = force ? 10 : 30;
     if (lastSentReads >= 0 && readDelta < minReadDelta && writeDelta < minWriteDelta) {
       return;
     }
@@ -8656,7 +8835,7 @@ export function startQuotaUsageReporter(params: {
       }, delayMs);
     }
 
-    // 2. Frugal Firestore fallback backup schedule
+    // 2. Cross-URL Firestore fallback backup schedule (keeps Dev & Shared URLs in ~60-90s sync)
     if (lastSentReads >= 0 && readUnits === 0 && writeUnits === 0) return;
 
     const readDelta = lastSentReads < 0 ? readUnits : Math.max(0, readUnits - lastSentReads);
@@ -8664,11 +8843,11 @@ export function startQuotaUsageReporter(params: {
 
     let targetDelayMs: number | null = null;
     if (lastSentReads < 0) {
-      targetDelayMs = 20000;
-    } else if (readDelta >= 450 || writeDelta >= 200) {
-      targetDelayMs = Math.max(15000, 120000 - (Date.now() - lastSentAt));
-    } else if (readDelta >= 200 || writeDelta >= 100) {
-      targetDelayMs = Math.max(20000, 300000 - (Date.now() - lastSentAt));
+      targetDelayMs = 5000;
+    } else if (readDelta >= 150 || writeDelta >= 75) {
+      targetDelayMs = Math.max(10000, 45000 - (Date.now() - lastSentAt));
+    } else if (readDelta >= 60 || writeDelta >= 30) {
+      targetDelayMs = Math.max(15000, 90000 - (Date.now() - lastSentAt));
     }
 
     if (targetDelayMs === null || firestoreTimerId !== null) return;
@@ -8687,6 +8866,7 @@ export function startQuotaUsageReporter(params: {
     if (typeof document === 'undefined') return;
     if (document.visibilityState === 'hidden') {
       void flushRelayNow(false, true);
+      void flushFirestoreNow(true);
     } else if (document.visibilityState === 'visible') {
       void flushRelayNow(true, false);
       if (lastSentReads < 0) {
@@ -8856,6 +9036,10 @@ export interface AggregatedAgencyQuotaUsage {
   totalReadOps: number;
   totalWriteUnits: number;
   totalWriteOps: number;
+  trackedReadUnits: number;
+  trackedWriteUnits: number;
+  consoleOffsetReadUnits: number;
+  consoleOffsetWriteUnits: number;
   localReadUnits: number;
   localWriteUnits: number;
   remoteReadUnits: number;
@@ -8876,7 +9060,8 @@ export interface AggregatedAgencyQuotaUsage {
 export function aggregateAgencyQuotaUsage(
   localUsage: FirestoreDailyUsage,
   currentUid: string,
-  remoteReports: CloudQuotaUsageReport[]
+  remoteReports: CloudQuotaUsageReport[],
+  consoleCalibration?: { extraReadUnits?: number; extraWriteUnits?: number }
 ): AggregatedAgencyQuotaUsage {
   const { quotaDatePst } = getFirestoreQuotaResetInfo();
   const todayReports = (remoteReports || []).filter((r) => r.quotaDatePst === quotaDatePst);
@@ -8891,39 +9076,74 @@ export function aggregateAgencyQuotaUsage(
   const readsBySource: Partial<Record<FirestoreReadSource, number>> = {};
   const writesBySource: Partial<Record<FirestoreWriteSource, number>> = {};
 
-  const mergeSelfSourceMax = <K extends string>(
+  const reconcileAndAddSourceMap = <K extends string>(
     target: Partial<Record<K, number>>,
-    localMap: Partial<Record<K, number>> | undefined,
-    remoteMap: Partial<Record<K, number>> | undefined
+    rawMap: Partial<Record<K, number>> | undefined,
+    targetTotal: number,
+    fallbackKey: K
   ) => {
-    const keys = new Set<string>([
-      ...Object.keys(localMap || {}),
-      ...Object.keys(remoteMap || {}),
-    ]);
-    for (const k of keys) {
-      const val = Math.max(
-        Number((localMap as Record<string, number> | undefined)?.[k]) || 0,
-        Number((remoteMap as Record<string, number> | undefined)?.[k]) || 0
-      );
-      if (val > 0) target[k as K] = val;
-    }
-  };
+    const safeTotal = Math.max(0, Math.round(Number(targetTotal) || 0));
+    if (safeTotal <= 0) return;
 
-  const addSourceMap = <K extends string>(
-    target: Partial<Record<K, number>>,
-    src: Partial<Record<K, number>> | undefined
-  ) => {
-    if (!src) return;
-    for (const [k, v] of Object.entries(src)) {
-      const n = Math.max(0, Math.round(Number(v) || 0));
+    const entries: Array<[K, number]> = [];
+    let rawSum = 0;
+    if (rawMap) {
+      for (const [k, v] of Object.entries(rawMap)) {
+        const n = Math.max(0, Math.round(Number(v) || 0));
+        if (n > 0) {
+          entries.push([k as K, n]);
+          rawSum += n;
+        }
+      }
+    }
+
+    if (rawSum === 0) {
+      target[fallbackKey] = ((target[fallbackKey] as number | undefined) || 0) + safeTotal;
+      return;
+    }
+
+    if (rawSum <= safeTotal) {
+      for (const [k, n] of entries) {
+        target[k] = ((target[k] as number | undefined) || 0) + n;
+      }
+      const remainder = safeTotal - rawSum;
+      if (remainder > 0) {
+        target[fallbackKey] = ((target[fallbackKey] as number | undefined) || 0) + remainder;
+      }
+      return;
+    }
+
+    const ratio = safeTotal / rawSum;
+    let scaledSum = 0;
+    let largestIdx = 0;
+    const scaled: Array<[K, number]> = entries.map(([k, n], idx) => {
+      const val = Math.floor(n * ratio);
+      scaledSum += val;
+      if (n > entries[largestIdx][1]) largestIdx = idx;
+      return [k, val];
+    });
+    const diff = safeTotal - scaledSum;
+    if (diff !== 0 && scaled.length > 0) {
+      scaled[largestIdx][1] = Math.max(0, scaled[largestIdx][1] + diff);
+    }
+    for (const [k, n] of scaled) {
       if (n > 0) {
-        target[k as K] = ((target[k as K] as number | undefined) || 0) + n;
+        target[k] = ((target[k] as number | undefined) || 0) + n;
       }
     }
   };
 
-  mergeSelfSourceMax(readsBySource, localUsage.readsBySource, selfRemote?.readsBySource);
-  mergeSelfSourceMax(writesBySource, localUsage.bySource, selfRemote?.bySource);
+  const primarySelfReadsMap =
+    (localUsage.readUnits || 0) >= (selfRemote?.readUnits || 0)
+      ? localUsage.readsBySource || selfRemote?.readsBySource
+      : selfRemote?.readsBySource || localUsage.readsBySource;
+  const primarySelfWritesMap =
+    (localUsage.writeUnits || 0) >= (selfRemote?.writeUnits || 0)
+      ? localUsage.bySource || selfRemote?.bySource
+      : selfRemote?.bySource || localUsage.bySource;
+
+  reconcileAndAddSourceMap(readsBySource, primarySelfReadsMap, selfReadUnits, 'other');
+  reconcileAndAddSourceMap(writesBySource, primarySelfWritesMap, selfWriteUnits, 'other');
 
   const normalizeQuotaGroupKey = (
     role: 'admin' | 'master' | 'client' | 'agent',
@@ -8980,8 +9200,12 @@ export function aggregateAgencyQuotaUsage(
         remoteQuotaExhaustedReason = 'unknown';
       }
     }
-    addSourceMap(readsBySource, r.readsBySource);
-    addSourceMap(writesBySource, r.bySource);
+    const fallbackReadKey: FirestoreReadSource =
+      r.role === 'agent' ? 'agentSheets' : r.role === 'admin' ? 'other' : 'sheets';
+    const fallbackWriteKey: FirestoreWriteSource =
+      r.role === 'agent' ? 'agentSheets' : r.role === 'admin' ? 'other' : 'sheets';
+    reconcileAndAddSourceMap(readsBySource, r.readsBySource, r.readUnits, fallbackReadKey);
+    reconcileAndAddSourceMap(writesBySource, r.bySource, r.writeUnits, fallbackWriteKey);
     const cleanLabel = (r.label || r.role.toUpperCase()).trim() || r.role.toUpperCase();
     const groupKey = normalizeQuotaGroupKey(r.role, cleanLabel, r.partyId, r.uid);
     const existing = mergedMap.get(groupKey);
@@ -9020,6 +9244,21 @@ export function aggregateAgencyQuotaUsage(
     byRole[r.role].writeUnits += r.writeUnits;
   }
 
+  const consoleOffsetReadUnits = Math.max(
+    0,
+    Math.round(Number(consoleCalibration?.extraReadUnits) || 0)
+  );
+  const consoleOffsetWriteUnits = Math.max(
+    0,
+    Math.round(Number(consoleCalibration?.extraWriteUnits) || 0)
+  );
+  if (consoleOffsetReadUnits > 0) {
+    readsBySource.external = (readsBySource.external || 0) + consoleOffsetReadUnits;
+  }
+  if (consoleOffsetWriteUnits > 0) {
+    writesBySource.other = (writesBySource.other || 0) + consoleOffsetWriteUnits;
+  }
+
   const devices = Array.from(mergedMap.values());
   devices.sort((a, b) => {
     if (b.readUnits !== a.readUnits) return b.readUnits - a.readUnits;
@@ -9027,11 +9266,18 @@ export function aggregateAgencyQuotaUsage(
     return b.updatedAtMs - a.updatedAtMs;
   });
 
+  const trackedReadUnits = selfReadUnits + remoteReadUnits;
+  const trackedWriteUnits = selfWriteUnits + remoteWriteUnits;
+
   return {
-    totalReadUnits: selfReadUnits + remoteReadUnits,
+    totalReadUnits: trackedReadUnits + consoleOffsetReadUnits,
     totalReadOps,
-    totalWriteUnits: selfWriteUnits + remoteWriteUnits,
+    totalWriteUnits: trackedWriteUnits + consoleOffsetWriteUnits,
     totalWriteOps,
+    trackedReadUnits,
+    trackedWriteUnits,
+    consoleOffsetReadUnits,
+    consoleOffsetWriteUnits,
     localReadUnits: selfReadUnits,
     localWriteUnits: selfWriteUnits,
     remoteReadUnits,
