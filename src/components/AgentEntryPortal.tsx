@@ -62,6 +62,11 @@ import {
   SessionId,
   TicketEntryRow,
 } from '../types/ledger';
+import {
+  getAgentSessionLockStatus,
+  getIstClockParts,
+  type SessionLockStatus,
+} from '../utils/sessionLock';
 import { AppSounds } from '../utils/sound';
 import { applyDocumentTheme } from '../utils/theme';
 import { AnnouncementBanner } from './AnnouncementBanner';
@@ -364,6 +369,29 @@ export function AgentEntryPortal({
 
   const recordedAppOpenForRef = useRef<string>('');
   const lastLoadedAgentKeyRef = useRef<string>('');
+
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const effectiveBillingDate = agency?.date || entriesDateRef.current || getIstClockParts(new Date(nowTick)).isoDate;
+  const sessionLockMap = useMemo<Record<SessionId, SessionLockStatus>>(() => {
+    const now = new Date(nowTick);
+    return {
+      '1PM': getAgentSessionLockStatus('1PM', effectiveBillingDate, now),
+      '6PM': getAgentSessionLockStatus('6PM', effectiveBillingDate, now),
+      '8PM': getAgentSessionLockStatus('8PM', effectiveBillingDate, now),
+    };
+  }, [effectiveBillingDate, nowTick]);
+
+  const isSessionEditLocked = useCallback(
+    (sid: SessionId): boolean => !adminPreviewMode && sessionLockMap[sid].isLocked,
+    [adminPreviewMode, sessionLockMap]
+  );
 
   // Apply Agency theme cleanly whenever agency doc updates
   useEffect(() => {
@@ -1617,6 +1645,7 @@ export function AgentEntryPortal({
     rawNextRows: TicketEntryRow[],
     instantDiscrete = false
   ) => {
+    if (isSessionEditLocked(sessionId)) return;
     const agencyDate = agencyRef.current?.date || '';
     const localDate = entriesDateRef.current;
     // If Agency already rolled to a new date while old rows were still in state, wipe the other sessions too!
@@ -1675,12 +1704,14 @@ export function AgentEntryPortal({
     rowId: string,
     patch: Partial<TicketEntryRow>
   ) => {
+    if (isSessionEditLocked(sessionId)) return;
     const prevRows = latestEntriesRef.current[sessionId];
     const updated = prevRows.map((r) => (r.id === rowId ? { ...r, ...patch } : r));
     commitSessionRows(sessionId, updated, false);
   };
 
   const handleDeleteSessionRow = (sessionId: SessionId, rowId: string) => {
+    if (isSessionEditLocked(sessionId)) return;
     const prevRows = latestEntriesRef.current[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     commitSessionRows(
@@ -1691,6 +1722,7 @@ export function AgentEntryPortal({
   };
 
   const handleDeleteSessionRows = (sessionId: SessionId, rowIds: string[]) => {
+    if (isSessionEditLocked(sessionId)) return;
     if (rowIds.length === 0) return;
     const idSet = new Set(rowIds);
     const prevRows = latestEntriesRef.current[sessionId];
@@ -1709,6 +1741,7 @@ export function AgentEntryPortal({
       fields: Array<'name' | 'item' | 'start' | 'end' | 'qtyOverride'>;
     }>
   ) => {
+    if (isSessionEditLocked(sessionId)) return;
     if (targets.length === 0) return;
     const map = new Map(targets.map((t) => [t.rowId, new Set(t.fields)]));
     const prevRows = latestEntriesRef.current[sessionId];
@@ -1735,6 +1768,7 @@ export function AgentEntryPortal({
     sessionId: SessionId,
     patches: Array<{ rowId: string; patch: Partial<TicketEntryRow> }>
   ) => {
+    if (isSessionEditLocked(sessionId)) return;
     if (patches.length === 0) return;
     const map = new Map(patches.map((p) => [p.rowId, p.patch]));
     const prevRows = latestEntriesRef.current[sessionId];
@@ -1748,6 +1782,7 @@ export function AgentEntryPortal({
   };
 
   const handleAddRows = (sessionId: SessionId, count: number) => {
+    if (isSessionEditLocked(sessionId)) return;
     const prevRows = latestEntriesRef.current[sessionId];
     commitSessionRows(sessionId, [...prevRows, ...createBlankRows(count)], false);
   };
@@ -1756,6 +1791,7 @@ export function AgentEntryPortal({
     sessionId: SessionId,
     entry: Omit<TicketEntryRow, 'id'>
   ) => {
+    if (isSessionEditLocked(sessionId)) return;
     const prevRows = latestEntriesRef.current[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     const newRow: TicketEntryRow = {
@@ -1770,6 +1806,7 @@ export function AgentEntryPortal({
     newEntries: Array<Omit<TicketEntryRow, 'id'>>,
     targetRowId?: string
   ) => {
+    if (isSessionEditLocked(sessionId)) return;
     if (newEntries.length === 0) return;
     const prevRows = latestEntriesRef.current[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
@@ -1803,6 +1840,7 @@ export function AgentEntryPortal({
   };
 
   const handleClearSession = (sessionId: SessionId) => {
+    if (isSessionEditLocked(sessionId)) return;
     const prevRows = latestEntriesRef.current[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     setRecentlyPastedIds((prev) => ({ ...prev, [sessionId]: [] }));
@@ -1810,6 +1848,7 @@ export function AgentEntryPortal({
   };
 
   const handleUndo = (sessionId: SessionId) => {
+    if (isSessionEditLocked(sessionId)) return;
     const hist = sessionHistory[sessionId];
     if (hist.undo.length === 0) return;
     const prevSnap = hist.undo[hist.undo.length - 1];
@@ -1825,6 +1864,7 @@ export function AgentEntryPortal({
   };
 
   const handleRedo = (sessionId: SessionId) => {
+    if (isSessionEditLocked(sessionId)) return;
     const hist = sessionHistory[sessionId];
     if (hist.redo.length === 0) return;
     const nextSnap = hist.redo[hist.redo.length - 1];
@@ -2193,6 +2233,7 @@ export function AgentEntryPortal({
             </button>
             {AGENT_SESSION_TABS.map((tab) => {
               const isActive = activeTab === tab.id;
+              const locked = isSessionEditLocked(tab.id);
               return (
                 <button
                   key={tab.id}
@@ -2207,7 +2248,11 @@ export function AgentEntryPortal({
                       : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10'
                   }`}
                 >
-                  <Clock className="w-3.5 h-3.5" />
+                  {locked ? (
+                    <Lock className={`w-3.5 h-3.5 ${isActive ? 'text-rose-200' : 'text-rose-500'}`} />
+                  ) : (
+                    <Clock className="w-3.5 h-3.5" />
+                  )}
                   <span>{tab.label}</span>
                   <span
                     className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono-tabular ${
@@ -2553,16 +2598,74 @@ export function AgentEntryPortal({
                 onPreviewMessage={() => {}}
                 hideLimitDispatch={true}
                 teamExistingRows={teamPreviewRows}
-                lockNotice={
-                  <div className="bg-emerald-50/90 dark:bg-emerald-500/12 border border-emerald-200 dark:border-emerald-400/35 text-emerald-950 dark:text-emerald-100 rounded-2xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-bold">
-                      Entry Only ({activeSession}) · Aapki copy/paste ki hui entries direct Main Admin sheet me live add hoti hain.
-                    </span>
-                    <span className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
-                      Real-Time Sync ON
-                    </span>
-                  </div>
-                }
+                readOnly={isSessionEditLocked(activeSession)}
+                lockNotice={(() => {
+                  const st = sessionLockMap[activeSession];
+                  if (adminPreviewMode) {
+                    return (
+                      <div className="bg-amber-50 border border-amber-200 text-amber-950 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="inline-flex items-center gap-1.5 font-extrabold">
+                          <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                          <span>
+                            Share Admin Cutoff: {st.cutoffLabel} IST{' '}
+                            {st.isLocked ? '(Share Admin ke liye band)' : `(${st.remainingLabel})`}
+                          </span>
+                        </span>
+                        <span className="text-[11px] font-bold text-amber-800">
+                          Admin Preview — Editing Unlocked
+                        </span>
+                      </div>
+                    );
+                  }
+                  if (st.isLocked) {
+                    return (
+                      <div className="bg-rose-50 border border-rose-200 text-rose-950 rounded-2xl px-3.5 py-3 flex items-start gap-2.5 shadow-xs">
+                        <span className="w-8 h-8 rounded-xl bg-rose-100 border border-rose-200 text-rose-700 flex items-center justify-center shrink-0 mt-0.5">
+                          <Lock className="w-4 h-4" />
+                        </span>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-xs sm:text-sm font-black text-rose-900">
+                            {`${activeSession} Edit Band Ho Gaya (${st.cutoffLabel} IST Cutoff)`}
+                          </div>
+                          <p className="text-[11px] font-semibold text-rose-800/90 leading-snug">
+                            {`${activeSession} session ka time (${st.cutoffLabel}) khatam ho gaya hai. Ab entry/edit band hai — sirf View aur Copy allowed hai.`}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div
+                      className={`rounded-2xl px-3.5 py-2.5 border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                        st.isClosingSoon
+                          ? 'bg-amber-50 border-amber-200 text-amber-950'
+                          : 'bg-emerald-50/90 dark:bg-emerald-500/12 border-emerald-200 dark:border-emerald-400/35 text-emerald-950 dark:text-emerald-100'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1.5 font-extrabold">
+                        <Clock
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            st.isClosingSoon
+                              ? 'text-amber-700'
+                              : 'text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        />
+                        <span>
+                          {activeSession} Entry Open · Cutoff {st.cutoffLabel} IST
+                        </span>
+                      </span>
+                      <span
+                        className={`font-mono-tabular font-black text-[11px] px-2 py-0.5 rounded-lg ${
+                          st.isClosingSoon
+                            ? 'bg-amber-200/80 text-amber-950'
+                            : 'bg-emerald-100 dark:bg-emerald-500/25 text-emerald-900 dark:text-emerald-100'
+                        }`}
+                      >
+                        {st.remainingLabel}
+                      </span>
+                    </div>
+                  );
+                })()}
               />
             </>
           )}
@@ -2594,6 +2697,7 @@ export function AgentEntryPortal({
           </button>
           {AGENT_SESSION_TABS.map((tab) => {
             const isActive = activeTab === tab.id;
+            const locked = isSessionEditLocked(tab.id);
             return (
               <button
                 key={tab.id}
@@ -2609,7 +2713,11 @@ export function AgentEntryPortal({
                 }`}
               >
                 <div className="flex items-center gap-1">
-                  <Clock className="w-3.5 h-3.5" />
+                  {locked ? (
+                    <Lock className={`w-3.5 h-3.5 ${isActive ? 'text-rose-200' : 'text-rose-500'}`} />
+                  ) : (
+                    <Clock className="w-3.5 h-3.5" />
+                  )}
                   <span className="text-xs font-extrabold">{tab.shortLabel}</span>
                   <span
                     className={`px-1 rounded text-[10px] font-mono-tabular font-bold ${

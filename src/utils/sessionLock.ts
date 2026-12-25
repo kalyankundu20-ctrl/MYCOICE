@@ -32,6 +32,30 @@ export const SELLER_SESSION_CUTOFFS: Record<SessionId, SessionCutoffConfig> = {
   },
 };
 
+export const AGENT_SESSION_CUTOFFS: Record<SessionId, SessionCutoffConfig> = {
+  '1PM': {
+    sessionId: '1PM',
+    hour: 13,
+    minute: 0,
+    totalMinutes: 13 * 60, // 780
+    cutoffLabel: '1:00 PM',
+  },
+  '6PM': {
+    sessionId: '6PM',
+    hour: 18,
+    minute: 0,
+    totalMinutes: 18 * 60, // 1080
+    cutoffLabel: '6:00 PM',
+  },
+  '8PM': {
+    sessionId: '8PM',
+    hour: 20,
+    minute: 0,
+    totalMinutes: 20 * 60, // 1200
+    cutoffLabel: '8:00 PM',
+  },
+};
+
 export interface IstClockParts {
   isoDate: string;
   hour: number;
@@ -116,12 +140,13 @@ export interface SessionLockStatus {
   todayIstDate: string;
 }
 
-export function getSellerSessionLockStatus(
+function getSessionLockStatusForCutoffs(
   sessionId: SessionId,
   billingDate: string,
+  cutoffs: Record<SessionId, SessionCutoffConfig>,
   now: Date = new Date()
 ): SessionLockStatus {
-  const cutoff = SELLER_SESSION_CUTOFFS[sessionId];
+  const cutoff = cutoffs[sessionId];
   const ist = getIstClockParts(now);
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(billingDate) ? billingDate : ist.isoDate;
 
@@ -139,9 +164,9 @@ export function getSellerSessionLockStatus(
     };
   }
 
-  // Strictly follow exact IST cutoff times (1PM: 12:55 PM, 6PM: 5:55 PM, 8PM: 7:55 PM).
+  // Strictly follow exact IST cutoff times for the given role.
   // Never blanket-lock all 3 sessions just because agency.date has not rolled over yet —
-  // during 1PM work (before 12:55 PM) all 3 are unlocked; after 12:55 PM, 6PM & 8PM stay unlocked until their own cutoffs.
+  // each session stays unlocked until its own cutoff passes.
   const cutoffSeconds = cutoff.totalMinutes * 60;
   const remainingSeconds = cutoffSeconds - ist.totalSeconds;
 
@@ -176,4 +201,20 @@ export function getSellerSessionLockStatus(
     istTimeLabel: ist.timeLabel,
     todayIstDate: ist.isoDate,
   };
+}
+
+export function getSellerSessionLockStatus(
+  sessionId: SessionId,
+  billingDate: string,
+  now: Date = new Date()
+): SessionLockStatus {
+  return getSessionLockStatusForCutoffs(sessionId, billingDate, SELLER_SESSION_CUTOFFS, now);
+}
+
+export function getAgentSessionLockStatus(
+  sessionId: SessionId,
+  billingDate: string,
+  now: Date = new Date()
+): SessionLockStatus {
+  return getSessionLockStatusForCutoffs(sessionId, billingDate, AGENT_SESSION_CUTOFFS, now);
 }
