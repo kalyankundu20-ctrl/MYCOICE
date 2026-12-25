@@ -2608,6 +2608,7 @@ export function AgentEntryPortal({
                 hideLimitDispatch={true}
                 teamExistingRows={teamPreviewRows}
                 readOnly={isSessionEditLocked(activeSession)}
+                allowReadOnlyRangeDrag={true}
                 lockNotice={(() => {
                   const st = sessionLockMap[activeSession];
                   if (adminPreviewMode) {

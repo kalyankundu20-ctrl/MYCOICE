@@ -319,6 +319,7 @@ interface VirtualSheetRowProps {
   sessionId: SessionId;
   sessionDefaultItem: string;
   readOnly: boolean;
+  allowReadOnlyRangeDrag?: boolean;
   commitDelayMs: number;
   isRowSelected: boolean;
   isPastedRow: boolean;
@@ -333,6 +334,7 @@ interface VirtualSheetRowProps {
   onCellTouchStart: (visibleIdx: number, colIdx: number, e: React.TouchEvent<HTMLTableCellElement>) => void;
   onCellMouseDown: (visibleIdx: number, colIdx: number, e: React.MouseEvent<HTMLTableCellElement>) => void;
   onCellFocus: (visibleIdx: number, colIdx: number) => void;
+  onReadOnlyCellTap: (visibleIdx: number, colIdx: number) => void;
   onUpdateRow: (rowId: string, patch: Partial<TicketEntryRow>) => void;
   onSmartPaste: (e: React.ClipboardEvent<HTMLInputElement>, rowId: string) => void;
   onFocusField: (selector: string) => void;
@@ -346,6 +348,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
   sessionId,
   sessionDefaultItem,
   readOnly,
+  allowReadOnlyRangeDrag = false,
   commitDelayMs,
   isRowSelected,
   isPastedRow,
@@ -360,6 +363,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
   onCellTouchStart,
   onCellMouseDown,
   onCellFocus,
+  onReadOnlyCellTap,
   onUpdateRow,
   onSmartPaste,
   onFocusField,
@@ -367,6 +371,12 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
   onRequestDeleteRow,
 }: VirtualSheetRowProps) {
   const isAutofilled = row.name.trim() === '' && row.resolvedName !== '';
+  const enableReadOnlyDrag = readOnly && allowReadOnlyRangeDrag;
+  const readOnlyCellDragStyle = enableReadOnlyDrag
+    ? ({ WebkitTouchCallout: 'none', WebkitUserSelect: 'none' } as React.CSSProperties)
+    : undefined;
+  const readOnlyCellDragClass = enableReadOnlyDrag ? 'select-none cursor-cell' : '';
+  const readOnlyInputBlockClass = enableReadOnlyDrag ? 'pointer-events-none select-none' : '';
   const pastedQtyClass = !isPastedRow
     ? 'border-r border-slate-200/70 dark:border-slate-700/55'
     : [
@@ -429,7 +439,9 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
         data-cell-col={0}
         onTouchStart={(e) => onCellTouchStart(visibleIdx, 0, e)}
         onMouseDown={(e) => onCellMouseDown(visibleIdx, 0, e)}
-        className="relative p-0.5 sm:px-1.5 sm:py-1 border-r border-slate-200/70 dark:border-slate-700/55 align-middle"
+        onClick={enableReadOnlyDrag ? () => onReadOnlyCellTap(visibleIdx, 0) : undefined}
+        style={readOnlyCellDragStyle}
+        className={`relative p-0.5 sm:px-1.5 sm:py-1 border-r border-slate-200/70 dark:border-slate-700/55 align-middle ${readOnlyCellDragClass}`}
       >
         <div className="relative min-h-[34px] sm:min-h-[36px] flex items-center overflow-hidden">
           {(() => {
@@ -483,7 +495,9 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
         data-cell-col={1}
         onTouchStart={(e) => onCellTouchStart(visibleIdx, 1, e)}
         onMouseDown={(e) => onCellMouseDown(visibleIdx, 1, e)}
-        className="relative p-0 sm:px-1 sm:py-1 border-r border-slate-200/70 dark:border-slate-700/55"
+        onClick={enableReadOnlyDrag ? () => onReadOnlyCellTap(visibleIdx, 1) : undefined}
+        style={readOnlyCellDragStyle}
+        className={`relative p-0 sm:px-1 sm:py-1 border-r border-slate-200/70 dark:border-slate-700/55 ${readOnlyCellDragClass}`}
       >
         <div className="ios-compact-wrap">
           <FastCellInput
@@ -516,7 +530,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
               }
             }}
             onPaste={(e) => onSmartPaste(e, row.id)}
-            className="ios-compact-input w-full px-0 sm:px-1 py-1.5 sm:py-2 text-center text-xs sm:text-sm font-bold font-mono-tabular uppercase text-slate-800 dark:text-teal-200 placeholder:text-slate-300 dark:placeholder:text-slate-600 bg-transparent focus:bg-blue-50/70 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90"
+            className={`ios-compact-input w-full px-0 sm:px-1 py-1.5 sm:py-2 text-center text-xs sm:text-sm font-bold font-mono-tabular uppercase text-slate-800 dark:text-teal-200 placeholder:text-slate-300 dark:placeholder:text-slate-600 bg-transparent focus:bg-blue-50/70 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90 ${readOnlyInputBlockClass}`}
           />
         </div>
       </td>
@@ -526,7 +540,9 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
         data-cell-col={2}
         onTouchStart={(e) => onCellTouchStart(visibleIdx, 2, e)}
         onMouseDown={(e) => onCellMouseDown(visibleIdx, 2, e)}
-        className="relative p-0 sm:px-1 sm:py-1 border-r border-slate-200/70 dark:border-slate-700/55"
+        onClick={enableReadOnlyDrag ? () => onReadOnlyCellTap(visibleIdx, 2) : undefined}
+        style={readOnlyCellDragStyle}
+        className={`relative p-0 sm:px-1 sm:py-1 border-r border-slate-200/70 dark:border-slate-700/55 ${readOnlyCellDragClass}`}
       >
         <div className="ios-compact-wrap">
           <FastCellInput
@@ -557,7 +573,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
                 onFocusField(`input[data-row-field="table-end-${row.id}"]`);
               }
             }}
-            className="ios-compact-input w-full px-0.5 sm:px-1 py-1.5 sm:py-2 text-center text-xs sm:text-sm font-bold font-mono-tabular text-slate-900 dark:text-white placeholder:text-slate-300 dark:placeholder:text-slate-600 bg-transparent focus:bg-slate-50 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90"
+            className={`ios-compact-input w-full px-0.5 sm:px-1 py-1.5 sm:py-2 text-center text-xs sm:text-sm font-bold font-mono-tabular text-slate-900 dark:text-white placeholder:text-slate-300 dark:placeholder:text-slate-600 bg-transparent focus:bg-slate-50 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90 ${readOnlyInputBlockClass}`}
           />
         </div>
       </td>
@@ -567,7 +583,9 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
         data-cell-col={3}
         onTouchStart={(e) => onCellTouchStart(visibleIdx, 3, e)}
         onMouseDown={(e) => onCellMouseDown(visibleIdx, 3, e)}
-        className="relative p-0 sm:px-1 sm:py-1 border-r border-slate-200/70 dark:border-slate-700/55"
+        onClick={enableReadOnlyDrag ? () => onReadOnlyCellTap(visibleIdx, 3) : undefined}
+        style={readOnlyCellDragStyle}
+        className={`relative p-0 sm:px-1 sm:py-1 border-r border-slate-200/70 dark:border-slate-700/55 ${readOnlyCellDragClass}`}
       >
         <div className="ios-compact-wrap">
           <FastCellInput
@@ -594,7 +612,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
                 onFocusField(`input[data-row-field="table-start-${nextVisibleRowId}"]`);
               }
             }}
-            className="ios-compact-input w-full px-0.5 sm:px-1 py-1.5 sm:py-2 text-center text-xs sm:text-sm font-bold font-mono-tabular text-slate-900 dark:text-slate-100 placeholder:text-slate-300 dark:placeholder:text-slate-500 bg-transparent focus:bg-slate-50 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90"
+            className={`ios-compact-input w-full px-0.5 sm:px-1 py-1.5 sm:py-2 text-center text-xs sm:text-sm font-bold font-mono-tabular text-slate-900 dark:text-slate-100 placeholder:text-slate-300 dark:placeholder:text-slate-500 bg-transparent focus:bg-slate-50 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90 ${readOnlyInputBlockClass}`}
           />
         </div>
       </td>
@@ -604,7 +622,9 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
         data-cell-col={4}
         onTouchStart={(e) => onCellTouchStart(visibleIdx, 4, e)}
         onMouseDown={(e) => onCellMouseDown(visibleIdx, 4, e)}
-        className={`relative p-0 sm:px-1 sm:py-1 ${pastedQtyClass}`}
+        onClick={enableReadOnlyDrag ? () => onReadOnlyCellTap(visibleIdx, 4) : undefined}
+        style={readOnlyCellDragStyle}
+        className={`relative p-0 sm:px-1 sm:py-1 ${pastedQtyClass} ${readOnlyCellDragClass}`}
       >
         <div className="ios-compact-wrap">
           <FastCellInput
@@ -618,7 +638,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
             transform={qtyNumericTransform}
             onFocus={() => onCellFocus(visibleIdx, 4)}
             onCommit={(nextVal) => onUpdateRow(row.id, { qtyOverride: nextVal })}
-            className="ios-compact-input w-full px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center text-xs sm:text-sm font-bold font-mono-tabular text-slate-950 dark:text-cyan-200 placeholder:text-slate-400 dark:placeholder:text-slate-600 bg-transparent focus:bg-blue-50/70 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90"
+            className={`ios-compact-input w-full px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center text-xs sm:text-sm font-bold font-mono-tabular text-slate-950 dark:text-cyan-200 placeholder:text-slate-400 dark:placeholder:text-slate-600 bg-transparent focus:bg-blue-50/70 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90 ${readOnlyInputBlockClass}`}
           />
         </div>
       </td>
@@ -746,6 +766,7 @@ interface SessionSheetViewProps {
   lockedPartyName?: string;
   hideLimitDispatch?: boolean;
   readOnly?: boolean;
+  allowReadOnlyRangeDrag?: boolean;
   lockNotice?: ReactNode;
   teamExistingRows?: TeamPreviewEntryLike[];
   highlightMasterPortalRows?: boolean;
@@ -799,6 +820,7 @@ export const SessionSheetView = memo(function SessionSheetView({
   lockedPartyName,
   hideLimitDispatch = false,
   readOnly = false,
+  allowReadOnlyRangeDrag = false,
   lockNotice,
   teamExistingRows,
   highlightMasterPortalRows = false,
@@ -1368,6 +1390,7 @@ export const SessionSheetView = memo(function SessionSheetView({
   }, []);
 
   const handleRequestDeleteSingleRow = useCallback((row: ComputedTicketRow) => {
+    if (readOnly) return;
     const labelParts = [
       row.resolvedName || row.name || 'Blank row',
       row.item || '',
@@ -1380,13 +1403,14 @@ export const SessionSheetView = memo(function SessionSheetView({
       rowIds: [row.id],
       summary: labelParts.join(' · '),
     });
-  }, []);
+  }, [readOnly]);
 
   const handleCellInputFocusStable = useCallback((visibleIdx: number, colIdx: number) => {
     if (
       suppressFocusAnchorRef.current ||
       isHandleDraggingRef.current ||
-      isMouseDraggingRef.current
+      isMouseDraggingRef.current ||
+      performance.now() - longPressActivatedAtRef.current < 450
     ) {
       return;
     }
@@ -1399,6 +1423,15 @@ export const SessionSheetView = memo(function SessionSheetView({
     setRangeAnchor(coord);
     setRangeFocus(coord);
   }, []);
+
+  const handleReadOnlyCellTapStable = useCallback(
+    (visibleIdx: number, colIdx: number) => {
+      // Desktop mouse drag/select is already handled by onMouseDown; handle touch taps only here
+      if (performance.now() - lastTouchInteractionAtRef.current > 650) return;
+      handleCellInputFocusStable(visibleIdx, colIdx);
+    },
+    [handleCellInputFocusStable]
+  );
 
   const handleCellTouchStartStable = useCallback(
     (visibleIdx: number, colIdx: number, e: React.TouchEvent<HTMLTableCellElement>) => {
@@ -4712,6 +4745,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                             sessionId={sessionId}
                             sessionDefaultItem={sessionDefaultItem}
                             readOnly={readOnly}
+                            allowReadOnlyRangeDrag={allowReadOnlyRangeDrag}
                             commitDelayMs={commitDelayMs}
                             isRowSelected={selectedRowIds.has(row.id)}
                             isPastedRow={isPastedRow}
@@ -4726,6 +4760,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                             onCellTouchStart={handleCellTouchStartStable}
                             onCellMouseDown={handleCellMouseDownStable}
                             onCellFocus={handleCellInputFocusStable}
+                            onReadOnlyCellTap={handleReadOnlyCellTapStable}
                             onUpdateRow={onUpdateRowStable}
                             onSmartPaste={handleSmartCellPasteStable}
                             onFocusField={focusFieldStable}
