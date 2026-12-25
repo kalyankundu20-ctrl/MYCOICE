@@ -3641,42 +3641,50 @@ export function SellerPortalApp({
                     </div>
                   </div>
 
-                  <div className="p-3 sm:p-4 space-y-2 font-mono-tabular">
+                  <div className="p-3 sm:p-4 space-y-2.5 font-mono-tabular">
                     {/* Row 1: Time-Wise Sold + Total Sold */}
                     <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
-                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-amber-400/25 rounded-xl p-2 sm:p-2.5 text-center flex flex-col items-center justify-center">
-                        <div className="font-sans text-[10px] font-bold text-amber-800 dark:text-amber-300">1PM (MOR)</div>
-                        <div className="text-sm sm:text-base font-black text-slate-950 dark:text-white mt-0.5">
+                      <div className="kk-brand-gradient border border-amber-300/35 rounded-xl p-2 sm:p-2.5 text-center flex flex-col items-center justify-center shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+                        <div className="font-sans text-[9.5px] sm:text-[10.5px] font-bold tracking-wide text-amber-300 whitespace-nowrap">
+                          1PM (MOR)
+                        </div>
+                        <div className="text-[15px] sm:text-lg font-extrabold text-white mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
                           {formatINR(myBill.mor)}
                         </div>
-                        <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        <div className="text-[10px] font-bold text-emerald-300 mt-0.5 leading-none">
                           {formatINR(myBill.amt1pm)}
                         </div>
                       </div>
-                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-sky-400/25 rounded-xl p-2 sm:p-2.5 text-center flex flex-col items-center justify-center">
-                        <div className="font-sans text-[10px] font-bold text-sky-800 dark:text-sky-300">6PM (DAY)</div>
-                        <div className="text-sm sm:text-base font-black text-slate-950 dark:text-white mt-0.5">
+                      <div className="kk-brand-gradient border border-sky-300/35 rounded-xl p-2 sm:p-2.5 text-center flex flex-col items-center justify-center shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+                        <div className="font-sans text-[9.5px] sm:text-[10.5px] font-bold tracking-wide text-sky-300 whitespace-nowrap">
+                          6PM (DAY)
+                        </div>
+                        <div className="text-[15px] sm:text-lg font-extrabold text-white mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
                           {formatINR(myBill.day)}
                         </div>
-                        <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        <div className="text-[10px] font-bold text-emerald-300 mt-0.5 leading-none">
                           {formatINR(myBill.amt6pm)}
                         </div>
                       </div>
-                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-violet-400/25 rounded-xl p-2 sm:p-2.5 text-center flex flex-col items-center justify-center">
-                        <div className="font-sans text-[10px] font-bold text-violet-800 dark:text-violet-300">8PM (EVE)</div>
-                        <div className="text-sm sm:text-base font-black text-slate-950 dark:text-white mt-0.5">
+                      <div className="kk-brand-gradient border border-violet-300/35 rounded-xl p-2 sm:p-2.5 text-center flex flex-col items-center justify-center shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+                        <div className="font-sans text-[9.5px] sm:text-[10.5px] font-bold tracking-wide text-violet-300 whitespace-nowrap">
+                          8PM (EVE)
+                        </div>
+                        <div className="text-[15px] sm:text-lg font-extrabold text-white mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
                           {formatINR(myBill.eve)}
                         </div>
-                        <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        <div className="text-[10px] font-bold text-emerald-300 mt-0.5 leading-none">
                           {formatINR(myBill.amt8pm)}
                         </div>
                       </div>
-                      <div className="bg-indigo-50/80 dark:bg-teal-500/15 border border-indigo-200/80 dark:border-teal-400/35 rounded-xl p-2 sm:p-2.5 text-center flex flex-col items-center justify-center">
-                        <div className="font-sans text-[10px] font-bold text-[var(--kk-brand)] dark:text-teal-200">SOLD</div>
-                        <div className="text-sm sm:text-base font-black text-[var(--kk-brand)] dark:text-white mt-0.5">
+                      <div className="kk-brand-gradient border border-teal-300/50 rounded-xl p-2 sm:p-2.5 text-center flex flex-col items-center justify-center shadow-[0_3px_10px_-3px_rgba(11,30,71,0.42)] overflow-hidden">
+                        <div className="font-sans text-[9.5px] sm:text-[10.5px] font-bold tracking-wide text-teal-200 whitespace-nowrap">
+                          SOLD
+                        </div>
+                        <div className="text-[15px] sm:text-lg font-extrabold text-[#34F5C5] mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
                           {formatINR(myBill.sold)}
                         </div>
-                        <div className="text-[10px] font-semibold text-slate-600 dark:text-teal-200/90">
+                        <div className="text-[10px] font-bold text-sky-200 mt-0.5 leading-none">
                           {formatINR(myBill.bill)}
                         </div>
                       </div>
@@ -3684,42 +3692,52 @@ export function SellerPortalApp({
 
                     {/* Row 2: Prize, Fresh, Joma, Due, Total */}
                     <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2">
-                      <div className="bg-emerald-50/60 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-400/30 rounded-xl p-2.5 text-center flex flex-col items-center justify-center">
-                        <div className="font-sans text-[10px] font-bold text-emerald-800 dark:text-emerald-300">PRIZE (−)</div>
-                        <div className="text-sm sm:text-base font-black text-emerald-800 dark:text-emerald-200 mt-0.5">
+                      <div className="kk-brand-gradient border border-emerald-300/35 rounded-xl p-2.5 text-center flex flex-col items-center justify-center shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+                        <div className="font-sans text-[10px] font-bold tracking-wide text-emerald-200">
+                          PRIZE (−)
+                        </div>
+                        <div className="text-lg sm:text-base font-extrabold text-emerald-300 mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
                           {formatINR(myBill.prizeTotal)}
                         </div>
                       </div>
-                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-slate-700/75 rounded-xl p-2.5 text-center flex flex-col items-center justify-center">
-                        <div className="font-sans text-[10px] font-bold text-slate-600 dark:text-slate-300">FRESH BILL</div>
+                      <div className="kk-brand-gradient border border-white/20 rounded-xl p-2.5 text-center flex flex-col items-center justify-center shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+                        <div className="font-sans text-[10px] font-bold tracking-wide text-white/80">
+                          FRESH BILL
+                        </div>
                         <div
-                          className={`text-sm sm:text-base font-black mt-0.5 ${
+                          className={`text-lg sm:text-base font-extrabold mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] ${
                             myBill.fresh > 0
-                              ? 'text-emerald-700 dark:text-emerald-300'
+                              ? 'text-emerald-300 dark:text-[#34F5C5]'
                               : myBill.fresh < 0
-                                ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-slate-950 dark:text-white'
+                                ? 'text-rose-300'
+                                : 'text-white'
                           }`}
                         >
                           {formatINR(myBill.fresh)}
                         </div>
                       </div>
-                      <div className="bg-sky-50/70 dark:bg-sky-500/15 border border-sky-200/80 dark:border-sky-400/30 rounded-xl p-2.5 text-center flex flex-col items-center justify-center">
-                        <div className="font-sans text-[10px] font-bold text-sky-900 dark:text-sky-300">JOMA (−)</div>
-                        <div className="text-sm sm:text-base font-black text-sky-950 dark:text-sky-200 mt-0.5">
+                      <div className="kk-brand-gradient border border-sky-300/35 rounded-xl p-2.5 text-center flex flex-col items-center justify-center shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+                        <div className="font-sans text-[10px] font-bold tracking-wide text-sky-200">
+                          JOMA (−)
+                        </div>
+                        <div className="text-lg sm:text-base font-extrabold text-sky-200 mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
                           {formatINR(myBill.joma)}
                         </div>
                       </div>
-                      <div className="bg-amber-50/70 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-400/30 rounded-xl p-2.5 text-center flex flex-col items-center justify-center">
-                        <div className="font-sans text-[10px] font-bold text-amber-900 dark:text-amber-300">DUE (+)</div>
-                        <div className="text-sm sm:text-base font-black text-amber-950 dark:text-amber-200 mt-0.5">
+                      <div className="kk-brand-gradient border border-amber-300/40 rounded-xl p-2.5 text-center flex flex-col items-center justify-center shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+                        <div className="font-sans text-[10px] font-bold tracking-wide text-amber-200">
+                          DUE (+)
+                        </div>
+                        <div className="text-lg sm:text-base font-extrabold text-amber-300 mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
                           {formatINR(myBill.due)}
                         </div>
                       </div>
-                      <div className="col-span-2 sm:col-span-1 kk-brand-gradient text-white border border-white/15 rounded-xl p-2.5 text-center flex flex-col items-center justify-center shadow-xs">
-                        <div className="font-sans text-[10px] font-bold text-white/85">NET TOTAL</div>
+                      <div className="col-span-2 sm:col-span-1 kk-brand-gradient kk-kpi-net text-white border border-sky-300/45 rounded-xl px-2.5 py-2.5 text-center flex flex-col items-center justify-center shadow-md overflow-hidden">
+                        <div className="font-sans text-[10.5px] sm:text-[10px] font-bold tracking-wide text-white/90">
+                          NET TOTAL
+                        </div>
                         <div
-                          className={`text-lg sm:text-base font-extrabold mt-0.5 ${
+                          className={`text-2xl sm:text-lg font-extrabold mt-0.5 leading-none drop-shadow-[0_2px_8px_rgba(0,0,0,0.3)] ${
                             myBill.total > 0
                               ? 'text-emerald-300 dark:text-[#34F5C5]'
                               : myBill.total < 0
