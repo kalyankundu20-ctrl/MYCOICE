@@ -2184,10 +2184,10 @@ export function AgentEntryPortal({
                   }}
                   className="kk-brand-gradient kk-kpi-tickets text-white rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] hover:brightness-110 transition-all cursor-pointer overflow-hidden"
                 >
-                  <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-amber-200/90 whitespace-nowrap">
+                  <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
                     Morning (1PM)
                   </div>
-                  <div className="mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold text-amber-300 font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
+                  <div className="mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold text-white font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
                     {formatINR(agentSellerDashboard.totals.mor)}
                   </div>
                 </button>
@@ -2199,10 +2199,10 @@ export function AgentEntryPortal({
                   }}
                   className="kk-brand-gradient kk-kpi-gross text-white rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] hover:brightness-110 transition-all cursor-pointer overflow-hidden"
                 >
-                  <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-sky-100/90 whitespace-nowrap">
+                  <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
                     Day (6PM)
                   </div>
-                  <div className="mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold text-sky-200 font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
+                  <div className="mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold text-white font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
                     {formatINR(agentSellerDashboard.totals.day)}
                   </div>
                 </button>
@@ -2214,10 +2214,10 @@ export function AgentEntryPortal({
                   }}
                   className="kk-brand-gradient kk-kpi-prizes text-white rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] hover:brightness-110 transition-all cursor-pointer overflow-hidden"
                 >
-                  <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-violet-100/90 whitespace-nowrap">
+                  <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
                     Evening (8PM)
                   </div>
-                  <div className="mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold text-emerald-300 font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
+                  <div className="mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold text-white font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
                     {formatINR(agentSellerDashboard.totals.eve)}
                   </div>
                 </button>
@@ -2305,22 +2305,22 @@ export function AgentEntryPortal({
                               {row.name}
                             </td>
                             <td className="px-2 py-2 text-center font-mono-tabular font-bold border-r border-slate-100 dark:border-slate-700/40">
-                              <span className="inline-flex min-w-[38px] items-center justify-center rounded-lg border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 px-2 py-0.5 text-amber-600 dark:text-amber-400">
+                              <span className={`inline-flex min-w-[38px] items-center justify-center rounded-lg border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 px-2 py-0.5 ${row.mor > 0 ? 'text-slate-950 dark:text-white' : 'text-slate-400 dark:text-slate-500'}`}>
                                 {formatINR(row.mor)}
                               </span>
                             </td>
                             <td className="px-2 py-2 text-center font-mono-tabular font-bold border-r border-slate-100 dark:border-slate-700/40">
-                              <span className="inline-flex min-w-[38px] items-center justify-center rounded-lg border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 px-2 py-0.5 text-slate-900 dark:text-slate-100">
+                              <span className={`inline-flex min-w-[38px] items-center justify-center rounded-lg border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 px-2 py-0.5 ${row.day > 0 ? 'text-slate-950 dark:text-white' : 'text-slate-400 dark:text-slate-500'}`}>
                                 {formatINR(row.day)}
                               </span>
                             </td>
                             <td className="px-2 py-2 text-center font-mono-tabular font-bold border-r border-slate-100 dark:border-slate-700/40">
-                              <span className="inline-flex min-w-[38px] items-center justify-center rounded-lg border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 px-2 py-0.5 text-emerald-700 dark:text-emerald-400">
+                              <span className={`inline-flex min-w-[38px] items-center justify-center rounded-lg border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 px-2 py-0.5 ${row.eve > 0 ? 'text-slate-950 dark:text-white' : 'text-slate-400 dark:text-slate-500'}`}>
                                 {formatINR(row.eve)}
                               </span>
                             </td>
                             <td className="px-2.5 py-2 text-center font-mono-tabular font-extrabold">
-                              <span className="inline-flex min-w-[44px] items-center justify-center rounded-lg border border-sky-200 dark:border-sky-400/35 bg-sky-50/80 dark:bg-sky-500/15 px-2.5 py-0.5 text-sky-800 dark:text-sky-200">
+                              <span className={`inline-flex min-w-[44px] items-center justify-center rounded-lg border px-2.5 py-0.5 ${row.sold > 0 ? 'border-emerald-200 dark:border-emerald-400/35 bg-emerald-50/80 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 text-slate-400 dark:text-slate-500'}`}>
                                 {formatINR(row.sold)}
                               </span>
                             </td>
@@ -2334,13 +2334,13 @@ export function AgentEntryPortal({
                           <td className="sticky left-0 z-10 bg-[#0B1E47] px-3 py-2.5 text-center text-white whitespace-nowrap border-r border-white/10">
                             TOTAL ({agentSellerDashboard.rows.length})
                           </td>
-                          <td className="px-2.5 py-2.5 text-center font-mono-tabular text-amber-300 border-r border-white/10">
+                          <td className="px-2.5 py-2.5 text-center font-mono-tabular text-white border-r border-white/10">
                             {formatINR(agentSellerDashboard.totals.mor)}
                           </td>
                           <td className="px-2.5 py-2.5 text-center font-mono-tabular text-white border-r border-white/10">
                             {formatINR(agentSellerDashboard.totals.day)}
                           </td>
-                          <td className="px-2.5 py-2.5 text-center font-mono-tabular text-emerald-300 border-r border-white/10">
+                          <td className="px-2.5 py-2.5 text-center font-mono-tabular text-white border-r border-white/10">
                             {formatINR(agentSellerDashboard.totals.eve)}
                           </td>
                           <td className="px-3 py-2.5 text-center font-mono-tabular text-[#34F5C5]">

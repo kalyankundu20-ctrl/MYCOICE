@@ -3503,8 +3503,8 @@ export function SellerPortalApp({
         <div>
             {activeTab === 'My Bill' && myBill && (
               <div className="space-y-3.5">
-                {/* Executive Summary KPI Strip (Matches Admin Bill Tab — All Centered) */}
-                <div className="grid grid-cols-2 lg:grid-cols-5 gap-1.5 sm:gap-2.5">
+                {/* Executive Summary KPI Strip (Matches Admin Bill Tab — All Centered, 4 Top Cards) */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2.5">
                   <div className="kk-brand-gradient kk-kpi-tickets text-white rounded-xl sm:rounded-2xl px-2.5 py-2 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
                     <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
                       Total Sold
@@ -3559,38 +3559,6 @@ export function SellerPortalApp({
                     </div>
                     <div className="text-[9.5px] sm:text-[10.5px] font-semibold text-white/65 mt-1 whitespace-nowrap">
                       Bill − Prize
-                    </div>
-                  </div>
-                  <div className="col-span-2 lg:col-span-1 kk-brand-gradient kk-kpi-net text-white rounded-xl sm:rounded-2xl px-2.5 py-2 sm:px-4 sm:py-3.5 flex flex-col items-center justify-center text-center border border-white/15 shadow-md overflow-hidden">
-                    <div className="text-[11.5px] sm:text-[13px] lg:text-xs leading-tight font-bold tracking-wide text-white/90 whitespace-nowrap">
-                      Net Payable Total
-                    </div>
-                    {(() => {
-                      const netText = `${formatINR(myBill.total)}`;
-                      const mobileSizeClass =
-                        netText.length <= 6
-                          ? 'text-[52px] min-[390px]:text-[64px] min-[420px]:text-[72px] sm:text-[78px]'
-                          : netText.length <= 8
-                            ? 'text-[48px] min-[390px]:text-[58px] min-[420px]:text-[66px] sm:text-[72px]'
-                            : netText.length <= 10
-                              ? 'text-[40px] min-[390px]:text-[48px] min-[420px]:text-[54px] sm:text-[62px]'
-                              : 'text-[34px] min-[390px]:text-[40px] min-[420px]:text-[44px] sm:text-[50px]';
-                      return (
-                        <div
-                          className={`mt-0.5 ${mobileSizeClass} lg:text-[28px] xl:text-[32px] leading-[0.98] font-extrabold font-mono-tabular tracking-[-0.025em] whitespace-nowrap max-w-full drop-shadow-[0_2px_10px_rgba(0,0,0,0.28)] ${
-                            myBill.total > 0
-                              ? 'text-emerald-300 dark:text-[#34F5C5]'
-                              : myBill.total < 0
-                                ? 'text-rose-300'
-                                : 'text-white'
-                          }`}
-                        >
-                          {netText}
-                        </div>
-                      );
-                    })()}
-                    <div className="text-[10px] font-semibold text-indigo-100/90 mt-1 whitespace-nowrap">
-                      Joma − / Due +
                     </div>
                   </div>
                 </div>
@@ -3690,13 +3658,13 @@ export function SellerPortalApp({
                       </div>
                     </div>
 
-                    {/* Row 2: Prize, Fresh, Joma, Due, Total */}
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2">
+                    {/* Row 2: Prize, Fresh, Joma, Due */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2">
                       <div className="kk-brand-gradient border border-emerald-300/35 rounded-xl p-2.5 text-center flex flex-col items-center justify-center shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
                         <div className="font-sans text-[10px] font-bold tracking-wide text-emerald-200">
                           PRIZE (−)
                         </div>
-                        <div className="text-lg sm:text-base font-extrabold text-emerald-300 mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
+                        <div className="text-lg sm:text-xl font-extrabold text-emerald-300 mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
                           {formatINR(myBill.prizeTotal)}
                         </div>
                       </div>
@@ -3705,7 +3673,7 @@ export function SellerPortalApp({
                           FRESH BILL
                         </div>
                         <div
-                          className={`text-lg sm:text-base font-extrabold mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] ${
+                          className={`text-lg sm:text-xl font-extrabold mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] ${
                             myBill.fresh > 0
                               ? 'text-emerald-300 dark:text-[#34F5C5]'
                               : myBill.fresh < 0
@@ -3720,7 +3688,7 @@ export function SellerPortalApp({
                         <div className="font-sans text-[10px] font-bold tracking-wide text-sky-200">
                           JOMA (−)
                         </div>
-                        <div className="text-lg sm:text-base font-extrabold text-sky-200 mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
+                        <div className="text-lg sm:text-xl font-extrabold text-sky-200 mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
                           {formatINR(myBill.joma)}
                         </div>
                       </div>
@@ -3728,25 +3696,43 @@ export function SellerPortalApp({
                         <div className="font-sans text-[10px] font-bold tracking-wide text-amber-200">
                           DUE (+)
                         </div>
-                        <div className="text-lg sm:text-base font-extrabold text-amber-300 mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
+                        <div className="text-lg sm:text-xl font-extrabold text-amber-300 mt-0.5 leading-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
                           {formatINR(myBill.due)}
                         </div>
                       </div>
-                      <div className="col-span-2 sm:col-span-1 kk-brand-gradient kk-kpi-net text-white border border-sky-300/45 rounded-xl px-2.5 py-2.5 text-center flex flex-col items-center justify-center shadow-md overflow-hidden">
-                        <div className="font-sans text-[10.5px] sm:text-[10px] font-bold tracking-wide text-white/90">
-                          NET TOTAL
-                        </div>
-                        <div
-                          className={`text-2xl sm:text-lg font-extrabold mt-0.5 leading-none drop-shadow-[0_2px_8px_rgba(0,0,0,0.3)] ${
-                            myBill.total > 0
-                              ? 'text-emerald-300 dark:text-[#34F5C5]'
-                              : myBill.total < 0
-                                ? 'text-rose-300'
-                                : 'text-white'
-                          }`}
-                        >
-                          {formatINR(myBill.total)}
-                        </div>
+                    </div>
+
+                    {/* Single Hero Net Payable Total Box (Enlarged, Centered) */}
+                    <div className="kk-brand-gradient kk-kpi-net text-white border border-sky-300/45 rounded-2xl px-2.5 py-2.5 sm:px-4 sm:py-3.5 text-center flex flex-col items-center justify-center shadow-md overflow-hidden">
+                      <div className="font-sans text-[11.5px] sm:text-[13px] font-bold tracking-wide text-white/90 whitespace-nowrap">
+                        Net Payable Total
+                      </div>
+                      {(() => {
+                        const netText = `${formatINR(myBill.total)}`;
+                        const sizeClass =
+                          netText.length <= 6
+                            ? 'text-[52px] min-[390px]:text-[64px] min-[420px]:text-[72px] sm:text-[78px]'
+                            : netText.length <= 8
+                              ? 'text-[48px] min-[390px]:text-[58px] min-[420px]:text-[66px] sm:text-[72px]'
+                              : netText.length <= 10
+                                ? 'text-[40px] min-[390px]:text-[48px] min-[420px]:text-[54px] sm:text-[62px]'
+                                : 'text-[34px] min-[390px]:text-[40px] min-[420px]:text-[44px] sm:text-[50px]';
+                        return (
+                          <div
+                            className={`mt-0.5 ${sizeClass} leading-[0.98] font-extrabold font-mono-tabular tracking-[-0.025em] whitespace-nowrap max-w-full drop-shadow-[0_2px_10px_rgba(0,0,0,0.3)] ${
+                              myBill.total > 0
+                                ? 'text-emerald-300 dark:text-[#34F5C5]'
+                                : myBill.total < 0
+                                  ? 'text-rose-300'
+                                  : 'text-white'
+                            }`}
+                          >
+                            {netText}
+                          </div>
+                        );
+                      })()}
+                      <div className="font-sans text-[10px] font-semibold text-indigo-100/90 mt-1 whitespace-nowrap">
+                        Joma − / Due +
                       </div>
                     </div>
                   </div>
