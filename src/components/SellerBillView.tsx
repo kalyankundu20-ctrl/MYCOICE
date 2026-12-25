@@ -573,23 +573,25 @@ export const SellerBillView = memo(function SellerBillView({
             </div>
           );
         })()}
-        <div className="col-span-2 lg:col-span-1 kk-brand-gradient kk-kpi-net text-white rounded-xl sm:rounded-2xl px-3 py-1.5 sm:px-5 sm:py-3.5 flex flex-col items-center justify-center text-center">
+        <div className="col-span-2 lg:col-span-1 kk-brand-gradient kk-kpi-net text-white rounded-xl sm:rounded-2xl px-2.5 py-2 sm:px-4 sm:py-3.5 flex flex-col items-center justify-center text-center overflow-hidden">
           <div className="text-[12px] sm:text-[14px] lg:text-xs leading-tight font-bold tracking-wide text-white/90 whitespace-nowrap">
             Net Payable Total
           </div>
           {(() => {
             const netText = `${formatINR(totals.total)}`;
             const mobileSizeClass =
-              netText.length <= 8
-                ? 'text-[42px] min-[390px]:text-[46px] sm:text-[58px]'
-                : netText.length <= 11
-                  ? 'text-[38px] min-[390px]:text-[44px] sm:text-[54px]'
-                  : netText.length <= 13
-                    ? 'text-[34px] min-[390px]:text-[38px] sm:text-[46px]'
-                    : 'text-[28px] min-[390px]:text-[32px] sm:text-[38px]';
+              netText.length <= 6
+                ? 'text-[56px] min-[390px]:text-[72px] min-[420px]:text-[82px] sm:text-[88px]'
+                : netText.length <= 8
+                  ? 'text-[54px] min-[390px]:text-[68px] min-[420px]:text-[76px] sm:text-[84px]'
+                  : netText.length <= 10
+                    ? 'text-[46px] min-[390px]:text-[56px] min-[420px]:text-[62px] sm:text-[70px]'
+                    : netText.length <= 12
+                      ? 'text-[38px] min-[390px]:text-[46px] min-[420px]:text-[52px] sm:text-[58px]'
+                      : 'text-[32px] min-[390px]:text-[36px] min-[420px]:text-[40px] sm:text-[46px]';
             return (
               <div
-                className={`mt-0.5 sm:mt-1.5 ${mobileSizeClass} lg:text-[26px] xl:text-[30px] leading-none font-extrabold font-mono-tabular tracking-tight whitespace-nowrap max-w-full drop-shadow-[0_2px_10px_rgba(0,0,0,0.28)] ${
+                className={`mt-0.5 sm:mt-1 ${mobileSizeClass} lg:text-[32px] xl:text-[36px] leading-[0.98] font-extrabold font-mono-tabular tracking-[-0.025em] whitespace-nowrap max-w-full drop-shadow-[0_2px_10px_rgba(0,0,0,0.28)] ${
                   totals.total > 0
                     ? 'text-emerald-300 dark:text-[#34F5C5]'
                     : totals.total < 0

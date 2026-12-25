@@ -435,21 +435,36 @@ export function MasterChainTab({
               Bill − Prize
             </div>
           </div>
-          <div className="col-span-2 lg:col-span-1 kk-brand-gradient text-white rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col items-center justify-center text-center">
-            <div className="text-xs sm:text-[13px] font-semibold tracking-wide text-white/80">
+          <div className="col-span-2 lg:col-span-1 kk-brand-gradient text-white rounded-2xl px-2.5 py-2.5 sm:px-4 sm:py-3.5 flex flex-col items-center justify-center text-center overflow-hidden">
+            <div className="text-xs sm:text-[13px] font-bold tracking-wide text-white/90">
               Net Payable Total
             </div>
-            <div
-              className={`mt-1 text-3xl sm:text-[32px] lg:text-2xl xl:text-[28px] leading-tight font-extrabold font-mono-tabular tracking-tight ${
-                totals.total > 0
-                  ? 'text-emerald-300'
-                  : totals.total < 0
-                    ? 'text-rose-300'
-                    : 'text-white'
-              }`}
-            >
-              {formatINR(totals.total)}
-            </div>
+            {(() => {
+              const netText = `${formatINR(totals.total)}`;
+              const mobileSizeClass =
+                netText.length <= 6
+                  ? 'text-[54px] min-[390px]:text-[68px] min-[420px]:text-[76px] sm:text-[82px]'
+                  : netText.length <= 8
+                    ? 'text-[50px] min-[390px]:text-[64px] min-[420px]:text-[72px] sm:text-[78px]'
+                    : netText.length <= 10
+                      ? 'text-[42px] min-[390px]:text-[52px] min-[420px]:text-[58px] sm:text-[66px]'
+                      : netText.length <= 12
+                        ? 'text-[36px] min-[390px]:text-[44px] min-[420px]:text-[48px] sm:text-[54px]'
+                        : 'text-[30px] min-[390px]:text-[34px] min-[420px]:text-[38px] sm:text-[42px]';
+              return (
+                <div
+                  className={`mt-0.5 ${mobileSizeClass} lg:text-[28px] xl:text-[32px] leading-[0.98] font-extrabold font-mono-tabular tracking-[-0.025em] whitespace-nowrap max-w-full drop-shadow-[0_2px_10px_rgba(0,0,0,0.28)] ${
+                    totals.total > 0
+                      ? 'text-emerald-300'
+                      : totals.total < 0
+                        ? 'text-rose-300'
+                        : 'text-white'
+                  }`}
+                >
+                  {netText}
+                </div>
+              );
+            })()}
             <div className="text-[11px] font-semibold text-indigo-100/90 mt-1">
               Joma − / Due +
             </div>
