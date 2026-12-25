@@ -394,13 +394,15 @@ function pulseHaptic(ms: number | number[]) {
 // UNIFIED ZERO-POP WEB AUDIO ENGINE + BLOB WAV FALLBACK & iOS PWA RECOVERY
 // =============================================================================
 
-const LEADING_SILENCE_SEC = 0.006; // 6ms pure zero lead-in prevents DAC start pop
-const TRAILING_SILENCE_SEC = 0.018; // 18ms pure zero tail prevents teardown pop
-const SCHEDULE_LOOKAHEAD_SEC = 0.004; // 4ms cushion avoids UI jitter clicks while staying snappy
+const LEADING_SILENCE_SEC = 0.002; // 2ms zero lead-in prevents DAC start pop with instant attack
+const TRAILING_SILENCE_SEC = 0.012; // 12ms zero tail prevents teardown pop
+const SCHEDULE_LOOKAHEAD_SEC = 0.001; // 1ms lookahead for instant button click response
 const MAX_PEAK_AMPLITUDE = 0.24; // Strict headroom ceiling prevents phone speaker clipping
-const WAV_SAMPLE_RATE = 22050; // Crisp, ultra-compact PCM WAV for instant HTML5 playback
+const WAV_SAMPLE_RATE = 22050; // Crisp, ultra-compact PCM WAV for instant HTML5 fallback
 const GESTURE_UNLOCK_DEBOUNCE_MS = 80; // Collapse touchend + click burst on iPhone into one wake
 const GESTURE_FRESHNESS_WINDOW_MS = 400; // Covers iOS synthetic click latency after touchend
+const CTX_REBUILD_COOLDOWN_MS = 4000; // Never spam CoreAudio handles when rebuilding a stalled context
+const CTX_IDLE_CHECK_MS = 15000; // Re-verify AudioContext clock progress after 15s idle
 
 const SOUND_POOL_SIZES: Record<SoundName, number> = {
   tap: 3,
@@ -442,6 +444,12 @@ let lastUnlockMs = 0;
 let lastResumeAttemptMs = 0;
 let lastActivationGestureMs = 0;
 let inActivationCallbackDepth = 0;
+let lastObservedCtxTime = 0;
+let lastObservedWallMs = 0;
+let lastHealthyCtxWallMs = 0;
+let lastCtxRebuildMs = 0;
+let iosAudioCtxStalled = false;
+let livenessCheckTimer: number | null = null;
 
 function isIosDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -940,6 +948,43 @@ function playViaHtmlAudioPool(name: SoundName, fromRealGesture: boolean): boolea
   }
 }
 
+function clearLivenessCheckTimer() {
+  if (livenessCheckTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(livenessCheckTimer);
+    livenessCheckTimer = null;
+  }
+}
+
+function scheduleCtxLivenessCheck(ctx: AudioContext) {
+  if (typeof window === 'undefined' || !isIosDevice()) return;
+  if (livenessCheckTimer !== null) return;
+  const startCtxTime = ctx.currentTime;
+  const startWallMs = performance.now();
+  livenessCheckTimer = window.setTimeout(() => {
+    livenessCheckTimer = null;
+    if (audioCtx !== ctx) return;
+    const state = ctx.state as string;
+    if (state === 'closed') {
+      iosAudioCtxStalled = true;
+      return;
+    }
+    if (state !== 'running') {
+      return;
+    }
+    const elapsedWallSec = (performance.now() - startWallMs) / 1000;
+    const advancedCtxSec = ctx.currentTime - startCtxTime;
+    // If iOS silently detached AURemoteIO, state stays 'running' while currentTime freezes.
+    if (elapsedWallSec >= 0.14 && advancedCtxSec < 0.03) {
+      iosAudioCtxStalled = true;
+    } else {
+      iosAudioCtxStalled = false;
+      lastObservedCtxTime = ctx.currentTime;
+      lastObservedWallMs = performance.now();
+      lastHealthyCtxWallMs = lastObservedWallMs;
+    }
+  }, 180);
+}
+
 function createPersistentAudioContext(): AudioContext | null {
   const Ctor = getAudioContextConstructor();
   if (!Ctor) return null;
@@ -951,10 +996,30 @@ function createPersistentAudioContext(): AudioContext | null {
     gain.gain.value = 0.85;
     gain.connect(ctx.destination);
 
+    try {
+      ctx.onstatechange = () => {
+        if (audioCtx !== ctx) return;
+        const nextState = ctx.state as string;
+        if (nextState === 'running') {
+          lastObservedCtxTime = ctx.currentTime;
+          lastObservedWallMs = performance.now();
+          scheduleCtxLivenessCheck(ctx);
+        } else if (nextState === 'closed') {
+          iosAudioCtxStalled = true;
+        }
+      };
+    } catch {
+      // Ignore unsupported onstatechange
+    }
+
     audioCtx = ctx;
     masterGainNode = gain;
     bufferCache = new Map<SoundName, AudioBuffer>();
     unlockedOnce = false;
+    iosAudioCtxStalled = false;
+    lastObservedCtxTime = ctx.currentTime;
+    lastObservedWallMs = performance.now();
+    lastHealthyCtxWallMs = 0;
     return ctx;
   } catch {
     audioCtx = null;
@@ -963,19 +1028,68 @@ function createPersistentAudioContext(): AudioContext | null {
   }
 }
 
+function rebuildStalledAudioContext(): AudioContext | null {
+  const now = performance.now();
+  if (now - lastCtxRebuildMs < CTX_REBUILD_COOLDOWN_MS) {
+    return audioCtx && (audioCtx.state as string) !== 'closed' ? audioCtx : null;
+  }
+  lastCtxRebuildMs = now;
+  clearLivenessCheckTimer();
+
+  const oldCtx = audioCtx;
+  audioCtx = null;
+  masterGainNode = null;
+  bufferCache = new Map<SoundName, AudioBuffer>();
+  unlockedOnce = false;
+  iosAudioCtxStalled = false;
+
+  if (oldCtx && (oldCtx.state as string) !== 'closed') {
+    try {
+      const p = oldCtx.close();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
+    } catch {
+      // Ignore close failures
+    }
+  }
+  return createPersistentAudioContext();
+}
+
+function isAudioContextClockFrozen(ctx: AudioContext): boolean {
+  if (!isIosDevice()) return false;
+  if (iosAudioCtxStalled) return true;
+  if ((ctx.state as string) !== 'running') return false;
+  const now = performance.now();
+  if (lastObservedWallMs > 0 && now - lastObservedWallMs >= 1000) {
+    const advanced = ctx.currentTime - lastObservedCtxTime;
+    if (advanced < 0.02) {
+      iosAudioCtxStalled = true;
+      return true;
+    }
+    lastObservedCtxTime = ctx.currentTime;
+    lastObservedWallMs = now;
+    lastHealthyCtxWallMs = now;
+  }
+  return false;
+}
+
 function getOrCreateAudioContext(fromRealGesture: boolean): AudioContext | null {
-  // Reuse the single persistent AudioContext for the whole session — NEVER close/recreate on
-  // 'interrupted' or 'suspended', because recreating exhausts iOS CoreAudio handles and silences
-  // the entire PWA until force-quit!
   if (audioCtx && (audioCtx.state as string) !== 'closed') {
+    // Only rebuild when iOS genuinely froze currentTime (never on normal 'suspended'/'interrupted')
+    if (fromRealGesture && isAudioContextClockFrozen(audioCtx)) {
+      return rebuildStalledAudioContext();
+    }
     return audioCtx;
   }
 
   if (audioCtx && (audioCtx.state as string) === 'closed') {
+    clearLivenessCheckTimer();
     audioCtx = null;
     masterGainNode = null;
     bufferCache = new Map<SoundName, AudioBuffer>();
     unlockedOnce = false;
+    iosAudioCtxStalled = false;
   }
 
   if (!fromRealGesture) {
@@ -1038,6 +1152,28 @@ function resumeContextSafely(ctx: AudioContext, force = false): void {
   }
 }
 
+function unlockAudioContextInGesture(ctx: AudioContext): void {
+  if ((ctx.state as string) !== 'running') {
+    resumeContextSafely(ctx, true);
+  }
+  if (!unlockedOnce) {
+    unlockedOnce = true;
+    try {
+      const silent = ctx.createBuffer(1, 1, ctx.sampleRate || 44100);
+      const src = ctx.createBufferSource();
+      src.buffer = silent;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // Ignore
+    }
+  }
+  const now = performance.now();
+  if (isIosDevice() && (lastHealthyCtxWallMs === 0 || now - lastHealthyCtxWallMs >= CTX_IDLE_CHECK_MS)) {
+    scheduleCtxLivenessCheck(ctx);
+  }
+}
+
 function unlockOnActivationGesture() {
   if (!soundEnabled) return;
   const now = performance.now();
@@ -1050,32 +1186,10 @@ function unlockOnActivationGesture() {
   try {
     configureAudioSession();
 
-    if (isIosDevice()) {
-      // On iOS, keep the Blob-URL HTML5 <audio> pool primary to avoid Apple's idle Web Audio
-      // AURemoteIO silent-disconnect bug where audioCtx.state falsely stays 'running'.
-      primeHtmlAudioPoolsOnGesture();
-      return;
-    }
-
     const ctx = getOrCreateAudioContext(true);
     if (!ctx) return;
 
-    if ((ctx.state as string) !== 'running') {
-      resumeContextSafely(ctx, true);
-    }
-
-    if (!unlockedOnce) {
-      unlockedOnce = true;
-      try {
-        const silent = ctx.createBuffer(1, 1, ctx.sampleRate || 44100);
-        const src = ctx.createBufferSource();
-        src.buffer = silent;
-        src.connect(ctx.destination);
-        src.start(0);
-      } catch {
-        // Ignore
-      }
-    }
+    unlockAudioContextInGesture(ctx);
   } finally {
     inActivationCallbackDepth = Math.max(0, inActivationCallbackDepth - 1);
   }
@@ -1089,16 +1203,11 @@ export function wakeSoundEngine() {
   lastActivationGestureMs = performance.now();
   lastUnlockMs = 0;
   configureAudioSession();
-  if (isIosDevice()) {
-    htmlAudioPoolPrimed = false;
-    primeHtmlAudioPoolsOnGesture();
-    return;
-  }
   const ctx = getOrCreateAudioContext(true);
   if (!ctx) return;
   resumeContextSafely(ctx, true);
   unlockedOnce = false;
-  unlockOnActivationGesture();
+  unlockAudioContextInGesture(ctx);
 }
 
 export function initSoundEngine() {
@@ -1108,8 +1217,13 @@ export function initSoundEngine() {
   // Set iOS AVAudioSession once at init (never toggle mid-session).
   configureAudioSession();
 
+  // Pre-build tiny WAV Object URL only for tap fallback — NO eager multi-element play() storm on iOS.
   if (isIosDevice()) {
-    preloadIosHtmlAudioPools();
+    try {
+      getWavObjectUrl('tap');
+    } catch {
+      // Ignore
+    }
   }
 
   // Bind ONLY to clean iOS user-activation events (skip duplicate mouseup on touch devices).
@@ -1124,17 +1238,12 @@ export function initSoundEngine() {
   const handleForegroundReturn = () => {
     if (!soundEnabled) return;
     configureAudioSession();
-    if (isIosDevice()) {
-      // Heal any voice slot whose media pipeline errored while backgrounded (never reload healthy slots)
-      for (const name of EAGER_PRIME_SOUNDS) {
-        if (htmlAudioPools.has(name)) {
-          ensureHtmlAudioPool(name);
-        }
+    if (audioCtx && (audioCtx.state as string) !== 'closed') {
+      if ((audioCtx.state as string) !== 'running') {
+        resumeContextSafely(audioCtx, true);
+      } else {
+        scheduleCtxLivenessCheck(audioCtx);
       }
-      return;
-    }
-    if (audioCtx && (audioCtx.state as string) !== 'closed' && (audioCtx.state as string) !== 'running') {
-      resumeContextSafely(audioCtx, true);
     }
   };
 
@@ -1175,18 +1284,18 @@ function shouldSkipDuplicateSound(name: SoundName): boolean {
     return false;
   }
 
-  // Never play the exact same sound twice inside 75ms
-  if (name === lastSoundName && elapsed < 75) {
+  // Never play the exact same sound twice inside 60ms
+  if (name === lastSoundName && elapsed < 60) {
     return true;
   }
 
-  // Never let a low-priority tap echo right after any recent sound (within 95ms)
-  if (name === 'tap' && elapsed < 95) {
+  // Never let a low-priority tap echo right after any recent sound (within 85ms)
+  if (name === 'tap' && elapsed < 85) {
     return true;
   }
 
-  // Prevent same-priority or lower-priority rapid stacking inside 55ms
-  if (SOUND_PRIORITY[name] <= SOUND_PRIORITY[lastSoundName] && elapsed < 55) {
+  // Prevent same-priority or lower-priority rapid stacking inside 50ms
+  if (SOUND_PRIORITY[name] <= SOUND_PRIORITY[lastSoundName] && elapsed < 50) {
     return true;
   }
 
@@ -1208,35 +1317,32 @@ function playSound(name: SoundName): boolean {
 
   const fromRealGesture = isInsideRealUserGesture();
 
-  if (isIosDevice()) {
-    // Play directly via the in-memory Blob-URL HTML5 <audio> voice pool on iPhone/iPad so
-    // Apple's AVPlayer pipeline handles audio reliably even after long idle periods.
-    if (playViaHtmlAudioPool(name, fromRealGesture)) {
-      return true;
-    }
-    const fallbackCtx = getOrCreateAudioContext(fromRealGesture);
-    if (fallbackCtx && (fallbackCtx.state as string) === 'running') {
-      return playBufferOnContext(fallbackCtx, name);
-    }
-    return false;
-  }
-
+  // Always prefer instant Web Audio (~5-10ms latency) on ALL devices including iPhone/iPad.
+  // Automatic frozen-clock detection in getOrCreateAudioContext rebuilds stalled iOS AURemoteIO
+  // contexts, and HTML5 <audio> serves strictly as a single-sound fallback while waking from suspend.
   const ctx = getOrCreateAudioContext(fromRealGesture);
   if (!ctx) {
     return fromRealGesture ? playViaHtmlAudioPool(name, true) : false;
   }
 
-  if ((ctx.state as string) === 'running') {
+  if ((ctx.state as string) === 'running' && !iosAudioCtxStalled) {
     const ok = playBufferOnContext(ctx, name);
-    if (ok) return true;
+    if (ok) {
+      const now = performance.now();
+      if (isIosDevice() && (lastHealthyCtxWallMs === 0 || now - lastHealthyCtxWallMs >= CTX_IDLE_CHECK_MS)) {
+        scheduleCtxLivenessCheck(ctx);
+      }
+      return true;
+    }
     return fromRealGesture ? playViaHtmlAudioPool(name, true) : false;
   }
 
-  // Context is 'suspended' or 'interrupted':
-  // Call ctx.resume() synchronously inside the gesture AND play the pre-warmed Blob-URL WAV
-  // synchronously (NO setTimeout, because mobile browsers block play() inside delayed timers).
+  // Context is 'suspended', 'interrupted', or just rebuilt:
+  // Resume synchronously inside the gesture AND emit one immediate fallback cue on this wake tap
+  // so the very first tap after idle is audible while Web Audio stays <10ms for every tap after.
   resumeContextSafely(ctx, fromRealGesture);
   if (fromRealGesture) {
+    unlockAudioContextInGesture(ctx);
     return playViaHtmlAudioPool(name, true);
   }
   return false;
