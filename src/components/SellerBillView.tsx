@@ -527,21 +527,31 @@ export const SellerBillView = memo(function SellerBillView({
 
       {/* Executive KPI Summary Strip */}
       <section aria-label="Daily agency summary" className="shrink-0 grid grid-cols-2 lg:grid-cols-5 gap-1 sm:gap-2.5">
-        <div className="kk-surface-card kk-kpi-tickets rounded-xl sm:rounded-2xl px-2.5 py-1 sm:px-4 sm:py-3 text-center">
-          <div className="text-[10px] sm:text-[11px] leading-tight font-semibold text-slate-500 dark:text-slate-400">Total Tickets Sold</div>
-          <div className="mt-0 sm:mt-1 text-[16px] leading-tight sm:text-xl font-bold font-mono-tabular text-slate-950 dark:text-white">
+        <div className="kk-brand-gradient kk-kpi-tickets text-white rounded-xl sm:rounded-2xl px-2 py-1 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+          <div className="text-[9.5px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
+            Total Tickets Sold
+          </div>
+          <div className="mt-0.5 sm:mt-1 text-[21px] leading-none sm:text-[26px] font-extrabold font-mono-tabular tracking-[-0.02em] text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
             {formatINR(totals.sold)}
           </div>
         </div>
-        <div className="kk-surface-card kk-kpi-gross rounded-xl sm:rounded-2xl px-2.5 py-1 sm:px-4 sm:py-3 text-center">
-          <div className="text-[10px] sm:text-[11px] leading-tight font-semibold text-slate-500 dark:text-teal-200/85">Gross Bill</div>
-          <div className="mt-0 sm:mt-1 text-[16px] leading-tight sm:text-xl font-bold font-mono-tabular text-slate-950 dark:text-white">
+        <div className="kk-brand-gradient kk-kpi-gross text-white rounded-xl sm:rounded-2xl px-2 py-1 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+          <div className="text-[9.5px] sm:text-[11px] leading-none font-bold tracking-wide text-sky-100/85 whitespace-nowrap">
+            Gross Bill
+          </div>
+          <div className="mt-0.5 sm:mt-1 text-[21px] leading-none sm:text-[26px] font-extrabold font-mono-tabular tracking-[-0.02em] text-sky-200 drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
             {formatINR(totals.bill)}
           </div>
         </div>
-        <div className="kk-surface-card kk-kpi-prizes rounded-xl sm:rounded-2xl px-2.5 py-1 sm:px-4 sm:py-3 text-center">
-          <div className="text-[10px] sm:text-[11px] leading-tight font-semibold text-slate-500 dark:text-rose-300/90">Seller Prizes (-)</div>
-          <div className="mt-0 sm:mt-1 text-[16px] leading-tight sm:text-xl font-bold font-mono-tabular text-emerald-700 dark:text-rose-400">
+        <div className="kk-brand-gradient kk-kpi-prizes text-white rounded-xl sm:rounded-2xl px-2 py-1 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+          <div className="text-[9.5px] sm:text-[11px] leading-none font-bold tracking-wide text-rose-100/85 whitespace-nowrap">
+            Seller Prizes (-)
+          </div>
+          <div
+            className={`mt-0.5 sm:mt-1 text-[21px] leading-none sm:text-[26px] font-extrabold font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap ${
+              totals.prize > 0 ? 'text-rose-300' : 'text-emerald-300'
+            }`}
+          >
             {formatINR(totals.prize)}
           </div>
         </div>
@@ -550,23 +560,23 @@ export const SellerBillView = memo(function SellerBillView({
           const topFreshAfterLimit = round2(totals.fresh - limitFresh);
           const hasLimitFresh = limitFresh !== 0;
           return (
-            <div className="kk-surface-card kk-kpi-fresh rounded-xl sm:rounded-2xl px-2.5 py-1 sm:px-4 sm:py-3 text-center">
-              <div className="text-[10px] sm:text-[11px] leading-tight font-semibold text-slate-500 dark:text-slate-300">
+            <div className="kk-brand-gradient kk-kpi-fresh text-white rounded-xl sm:rounded-2xl px-2 py-1 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+              <div className="text-[9.5px] sm:text-[11px] leading-none font-bold tracking-wide text-emerald-100/85 whitespace-nowrap">
                 {hasLimitFresh ? 'Fresh Bill (- Limit)' : 'Fresh Bill (=)'}
               </div>
               <div
-                className={`mt-0 sm:mt-1 text-[16px] leading-tight sm:text-xl font-bold font-mono-tabular ${
+                className={`mt-0.5 sm:mt-1 text-[21px] leading-none sm:text-[26px] font-extrabold font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap ${
                   topFreshAfterLimit > 0
-                    ? 'text-emerald-700 dark:text-emerald-300'
+                    ? 'text-emerald-300 dark:text-[#34F5C5]'
                     : topFreshAfterLimit < 0
-                      ? 'text-rose-600 dark:text-rose-400'
-                      : 'text-slate-950 dark:text-white'
+                      ? 'text-rose-300'
+                      : 'text-white'
                 }`}
               >
                 {formatINR(topFreshAfterLimit)}
               </div>
               {hasLimitFresh && (
-                <div className="text-[9px] sm:text-[10px] leading-tight font-semibold font-mono-tabular text-slate-400 dark:text-slate-400 truncate">
+                <div className="text-[8.5px] sm:text-[10px] leading-none font-semibold font-mono-tabular text-white/65 truncate mt-0.5">
                   {formatINR(totals.fresh)} {limitFresh > 0 ? '-' : '+'} {formatINR(Math.abs(limitFresh))}
                 </div>
               )}
