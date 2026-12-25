@@ -962,54 +962,6 @@ export function AgentEntryPortal({
       },
     });
 
-    // Zero-Firestore Quota Meter Reporter so Admin Settings includes Share Admin reads & writes (0 Firebase cost)
-    let lastQuotaSig = '';
-    let lastQuotaMs = 0;
-    let quotaTimer: number | null = null;
-    const pushAgentQuota = () => {
-      if (cancelled || adminPreviewMode) return;
-      const ownerUidNow = agentRef.current?.ownerUid || agencyRef.current?.ownerUid || '';
-      if (!ownerUidNow) return;
-      const u = getFirestoreDailyUsage();
-      const sig = `${u.quotaDatePst}:${u.readUnits}:${u.writeUnits}`;
-      if (sig === lastQuotaSig) return;
-      lastQuotaSig = sig;
-      lastQuotaMs = Date.now();
-      void relayReportQuotaUsage({
-        agencyId,
-        ownerUid: ownerUidNow,
-        role: 'agent',
-        partyId: agentId,
-        label: agentRef.current?.name || 'Share Admin',
-        quotaDatePst: u.quotaDatePst,
-        readUnits: u.readUnits,
-        readOps: u.readOps,
-        writeUnits: u.writeUnits,
-        writeOps: u.writeOps,
-        readsBySource: u.readsBySource || {},
-        bySource: u.bySource || {},
-        quotaExhausted: u.quotaExhausted,
-        quotaExhaustedReason: u.quotaExhaustedReason,
-      });
-    };
-    const unsubQuota = adminPreviewMode
-      ? () => {}
-      : subscribeFirestoreDailyUsage(() => {
-          const elapsed = Date.now() - lastQuotaMs;
-          if (elapsed >= 30_000) {
-            if (quotaTimer !== null) {
-              window.clearTimeout(quotaTimer);
-              quotaTimer = null;
-            }
-            pushAgentQuota();
-          } else if (quotaTimer === null) {
-            quotaTimer = window.setTimeout(() => {
-              quotaTimer = null;
-              pushAgentQuota();
-            }, 30_000 - elapsed);
-          }
-        });
-
     const fallbackTimer = window.setTimeout(() => {
       if (cancelled || receivedAgent || isFirestoreQuotaCooldownActive()) return;
       void fetchAgentAccountOnce(agencyId, agentId).then((fetched) => {
@@ -1026,14 +978,65 @@ export function AgentEntryPortal({
     return () => {
       cancelled = true;
       window.clearTimeout(fallbackTimer);
-      if (quotaTimer !== null) {
-        window.clearTimeout(quotaTimer);
-      }
       unsub();
       unsubRelay();
-      unsubQuota();
     };
   }, [adminPreviewMode, agencyId, agentId, uid, portalRetryNonce]);
+
+  // Zero-Firestore Quota Meter Reporter so Admin Settings immediately includes Share Admin reads & writes
+  const agentOwnerUidForQuota = agent?.ownerUid || agency?.ownerUid || '';
+  const agentNameForQuota = agent?.name || 'Share Admin';
+  useEffect(() => {
+    if (adminPreviewMode || !uid || !agencyId || !agentId || !agentOwnerUidForQuota) return;
+    let lastQuotaSig = '';
+    let lastQuotaMs = 0;
+    let quotaTimer: number | null = null;
+
+    const pushAgentQuota = () => {
+      const u = getFirestoreDailyUsage();
+      const sig = `${u.quotaDatePst}:${u.readUnits}:${u.writeUnits}`;
+      if (sig === lastQuotaSig) return;
+      lastQuotaSig = sig;
+      lastQuotaMs = Date.now();
+      void relayReportQuotaUsage({
+        agencyId,
+        ownerUid: agentOwnerUidForQuota,
+        role: 'agent',
+        partyId: agentId,
+        label: agentNameForQuota,
+        quotaDatePst: u.quotaDatePst,
+        readUnits: u.readUnits,
+        readOps: u.readOps,
+        writeUnits: u.writeUnits,
+        writeOps: u.writeOps,
+        readsBySource: u.readsBySource || {},
+        bySource: u.bySource || {},
+        quotaExhausted: u.quotaExhausted,
+        quotaExhaustedReason: u.quotaExhaustedReason,
+      });
+    };
+
+    const unsubQuota = subscribeFirestoreDailyUsage(() => {
+      const elapsed = Date.now() - lastQuotaMs;
+      if (elapsed >= 25_000) {
+        if (quotaTimer !== null) {
+          window.clearTimeout(quotaTimer);
+          quotaTimer = null;
+        }
+        pushAgentQuota();
+      } else if (quotaTimer === null) {
+        quotaTimer = window.setTimeout(() => {
+          quotaTimer = null;
+          pushAgentQuota();
+        }, 25_000 - elapsed);
+      }
+    });
+
+    return () => {
+      unsubQuota();
+      if (quotaTimer !== null) window.clearTimeout(quotaTimer);
+    };
+  }, [adminPreviewMode, uid, agencyId, agentId, agentOwnerUidForQuota, agentNameForQuota]);
 
   // Ultra-Low-Read On-Demand Team Preview Loader:
   // Only downloads `agentSync/preview` when Share Admin opens the Team Entries panel (or clicks Refresh),
