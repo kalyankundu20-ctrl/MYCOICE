@@ -38,7 +38,21 @@ export interface RelayAgencyMetaPayload {
     active: boolean;
     accessKey: string;
     assignedUid: string;
+    rate?: number;
+    due?: number;
+    joma?: number;
+    balanceUpdatedAtMs?: number;
   }>;
+}
+
+export interface RelayPartyBalanceWire {
+  agencyId: string;
+  partyId: string;
+  name: string;
+  rate?: number;
+  due?: number;
+  joma?: number;
+  updatedAtMs: number;
 }
 
 export interface RelayAgentSheetWire {
@@ -219,6 +233,7 @@ async function fetchRelayJson<T>(
     method?: 'GET' | 'POST';
     body?: unknown;
     timeoutMs?: number;
+    keepalive?: boolean;
     extraHeaders?: Record<string, string>;
   } = {}
 ): Promise<T> {
@@ -226,18 +241,23 @@ async function fetchRelayJson<T>(
   if (!token) {
     throw new Error('UNAUTHENTICATED');
   }
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), options.timeoutMs ?? 8000);
+  const bodyStr = options.body !== undefined ? JSON.stringify(options.body) : undefined;
+  const useKeepalive = Boolean(options.keepalive && (!bodyStr || bodyStr.length < 60_000));
+  const controller = useKeepalive ? null : new AbortController();
+  const timer = controller
+    ? window.setTimeout(() => controller.abort(), options.timeoutMs ?? 8000)
+    : null;
   try {
     const resp = await fetch(url, {
       method: options.method || 'GET',
       headers: {
         Authorization: `Bearer ${token}`,
-        ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(bodyStr !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(options.extraHeaders || {}),
       },
-      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-      signal: controller.signal,
+      ...(bodyStr !== undefined ? { body: bodyStr } : {}),
+      ...(useKeepalive ? { keepalive: true } : {}),
+      ...(controller ? { signal: controller.signal } : {}),
     });
     const text = await resp.text();
     let data: unknown = {};
@@ -258,7 +278,9 @@ async function fetchRelayJson<T>(
     }
     return data as T;
   } finally {
-    window.clearTimeout(timer);
+    if (timer !== null) {
+      window.clearTimeout(timer);
+    }
   }
 }
 
@@ -284,16 +306,19 @@ export async function relaySyncAdminRegistry(
   }
 }
 
-export async function relayPushPartySheet(params: {
-  agencyId: string;
-  partyId: string;
-  accessKey?: string;
-  date: string;
-  entries1PM: TicketEntryRow[];
-  entries6PM: TicketEntryRow[];
-  entries8PM: TicketEntryRow[];
-  changedSessions?: SessionId[];
-}): Promise<{
+export async function relayPushPartySheet(
+  params: {
+    agencyId: string;
+    partyId: string;
+    accessKey?: string;
+    date: string;
+    entries1PM: TicketEntryRow[];
+    entries6PM: TicketEntryRow[];
+    entries8PM: TicketEntryRow[];
+    changedSessions?: SessionId[];
+  },
+  keepalive = false
+): Promise<{
   ok: boolean;
   staleDate?: boolean;
   paused?: boolean;
@@ -306,7 +331,7 @@ export async function relayPushPartySheet(params: {
   try {
     const res = await fetchRelayJson<{ ok: boolean; agencyDate?: string }>(
       '/api/relay/party/sheet',
-      { method: 'POST', body: params, timeoutMs: 6000 }
+      { method: 'POST', body: params, timeoutMs: 6000, keepalive }
     );
     return { ok: Boolean(res.ok), agencyDate: res.agencyDate };
   } catch (err) {
@@ -354,6 +379,34 @@ export async function relayPushAdminPartySheet(params: {
     return Boolean(res.ok);
   } catch {
     return false;
+  }
+}
+
+export async function relayPushAdminPartyBalance(
+  params: {
+    agencyId: string;
+    partyId?: string;
+    name: string;
+    rate?: number;
+    due?: number;
+    joma?: number;
+  },
+  keepalive = false
+): Promise<RelayPartyBalanceWire | null> {
+  if (typeof window === 'undefined' || navigator.onLine === false) return null;
+  try {
+    const res = await fetchRelayJson<{ ok: boolean; balance?: RelayPartyBalanceWire }>(
+      '/api/relay/admin/party-balance',
+      {
+        method: 'POST',
+        body: params,
+        timeoutMs: 5000,
+        keepalive,
+      }
+    );
+    return res.ok && res.balance ? res.balance : null;
+  } catch {
+    return null;
   }
 }
 
@@ -430,16 +483,19 @@ export async function relayBootstrapAgent(params: {
   }
 }
 
-export async function relayPushAgentSheet(params: {
-  agencyId: string;
-  agentId: string;
-  accessKey?: string;
-  date: string;
-  entries1PM: TicketEntryRow[];
-  entries6PM: TicketEntryRow[];
-  entries8PM: TicketEntryRow[];
-  changedSessions?: SessionId[];
-}): Promise<{ ok: boolean; updatedAtMs?: number; staleDate?: string; paused?: boolean }> {
+export async function relayPushAgentSheet(
+  params: {
+    agencyId: string;
+    agentId: string;
+    accessKey?: string;
+    date: string;
+    entries1PM: TicketEntryRow[];
+    entries6PM: TicketEntryRow[];
+    entries8PM: TicketEntryRow[];
+    changedSessions?: SessionId[];
+  },
+  keepalive = false
+): Promise<{ ok: boolean; updatedAtMs?: number; staleDate?: string; paused?: boolean }> {
   if (typeof window === 'undefined' || navigator.onLine === false) {
     return { ok: false };
   }
@@ -450,6 +506,7 @@ export async function relayPushAgentSheet(params: {
         method: 'POST',
         body: params,
         timeoutMs: 8000,
+        keepalive,
       }
     );
     return { ok: Boolean(res.ok), updatedAtMs: res.updatedAtMs };
@@ -624,6 +681,8 @@ export function connectAdminLiveRelay(params: {
   onSheetUpdate: (sheet: CloudAgentSheetDoc) => void;
   onPartySheets?: (sheets: CloudPartySheetDoc[]) => void;
   onPartySheetUpdate?: (sheet: CloudPartySheetDoc) => void;
+  onPartyBalances?: (balances: RelayPartyBalanceWire[]) => void;
+  onPartyBalanceUpdate?: (balance: RelayPartyBalanceWire) => void;
   onQuotaReports?: (reports: CloudQuotaUsageReport[]) => void;
   onQuotaUpdate?: (report: CloudQuotaUsageReport) => void;
   onConnectedChange?: (connected: boolean) => void;
@@ -660,6 +719,9 @@ export function connectAdminLiveRelay(params: {
         );
         params.onPartySheets?.(pSheets);
       }
+      if (Array.isArray(msg.partyBalances)) {
+        params.onPartyBalances?.(msg.partyBalances as RelayPartyBalanceWire[]);
+      }
       if (Array.isArray(msg.quotaReports)) {
         const reports = (msg.quotaReports as RelayQuotaReportWire[]).map(relayQuotaToCloudQuota);
         params.onQuotaReports?.(reports);
@@ -668,6 +730,8 @@ export function connectAdminLiveRelay(params: {
       params.onSheetUpdate(relaySheetToCloudAgentSheet(msg.sheet as RelayAgentSheetWire));
     } else if (msg.type === 'relay:party-sheet' && msg.sheet && typeof msg.sheet === 'object') {
       params.onPartySheetUpdate?.(relayPartySheetToCloudPartySheet(msg.sheet as RelayPartySheetWire));
+    } else if (msg.type === 'relay:party-balance' && msg.balance && typeof msg.balance === 'object') {
+      params.onPartyBalanceUpdate?.(msg.balance as RelayPartyBalanceWire);
     } else if (msg.type === 'relay:quota-update' && msg.report && typeof msg.report === 'object') {
       params.onQuotaUpdate?.(relayQuotaToCloudQuota(msg.report as RelayQuotaReportWire));
     }
@@ -999,6 +1063,7 @@ export function connectPartyLiveRelay(params: {
   onSheet: (sheet: CloudPartySheetDoc | null) => void;
   onSubSheetUpdate?: (sheet: CloudPartySheetDoc) => void;
   onSubSheetsInit?: (sheets: CloudPartySheetDoc[]) => void;
+  onPartyBalance?: (balance: RelayPartyBalanceWire) => void;
   onPaused?: (reason: string) => void;
   onConnectedChange?: (connected: boolean) => void;
 }): () => void {
@@ -1032,10 +1097,15 @@ export function connectPartyLiveRelay(params: {
           (msg.subSheets as RelayPartySheetWire[]).map(relayPartySheetToCloudPartySheet)
         );
       }
+      if (msg.partyBalance && typeof msg.partyBalance === 'object') {
+        params.onPartyBalance?.(msg.partyBalance as RelayPartyBalanceWire);
+      }
     } else if (msg.type === 'relay:party-sheet' && msg.sheet && typeof msg.sheet === 'object') {
       params.onSheet(relayPartySheetToCloudPartySheet(msg.sheet as RelayPartySheetWire));
     } else if (msg.type === 'relay:sub-party-sheet' && msg.sheet && typeof msg.sheet === 'object') {
       params.onSubSheetUpdate?.(relayPartySheetToCloudPartySheet(msg.sheet as RelayPartySheetWire));
+    } else if (msg.type === 'relay:party-balance' && msg.balance && typeof msg.balance === 'object') {
+      params.onPartyBalance?.(msg.balance as RelayPartyBalanceWire);
     } else if (msg.type === 'relay:party-paused') {
       params.onPaused?.(
         typeof msg.reason === 'string' && msg.reason

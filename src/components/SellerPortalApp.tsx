@@ -377,6 +377,7 @@ export function SellerPortalApp({
   const pendingSaveTimerRef = useRef<number | null>(null);
   const relayPushTimerRef = useRef<number | null>(null);
   const lastRelaySigRef = useRef<string>('');
+  const liveRelaySubPartyTsRef = useRef<Record<string, number>>({});
   const handleSheetDocRef = useRef<((sheetDoc: CloudPartySheetDoc | null) => void) | null>(null);
   const autoRetryTimerRef = useRef<number | null>(null);
   const retryAttemptRef = useRef<number>(0);
@@ -1018,6 +1019,7 @@ export function SellerPortalApp({
         bootCacheRowIdsRef.current = new Set(remoteOwnRowIds);
         queuedFlushAfterFlightRef.current = false;
         lastSerializedRef.current = sig;
+        lastRelaySigRef.current = '';
         entriesDateRef.current = sheetDoc.date || agencyRef.current?.date || entriesDateRef.current;
         const adminApplied: Record<SessionId, TicketEntryRow[]> = {
           '1PM': next1,
@@ -1123,6 +1125,7 @@ export function SellerPortalApp({
 
       if (sig !== lastSerializedRef.current || (isRemoteEmpty && hasAnyLocalNonBlank)) {
         lastSerializedRef.current = sig;
+        lastRelaySigRef.current = '';
         entriesDateRef.current = sheetDoc.date || agencyRef.current?.date || entriesDateRef.current;
         bootCacheHadFilledEntriesRef.current = !isRemoteEmpty;
         bootCacheRowIdsRef.current = new Set(remoteOwnRowIds);
@@ -1326,6 +1329,7 @@ export function SellerPortalApp({
       },
       onSubSheetsInit: (incomingSubs) => {
         if (incomingSubs.length === 0) return;
+        const nowMs = Date.now();
         setSubSheets((prev) => {
           const byId = new Map<string, CloudPartySheetDoc>();
           for (const s of prev) byId.set(s.partyId, s);
@@ -1333,18 +1337,36 @@ export function SellerPortalApp({
             const existing = byId.get(inc.partyId);
             const incTs = getFirestoreTimestampMs(inc.updatedAt);
             const prevTs = existing ? getFirestoreTimestampMs(existing.updatedAt) : 0;
-            if (!existing || incTs >= prevTs) {
-              byId.set(inc.partyId, inc);
+            const prevEmpty =
+              !existing ||
+              ((existing.entries1PM?.length || 0) === 0 &&
+                (existing.entries6PM?.length || 0) === 0 &&
+                (existing.entries8PM?.length || 0) === 0);
+            const incFilled =
+              (inc.entries1PM?.length || 0) > 0 ||
+              (inc.entries6PM?.length || 0) > 0 ||
+              (inc.entries8PM?.length || 0) > 0;
+            if (!existing || incTs >= prevTs || (prevEmpty && incFilled)) {
+              const safeTs = Math.max(incTs, prevTs + 1, nowMs);
+              byId.set(inc.partyId, prevEmpty && incFilled && incTs < prevTs ? { ...inc, updatedAt: safeTs } : inc);
+              liveRelaySubPartyTsRef.current[inc.partyId] = nowMs;
             }
           }
           return Array.from(byId.values());
         });
       },
       onSubSheetUpdate: (relaySub) => {
+        const nowMs = Date.now();
+        liveRelaySubPartyTsRef.current[relaySub.partyId] = nowMs;
         setSubSheets((prev) => {
           const byId = new Map<string, CloudPartySheetDoc>();
           for (const s of prev) byId.set(s.partyId, s);
-          byId.set(relaySub.partyId, { ...relaySub, updatedAt: Date.now() });
+          const existing = byId.get(relaySub.partyId);
+          const prevTs = existing ? getFirestoreTimestampMs(existing.updatedAt) : 0;
+          byId.set(relaySub.partyId, {
+            ...relaySub,
+            updatedAt: Math.max(getFirestoreTimestampMs(relaySub.updatedAt), prevTs + 1, nowMs),
+          });
           return Array.from(byId.values());
         });
         const sig = serializeSheetEntries(
@@ -1362,6 +1384,33 @@ export function SellerPortalApp({
           }, 4500);
         }
         prevSubSheetSigsRef.current[relaySub.partyId] = sig;
+      },
+      onPartyBalance: (bal) => {
+        if (!bal) return;
+        const currParty = partyRef.current;
+        if (!currParty) return;
+        const matchesParty =
+          (bal.partyId && bal.partyId === currParty.partyId) ||
+          (bal.name && bal.name.trim().toUpperCase() === currParty.name.trim().toUpperCase());
+        if (!matchesParty) return;
+        const nextRate = typeof bal.rate === 'number' ? bal.rate : currParty.rate;
+        const nextDue = typeof bal.due === 'number' ? bal.due : currParty.due;
+        const nextJoma = typeof bal.joma === 'number' ? bal.joma : currParty.joma;
+        if (
+          nextRate === currParty.rate &&
+          nextDue === currParty.due &&
+          nextJoma === currParty.joma
+        ) {
+          return;
+        }
+        const updatedParty: CloudPartyDoc = {
+          ...currParty,
+          rate: nextRate,
+          due: nextDue,
+          joma: nextJoma,
+        };
+        partyRef.current = updatedParty;
+        setParty(updatedParty);
       },
       onPaused: (reason) => {
         setRevokedReason(reason);
@@ -1394,11 +1443,58 @@ export function SellerPortalApp({
         onAllChainParties: setAllChainParties,
         onSubPrivates: setSubPrivates,
         onSubSheets: (incomingSheets) => {
-          // NEVER automatically blank Sub-Master sheets on date difference — preserve all loaded chain entries
-          const freshSheets = incomingSheets;
-          setSubSheets(freshSheets);
+          // NEVER wipe fresh <1s Live Relay sub-seller entries with a slower/stale Firestore snapshot!
+          let mergedForAlert: CloudPartySheetDoc[] = incomingSheets;
+          setSubSheets((prev) => {
+            const prevById = new Map<string, CloudPartySheetDoc>();
+            for (const s of prev) prevById.set(s.partyId, s);
+            const nextById = new Map<string, CloudPartySheetDoc>();
+            for (const inc of incomingSheets) {
+              const existing = prevById.get(inc.partyId);
+              const hasRelayMark = (liveRelaySubPartyTsRef.current[inc.partyId] || 0) > 0;
+              const incTs = getFirestoreTimestampMs(inc.updatedAt);
+              const prevTs = existing ? getFirestoreTimestampMs(existing.updatedAt) : 0;
+              const isNewerDate = Boolean(inc.date && existing?.date && inc.date > existing.date);
+              const prevSig = existing
+                ? serializeSheetEntries(existing.entries1PM || [], existing.entries6PM || [], existing.entries8PM || [])
+                : '';
+              const incSig = serializeSheetEntries(inc.entries1PM || [], inc.entries6PM || [], inc.entries8PM || []);
+              const prevHasRows = Boolean(
+                existing &&
+                  ((existing.entries1PM?.length || 0) > 0 ||
+                    (existing.entries6PM?.length || 0) > 0 ||
+                    (existing.entries8PM?.length || 0) > 0)
+              );
+              const incHasRows =
+                (inc.entries1PM?.length || 0) > 0 ||
+                (inc.entries6PM?.length || 0) > 0 ||
+                (inc.entries8PM?.length || 0) > 0;
+              if (
+                existing &&
+                hasRelayMark &&
+                !isNewerDate &&
+                incSig !== prevSig &&
+                (prevTs > incTs || (prevHasRows && !incHasRows))
+              ) {
+                nextById.set(inc.partyId, existing);
+              } else {
+                if (hasRelayMark && (isNewerDate || incSig === prevSig || incTs >= prevTs)) {
+                  delete liveRelaySubPartyTsRef.current[inc.partyId];
+                }
+                nextById.set(inc.partyId, inc);
+              }
+            }
+            // Keep brand-new live relay sub-seller sheets until Firestore lands their first doc
+            for (const [pid, existing] of prevById.entries()) {
+              if (!nextById.has(pid) && (liveRelaySubPartyTsRef.current[pid] || 0) > 0) {
+                nextById.set(pid, existing);
+              }
+            }
+            mergedForAlert = Array.from(nextById.values());
+            return mergedForAlert;
+          });
           const changedNames: string[] = [];
-          for (const sh of freshSheets) {
+          for (const sh of mergedForAlert) {
             const sig = serializeSheetEntries(
               sh.entries1PM || [],
               sh.entries6PM || [],
@@ -1585,8 +1681,9 @@ export function SellerPortalApp({
           return;
         }
         // Keep dirtyLocalRef true while retrying so incoming stale snapshots don't wipe user's typed rows
-        if (retryAttemptRef.current < 2) {
-          const delayMs = 2000 * Math.pow(2, retryAttemptRef.current);
+        lastRelaySigRef.current = '';
+        if (retryAttemptRef.current < 4) {
+          const delayMs = Math.min(10_000, 1500 * Math.pow(2, retryAttemptRef.current));
           retryAttemptRef.current += 1;
           setSyncState('saving');
           if (autoRetryTimerRef.current !== null) {
@@ -1656,9 +1753,9 @@ export function SellerPortalApp({
       setSyncState('saving');
       setSyncErrorMsg('');
 
-      // 1. INSTANT <1s ZERO-FIRESTORE LIVE RELAY PUSH (150ms discrete, 500ms typing — 0 Firebase Reads/Writes!)
+      // 1. INSTANT <1s ZERO-FIRESTORE LIVE RELAY PUSH (100ms discrete, 350ms typing — 0 Firebase Reads/Writes!)
       // Streams Seller/Master entries to Main Admin & Parent Master in <1s even if Firestore quota is 0!
-      const relayDelayMs = instantDiscrete ? 150 : 500;
+      const relayDelayMs = instantDiscrete ? 100 : 350;
       relayPushTimerRef.current = window.setTimeout(() => {
         relayPushTimerRef.current = null;
         const curParty = partyRef.current;
@@ -1690,34 +1787,48 @@ export function SellerPortalApp({
             setRevokedReason('Admin ne aapka Seller ID pause kar diya hai.');
             return;
           }
+          if (res.staleDate) {
+            lastRelaySigRef.current = '';
+            if (res.agencyDate) {
+              entriesDateRef.current = res.agencyDate;
+            }
+            if (res.sheet) {
+              handleSheetDocRef.current?.(res.sheet);
+            }
+            return;
+          }
           if (res.ok) {
             lastRelaySigRef.current = liveSig;
-            const latestNow = latestEntriesRef.current;
-            const latestSigNow = serializeSheetEntries(
-              sanitizeSheetEntriesForCloud(latestNow['1PM'], curParty.name),
-              sanitizeSheetEntriesForCloud(latestNow['6PM'], curParty.name),
-              sanitizeSheetEntriesForCloud(latestNow['8PM'], curParty.name)
-            );
-            if (latestSigNow === liveSig) {
-              setSyncState('synced');
+            // Only mark 'synced' here if Firestore is in quota cooldown; otherwise keep 'saving'
+            // until Firestore confirms permanent durability so no unsaved edit looks green!
+            if (isFirestoreQuotaCooldownActive()) {
+              const latestNow = latestEntriesRef.current;
+              const latestSigNow = serializeSheetEntries(
+                sanitizeSheetEntriesForCloud(latestNow['1PM'], curParty.name),
+                sanitizeSheetEntriesForCloud(latestNow['6PM'], curParty.name),
+                sanitizeSheetEntriesForCloud(latestNow['8PM'], curParty.name)
+              );
+              if (latestSigNow === liveSig) {
+                setSyncState('synced');
+              }
             }
           } else if (!isFirestoreQuotaCooldownActive()) {
-            // Live Relay unreachable: accelerate Firestore save to ~400ms so Admin still gets data in <=1s on Blaze!
+            // Live Relay unreachable: accelerate Firestore save to ~300ms so Admin still gets data in <=1s!
+            lastRelaySigRef.current = '';
             if (pendingSaveTimerRef.current !== null) {
               window.clearTimeout(pendingSaveTimerRef.current);
             }
             pendingSaveTimerRef.current = window.setTimeout(() => {
               pendingSaveTimerRef.current = null;
               void flushCloudSave(latestEntriesRef.current, changedSessionId);
-            }, 400);
+            }, 300);
           }
         });
       }, relayDelayMs);
 
-      // 2. Low-Read/Write Blaze Firestore durability backup (4s discrete, 8s typing; flushes immediately on leave/background)
-      // Live Relay above already delivered the update to Admin in <1s at 0 Firestore Reads & 0 Firestore Writes!
+      // 2. Fast durable Firestore backup (800ms discrete, 1500ms typing; flushes immediately on leave/background)
       if (!isFirestoreQuotaCooldownActive()) {
-        const debounceMs = instantDiscrete ? 4000 : 8000;
+        const debounceMs = instantDiscrete ? 800 : 1500;
         pendingSaveTimerRef.current = window.setTimeout(() => {
           pendingSaveTimerRef.current = null;
           void flushCloudSave(latestEntriesRef.current, changedSessionId);
@@ -1737,28 +1848,61 @@ export function SellerPortalApp({
       if (dirtyLocalRef.current && pendingSaveTimerRef.current === null && !isFirestoreQuotaCooldownActive()) {
         void flushCloudSave(latestEntriesRef.current);
       }
-    }, 350);
+    }, 300);
     return () => window.clearTimeout(timer);
   }, [agency, party, sheetHydrated, flushCloudSave]);
 
-  // Flush pending debounced seller edits on leave while avoiding rapid WhatsApp-switch write storms
+  // Flush pending seller edits IMMEDIATELY on background/WhatsApp switch/pagehide/online (with keepalive relay!)
   useEffect(() => {
-    const flushPendingBeforeLeave = (forceCloudFlush: boolean) => {
-      if (partyRef.current) {
+    const flushPendingBeforeLeave = () => {
+      const curParty = partyRef.current;
+      const curAgency = agencyRef.current;
+      if (curParty) {
         writeSellerBootCache(
           agencyId,
           partyId,
-          agencyRef.current,
-          partyRef.current,
+          curAgency,
+          curParty,
           latestEntriesRef.current,
           dirtyLocalRef.current,
-          entriesDateRef.current || agencyRef.current?.date || '',
+          entriesDateRef.current || curAgency?.date || '',
           Array.from(pendingDirtySessionsRef.current)
         );
       }
-      if (!dirtyLocalRef.current) return;
+      if (!dirtyLocalRef.current || !curParty || !curAgency) return;
+
+      // Always send keepalive relay POST so Admin sees edits even if app is minimized immediately
+      const live = latestEntriesRef.current;
+      const r1 = sanitizeSheetEntriesForCloud(live['1PM'], curParty.name);
+      const r6 = sanitizeSheetEntriesForCloud(live['6PM'], curParty.name);
+      const r8 = sanitizeSheetEntriesForCloud(live['8PM'], curParty.name);
+      const targetDate = entriesDateRef.current || curAgency.date;
+      if (!(curAgency.date && targetDate && targetDate < curAgency.date)) {
+        const sentSessions = Array.from(pendingDirtySessionsRef.current).filter(
+          (s) => adminPreviewMode || !isSessionEditLocked(s)
+        );
+        if (sentSessions.length > 0) {
+          void relayPushPartySheet(
+            {
+              agencyId,
+              partyId: curParty.partyId,
+              accessKey: curParty.accessKey || '',
+              date: targetDate,
+              entries1PM: r1,
+              entries6PM: r6,
+              entries8PM: r8,
+              changedSessions: sentSessions,
+            },
+            true
+          );
+        }
+      }
+
+      if (relayPushTimerRef.current !== null) {
+        window.clearTimeout(relayPushTimerRef.current);
+        relayPushTimerRef.current = null;
+      }
       if (isFirestoreQuotaCooldownActive()) return;
-      if (!forceCloudFlush && Date.now() - lastCloudSaveAtRef.current < 1000) return;
       if (pendingSaveTimerRef.current !== null) {
         window.clearTimeout(pendingSaveTimerRef.current);
         pendingSaveTimerRef.current = null;
@@ -1767,19 +1911,29 @@ export function SellerPortalApp({
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
-        flushPendingBeforeLeave(false);
+        flushPendingBeforeLeave();
+      } else if (document.visibilityState === 'visible' && dirtyLocalRef.current) {
+        flushPendingBeforeLeave();
       }
     };
-    const handleHardLeave = () => flushPendingBeforeLeave(true);
+    const handleHardLeave = () => flushPendingBeforeLeave();
+    const handleOnline = () => {
+      if (dirtyLocalRef.current) {
+        lastRelaySigRef.current = '';
+        flushPendingBeforeLeave();
+      }
+    };
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('pagehide', handleHardLeave);
     window.addEventListener('beforeunload', handleHardLeave);
+    window.addEventListener('online', handleOnline);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('pagehide', handleHardLeave);
       window.removeEventListener('beforeunload', handleHardLeave);
+      window.removeEventListener('online', handleOnline);
     };
-  }, [agencyId, partyId, flushCloudSave]);
+  }, [agencyId, partyId, adminPreviewMode, isSessionEditLocked, flushCloudSave]);
 
   const handleManualRetrySync = useCallback(() => {
     AppSounds.tap();

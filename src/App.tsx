@@ -117,9 +117,11 @@ import {
   relayBootstrapAgent,
   relayFetchQuotaSummary,
   relayPushAdminAgentSheet,
+  relayPushAdminPartyBalance,
   relayPushAdminPartySheet,
   relayReportQuotaUsage,
   relaySyncAdminRegistry,
+  type RelayPartyBalanceWire,
 } from './services/liveRelay';
 import {
   createBlankRows,
@@ -1979,6 +1981,10 @@ export default function App() {
   const privatesFetchedAtRef = useRef<number>(0);
   const refreshAdminPrivatesRef = useRef<((force?: boolean) => Promise<void>) | null>(null);
   const liveRelayPartyTsRef = useRef<Record<string, number>>({});
+  const liveRelayAgentTsRef = useRef<Record<string, number>>({});
+  const sellerSyncRetryTimerRef = useRef<number | null>(null);
+  const sellerSyncRetryCountRef = useRef<number>(0);
+  const balanceRelayTimersRef = useRef<Record<string, number>>({});
 
   // Merge incoming Seller/Master sheets so <1s Zero-Firestore Live Relay pushes are NEVER overwritten by slower Firestore snapshots
   const mergeIncomingAdminPartySheets = useCallback(
@@ -1986,29 +1992,58 @@ export default function App() {
       if (!Array.isArray(incomingList)) return;
       if (!isFullFirestoreSnapshot && incomingList.length === 0) return;
       const nowMs = Date.now();
+      const hasAnySheetRows = (sh: CloudPartySheetDoc | undefined): boolean =>
+        Boolean(
+          sh &&
+            ((sh.entries1PM && sh.entries1PM.length > 0) ||
+              (sh.entries6PM && sh.entries6PM.length > 0) ||
+              (sh.entries8PM && sh.entries8PM.length > 0))
+        );
 
       if (isFullFirestoreSnapshot) {
         const prevById = new Map<string, CloudPartySheetDoc>();
         for (const existing of cloudSheetsRef.current) {
           prevById.set(existing.partyId, existing);
         }
+        const activeAdminDate = latestStateRef.current.date || '';
         const nextById = new Map<string, CloudPartySheetDoc>();
         for (const inc of incomingList) {
           const prev = prevById.get(inc.partyId);
-          const relayFresh = nowMs - (liveRelayPartyTsRef.current[inc.partyId] || 0) < 35_000;
+          const hasRelayMark = (liveRelayPartyTsRef.current[inc.partyId] || 0) > 0;
           const incTs = getFirestoreTimestampMs(inc.updatedAt);
           const prevTs = prev ? getFirestoreTimestampMs(prev.updatedAt) : 0;
           const isNewerDate = Boolean(inc.date && prev?.date && inc.date > prev.date);
-          if (prev && relayFresh && prevTs > incTs && !isNewerDate) {
+          const isSameDateOrNewer = !inc.date || !prev?.date || inc.date >= prev.date;
+          const prevSig = prev
+            ? serializeFullSheetCanonical(prev.entries1PM || [], prev.entries6PM || [], prev.entries8PM || [])
+            : '';
+          const incSig = serializeFullSheetCanonical(
+            inc.entries1PM || [],
+            inc.entries6PM || [],
+            inc.entries8PM || []
+          );
+          // Keep live relay sheet until Firestore ACTUALLY catches up (newer date, matching content, or newer timestamp)
+          if (
+            prev &&
+            hasRelayMark &&
+            !isNewerDate &&
+            incSig !== prevSig &&
+            (prevTs > incTs || (!isSameDateOrNewer) || (hasAnySheetRows(prev) && !hasAnySheetRows(inc)))
+          ) {
             nextById.set(inc.partyId, prev);
           } else {
+            if (hasRelayMark && (isNewerDate || incSig === prevSig || incTs >= prevTs)) {
+              delete liveRelayPartyTsRef.current[inc.partyId];
+            }
             nextById.set(inc.partyId, inc);
           }
         }
-        // Preserve brand-new Seller/Master sheets pushed via Live Relay before their first Firestore doc lands
+        // Preserve brand-new Seller/Master sheets pushed via Live Relay until their first Firestore doc lands
         for (const [pid, prev] of prevById.entries()) {
-          if (!nextById.has(pid) && nowMs - (liveRelayPartyTsRef.current[pid] || 0) < 35_000) {
-            nextById.set(pid, prev);
+          if (!nextById.has(pid) && (liveRelayPartyTsRef.current[pid] || 0) > 0) {
+            if (!activeAdminDate || !prev.date || prev.date >= activeAdminDate) {
+              nextById.set(pid, prev);
+            }
           }
         }
         const nextList = Array.from(nextById.values());
@@ -2029,13 +2064,19 @@ export default function App() {
         const prevTs = prev ? getFirestoreTimestampMs(prev.updatedAt) : 0;
         const isOlderDate = Boolean(prev?.date && inc.date && inc.date < prev.date);
         if (isOlderDate) continue;
+        const isNewerDate = Boolean(inc.date && prev?.date && inc.date > prev.date);
+        const prevEmptyIncFilled = !hasAnySheetRows(prev) && hasAnySheetRows(inc);
         if (forceLive) {
           const bumpedTs = Math.max(incTs, prevTs + 1, nowMs);
           byId.set(inc.partyId, { ...inc, updatedAt: bumpedTs });
           liveRelayPartyTsRef.current[inc.partyId] = nowMs;
           changed = true;
-        } else if (!prev || incTs >= prevTs || incTs === 0) {
-          byId.set(inc.partyId, inc);
+        } else if (!prev || isNewerDate || incTs >= prevTs || incTs === 0 || prevEmptyIncFilled) {
+          const safeTs = Math.max(incTs, prevTs + 1);
+          byId.set(inc.partyId, prevEmptyIncFilled && incTs < prevTs ? { ...inc, updatedAt: safeTs } : inc);
+          if (prevEmptyIncFilled && incTs < prevTs) {
+            liveRelayPartyTsRef.current[inc.partyId] = nowMs;
+          }
           changed = true;
         }
       }
@@ -2202,10 +2243,71 @@ export default function App() {
     };
   }, [adminSubKind, adminSubOwnerUid, authUserUid, mergeIncomingAdminPartySheets]);
 
-  // Helper: merge incoming agent sheets so live relay pushes are NEVER dropped due to Firestore vs server clock skew
+  // Helper: merge incoming agent sheets so live relay pushes are NEVER overwritten by stale Firestore snapshots
   const mergeIncomingAdminAgentSheets = useCallback(
-    (incomingList: CloudAgentSheetDoc[], forceLive = false) => {
-      if (!Array.isArray(incomingList) || incomingList.length === 0) return;
+    (incomingList: CloudAgentSheetDoc[], forceLive = false, isFullFirestoreSnapshot = false) => {
+      if (!Array.isArray(incomingList)) return;
+      if (!isFullFirestoreSnapshot && incomingList.length === 0) return;
+      const nowMs = Date.now();
+      const hasAnyAgentRows = (sh: CloudAgentSheetDoc | undefined): boolean =>
+        Boolean(
+          sh &&
+            ((sh.entries1PM && sh.entries1PM.length > 0) ||
+              (sh.entries6PM && sh.entries6PM.length > 0) ||
+              (sh.entries8PM && sh.entries8PM.length > 0))
+        );
+
+      if (isFullFirestoreSnapshot) {
+        const prevById = new Map<string, CloudAgentSheetDoc>();
+        for (const existing of cloudAgentSheetsRef.current) {
+          prevById.set(existing.agentId, existing);
+        }
+        const activeAdminDate = latestStateRef.current.date || '';
+        const nextById = new Map<string, CloudAgentSheetDoc>();
+        for (const inc of incomingList) {
+          const prev = prevById.get(inc.agentId);
+          const hasRelayMark = (liveRelayAgentTsRef.current[inc.agentId] || 0) > 0;
+          const incTs = getFirestoreTimestampMs(inc.updatedAt);
+          const prevTs = prev ? getFirestoreTimestampMs(prev.updatedAt) : 0;
+          const isNewerDate = Boolean(inc.date && prev?.date && inc.date > prev.date);
+          const isSameDateOrNewer = !inc.date || !prev?.date || inc.date >= prev.date;
+          const prevSig = prev
+            ? serializeFullSheetCanonical(prev.entries1PM || [], prev.entries6PM || [], prev.entries8PM || [])
+            : '';
+          const incSig = serializeFullSheetCanonical(
+            inc.entries1PM || [],
+            inc.entries6PM || [],
+            inc.entries8PM || []
+          );
+          if (
+            prev &&
+            hasRelayMark &&
+            !isNewerDate &&
+            incSig !== prevSig &&
+            (prevTs > incTs || !isSameDateOrNewer || (hasAnyAgentRows(prev) && !hasAnyAgentRows(inc)))
+          ) {
+            nextById.set(inc.agentId, prev);
+          } else {
+            if (hasRelayMark && (isNewerDate || incSig === prevSig || incTs >= prevTs)) {
+              delete liveRelayAgentTsRef.current[inc.agentId];
+            }
+            nextById.set(inc.agentId, inc);
+          }
+        }
+        for (const [aid, prev] of prevById.entries()) {
+          if (!nextById.has(aid) && (liveRelayAgentTsRef.current[aid] || 0) > 0) {
+            if (!activeAdminDate || !prev.date || prev.date >= activeAdminDate) {
+              nextById.set(aid, prev);
+            }
+          }
+        }
+        const nextList = Array.from(nextById.values());
+        agentSheetsSnapshotSeqRef.current += 1;
+        cloudAgentSheetsRef.current = nextList;
+        setCloudAgentSheets(nextList);
+        return;
+      }
+
       const byId = new Map<string, CloudAgentSheetDoc>();
       for (const existing of cloudAgentSheetsRef.current) {
         byId.set(existing.agentId, existing);
@@ -2217,13 +2319,19 @@ export default function App() {
         const prevTs = prev ? getFirestoreTimestampMs(prev.updatedAt) : 0;
         const isOlderDate = Boolean(prev?.date && inc.date && inc.date < prev.date);
         if (isOlderDate) continue;
+        const isNewerDate = Boolean(inc.date && prev?.date && inc.date > prev.date);
+        const prevEmptyIncFilled = !hasAnyAgentRows(prev) && hasAnyAgentRows(inc);
         if (forceLive) {
-          // Real-time push from Live Relay: always accept immediately and bump timestamp monotonically
-          const bumpedTs = Math.max(incTs, prevTs + 1, Date.now());
+          const bumpedTs = Math.max(incTs, prevTs + 1, nowMs);
           byId.set(inc.agentId, { ...inc, updatedAt: bumpedTs });
+          liveRelayAgentTsRef.current[inc.agentId] = nowMs;
           changed = true;
-        } else if (!prev || incTs >= prevTs || incTs === 0) {
-          byId.set(inc.agentId, inc);
+        } else if (!prev || isNewerDate || incTs >= prevTs || incTs === 0 || prevEmptyIncFilled) {
+          const safeTs = Math.max(incTs, prevTs + 1);
+          byId.set(inc.agentId, prevEmptyIncFilled && incTs < prevTs ? { ...inc, updatedAt: safeTs } : inc);
+          if (prevEmptyIncFilled && incTs < prevTs) {
+            liveRelayAgentTsRef.current[inc.agentId] = nowMs;
+          }
           changed = true;
         }
       }
@@ -2250,7 +2358,7 @@ export default function App() {
       return;
     }
     const unsubAgentSheets = subscribeAdminAgentSheets(adminSubOwnerUid, (agentSheets) => {
-      mergeIncomingAdminAgentSheets(agentSheets, false);
+      mergeIncomingAdminAgentSheets(agentSheets, false, true);
     });
     return () => {
       unsubAgentSheets();
@@ -2260,23 +2368,90 @@ export default function App() {
   const latestRelayRegistryPayloadRef = useRef<Parameters<typeof relaySyncAdminRegistry>[0] | null>(null);
   const lastRelayRegistrySigRef = useRef<string>('');
 
+  const applyRelayPartyBalances = useCallback((balances: RelayPartyBalanceWire[]) => {
+    if (!Array.isArray(balances) || balances.length === 0) return;
+    if (isAdminRestoredViewRef.current) return;
+    const pendingMap = readPendingSellerSyncMap();
+    const byId = new Map<string, RelayPartyBalanceWire>();
+    const byName = new Map<string, RelayPartyBalanceWire>();
+    for (const b of balances) {
+      if (!b || !b.updatedAtMs) continue;
+      if (b.partyId) byId.set(b.partyId, b);
+      const up = (b.name || '').trim().toUpperCase();
+      if (up) byName.set(up, b);
+    }
+    if (byId.size === 0 && byName.size === 0) return;
+
+    // Update cloudPartiesRef optimistically (respecting any local pending edits on this device)
+    let partiesChanged = false;
+    const nextParties = cloudPartiesRef.current.map((p) => {
+      const hit = byId.get(p.partyId) || byName.get(p.name.trim().toUpperCase());
+      if (!hit) return p;
+      const up = p.name.trim().toUpperCase();
+      if (pendingMap[p.partyId.trim().toUpperCase()] || (up && pendingMap[up])) return p;
+      const nextRate = typeof hit.rate === 'number' ? hit.rate : p.rate;
+      const nextDue = typeof hit.due === 'number' ? hit.due : p.due;
+      const nextJoma = typeof hit.joma === 'number' ? hit.joma : p.joma;
+      if (nextRate === p.rate && nextDue === p.due && nextJoma === p.joma) return p;
+      partiesChanged = true;
+      return { ...p, rate: nextRate, due: nextDue, joma: nextJoma };
+    });
+    if (partiesChanged) {
+      cloudPartiesRef.current = nextParties;
+      setCloudParties(nextParties);
+    }
+
+    // Update local Admin sellers state immediately when another Admin device edited Joma/Due/Rate
+    setState((prev) => {
+      let changed = false;
+      const nextSellers = prev.sellers.map((s) => {
+        const up = s.name.trim().toUpperCase();
+        const partyIdKey = makePartyIdFromSeller(s);
+        if (
+          pendingMap[s.id.trim().toUpperCase()] ||
+          pendingMap[partyIdKey.trim().toUpperCase()] ||
+          (up && pendingMap[up])
+        ) {
+          return s;
+        }
+        const hit = byId.get(s.id) || byId.get(partyIdKey) || byName.get(up);
+        if (!hit) return s;
+        // Skip older relay balance if local state already saved more recently
+        if (hit.updatedAtMs && lastSavedAtRef.current > hit.updatedAtMs + 2500) return s;
+        const nextRate = typeof hit.rate === 'number' ? hit.rate : s.rate;
+        const nextDue = typeof hit.due === 'number' ? hit.due : s.due;
+        const nextJoma = typeof hit.joma === 'number' ? hit.joma : s.joma;
+        if (nextRate === s.rate && nextDue === s.due && nextJoma === s.joma) return s;
+        changed = true;
+        return { ...s, rate: nextRate, due: nextDue, joma: nextJoma };
+      });
+      return changed ? { ...prev, sellers: nextSellers } : prev;
+    });
+  }, []);
+
   // Zero-Firestore Instant 1-Second Live Relay for Main Admin <-> Share Admin + Seller/Master portals:
-  // Receives Share Admin & Seller/Master 1PM/6PM/8PM entries instantaneously at 0 Firebase Reads/Writes!
+  // Receives Share Admin & Seller/Master 1PM/6PM/8PM entries AND Joma/Due/Rate edits instantaneously!
   useEffect(() => {
     if (adminSubKind !== 'admin' || !authUserUid || !adminSubOwnerUid) return;
     return connectAdminLiveRelay({
       agencyId: AGENCY_ID,
       onSheets: (relaySheets) => {
-        mergeIncomingAdminAgentSheets(relaySheets, false);
+        mergeIncomingAdminAgentSheets(relaySheets, false, false);
       },
       onSheetUpdate: (relaySheet) => {
-        mergeIncomingAdminAgentSheets([relaySheet], true);
+        mergeIncomingAdminAgentSheets([relaySheet], true, false);
       },
       onPartySheets: (relayPartySheets) => {
         mergeIncomingAdminPartySheets(relayPartySheets, false, false);
       },
       onPartySheetUpdate: (relayPartySheet) => {
         mergeIncomingAdminPartySheets([relayPartySheet], true, false);
+      },
+      onPartyBalances: (relayBalances) => {
+        applyRelayPartyBalances(relayBalances);
+      },
+      onPartyBalanceUpdate: (relayBalance) => {
+        applyRelayPartyBalances([relayBalance]);
       },
       onQuotaReports: (reports) => {
         setCloudQuotaReports(reports);
@@ -2297,7 +2472,7 @@ export default function App() {
             if (res?.ok) {
               lastRelayRegistrySigRef.current = JSON.stringify(payload);
               if (res.sheets.length > 0) {
-                mergeIncomingAdminAgentSheets(res.sheets, false);
+                mergeIncomingAdminAgentSheets(res.sheets, false, false);
               }
               if (res.partySheets.length > 0) {
                 mergeIncomingAdminPartySheets(res.partySheets, false, false);
@@ -2313,6 +2488,7 @@ export default function App() {
     authUserUid,
     mergeIncomingAdminAgentSheets,
     mergeIncomingAdminPartySheets,
+    applyRelayPartyBalances,
   ]);
 
   // Zero-Firestore Admin Quota Meter Reporter (HTTP to server relay only — 0 Firebase Reads/Writes)
@@ -2396,20 +2572,33 @@ export default function App() {
       accessKey: a.accessKey || '',
       assignedUid: a.assignedUid || '',
     }));
+    const localSellerByUpper = new Map<string, Seller>();
+    for (const s of state.sellers) {
+      const up = s.name.trim().toUpperCase();
+      if (up) localSellerByUpper.set(up, s);
+    }
     const partiesRoster = cloudParties
       .filter((p) => p.role !== 'admin')
-      .map((p) => ({
-        partyId: p.partyId,
-        name: p.name,
-        role: (p.role === 'master' ? 'master' : 'client') as 'master' | 'client',
-        parentMasterId: p.parentMasterId || '',
-        parentMasterUid: p.parentMasterUid || '',
-        ancestorMasterIds: Array.isArray(p.ancestorMasterIds) ? p.ancestorMasterIds : [],
-        ancestorMasterUids: Array.isArray(p.ancestorMasterUids) ? p.ancestorMasterUids : [],
-        active: p.active !== false,
-        accessKey: p.accessKey || '',
-        assignedUid: p.assignedUid || '',
-      }));
+      .map((p) => {
+        const directMatch = !p.parentMasterId
+          ? localSellerByUpper.get(p.name.trim().toUpperCase())
+          : undefined;
+        return {
+          partyId: p.partyId,
+          name: p.name,
+          role: (p.role === 'master' ? 'master' : 'client') as 'master' | 'client',
+          parentMasterId: p.parentMasterId || '',
+          parentMasterUid: p.parentMasterUid || '',
+          ancestorMasterIds: Array.isArray(p.ancestorMasterIds) ? p.ancestorMasterIds : [],
+          ancestorMasterUids: Array.isArray(p.ancestorMasterUids) ? p.ancestorMasterUids : [],
+          active: p.active !== false,
+          accessKey: p.accessKey || '',
+          assignedUid: p.assignedUid || '',
+          rate: typeof directMatch?.rate === 'number' ? directMatch.rate : p.rate,
+          due: typeof directMatch?.due === 'number' ? directMatch.due : p.due,
+          joma: typeof directMatch?.joma === 'number' ? directMatch.joma : p.joma,
+        };
+      });
     const payload = {
       agencyId: AGENCY_ID,
       name: 'KK Agency',
@@ -4380,7 +4569,7 @@ export default function App() {
     if (ownSig === lastOwnLedgerSyncSigRef.current) {
       return;
     }
-    const debounceMs = 15000;
+    const debounceMs = 2500;
 
     let pendingTimer: number | null = null;
     const runLedgerChunkSync = () => {
@@ -4931,6 +5120,11 @@ export default function App() {
           });
         }
         clearPendingSellerSync(syncedPendingKeys, syncStartedAt);
+        sellerSyncRetryCountRef.current = 0;
+        if (sellerSyncRetryTimerRef.current !== null) {
+          window.clearTimeout(sellerSyncRetryTimerRef.current);
+          sellerSyncRetryTimerRef.current = null;
+        }
 
         if (isManual) {
           // Refresh cached partyPrivate credentials once on manual Sync IDs (0 archive scans —
@@ -4952,6 +5146,19 @@ export default function App() {
           void recoverFirestoreNetwork();
         }
         setCloudError(formatFirebaseAuthError(err));
+        if (!isFirestoreQuotaExceededError(err) && sellerSyncRetryCountRef.current < 3) {
+          const delayMs = 2000 * Math.pow(2, sellerSyncRetryCountRef.current);
+          sellerSyncRetryCountRef.current += 1;
+          if (sellerSyncRetryTimerRef.current !== null) {
+            window.clearTimeout(sellerSyncRetryTimerRef.current);
+          }
+          sellerSyncRetryTimerRef.current = window.setTimeout(() => {
+            sellerSyncRetryTimerRef.current = null;
+            if (!isAdminRestoredViewRef.current && Object.keys(readPendingSellerSyncMap()).length > 0) {
+              void syncAllSellersToCloud(false);
+            }
+          }, delayMs);
+        }
         return false;
       } finally {
         if (isManual) {
@@ -5221,6 +5428,20 @@ export default function App() {
       cloudPartiesRef.current = optimisticParties;
       setCloudParties(optimisticParties);
 
+      for (const cs of carriedSellers) {
+        const matchedParty = directParties.find(
+          (p) => p.name.trim().toUpperCase() === cs.name.trim().toUpperCase()
+        );
+        void relayPushAdminPartyBalance({
+          agencyId: AGENCY_ID,
+          partyId: matchedParty?.partyId || makePartyIdFromSeller(cs),
+          name: cs.name.trim().toUpperCase(),
+          due: cs.due,
+          joma: cs.joma,
+          rate: cs.rate,
+        });
+      }
+
       void syncAllSellerPartiesBatch(
         authUser.uid,
         agencyDoc.ownerUid,
@@ -5394,7 +5615,7 @@ export default function App() {
           return;
         }
         void syncAllSellersToCloud(false);
-      }, 400);
+      }, 200);
     }
 
     return () => {
@@ -10534,12 +10755,43 @@ export default function App() {
   // Seller CRUD Handlers
   const handleUpdateSeller = (sellerId: string, patch: Partial<Seller>) => {
     const prev = latestStateRef.current;
+    const target = prev.sellers.find((s) => s.id === sellerId);
+    const nextSeller = target ? { ...target, ...patch } : null;
     // Never taint Live Current Day pendingSellerSync while editing an Archived Restored date!
     if (!isAdminRestoredViewRef.current) {
       hasLocalSellerMutationRef.current = true;
-      const target = prev.sellers.find((s) => s.id === sellerId);
       const nextName = (patch.name ?? target?.name ?? '').trim().toUpperCase();
       markPendingSellerSync([sellerId, target?.name?.trim().toUpperCase() || '', nextName]);
+      // Instant <1s Live Relay for Joma / Due / Rate edits -> reaches Seller/Master & other Admin phones immediately
+      if (
+        cloudSession.kind === 'admin' &&
+        nextSeller &&
+        ('due' in patch || 'joma' in patch || 'rate' in patch)
+      ) {
+        const key = sellerId;
+        if (balanceRelayTimersRef.current[key]) {
+          window.clearTimeout(balanceRelayTimersRef.current[key]);
+        }
+        balanceRelayTimersRef.current[key] = window.setTimeout(() => {
+          delete balanceRelayTimersRef.current[key];
+          const liveSeller = latestStateRef.current.sellers.find((s) => s.id === sellerId);
+          if (!liveSeller) return;
+          const upper = liveSeller.name.trim().toUpperCase();
+          const matchedParty = cloudPartiesRef.current.find(
+            (p) =>
+              p.partyId === sellerId ||
+              (!p.parentMasterId && p.name.trim().toUpperCase() === upper)
+          );
+          void relayPushAdminPartyBalance({
+            agencyId: AGENCY_ID,
+            partyId: matchedParty?.partyId || makePartyIdFromSeller(liveSeller),
+            name: upper,
+            rate: liveSeller.rate,
+            due: liveSeller.due,
+            joma: liveSeller.joma,
+          });
+        }, 120);
+      }
     }
     applyImmediateState(
       {

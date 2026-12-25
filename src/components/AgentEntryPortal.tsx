@@ -900,6 +900,7 @@ export function AgentEntryPortal({
       }
 
       lastSerializedRef.current = sig;
+      lastRelaySigRef.current = '';
       if (sheetDoc.date) {
         entriesDateRef.current = sheetDoc.date;
       }
@@ -1226,12 +1227,15 @@ export function AgentEntryPortal({
           lastRelaySigRef.current = sig;
         }
 
+        let firestorePendingRetry = false;
         if (firestorePromise && !fsResult.ok && fsResult.err) {
           if (isFirestoreQuotaExceededError(fsResult.err)) {
             markFirestoreQuotaExceeded();
-          }
-          // If Instant Live Relay already delivered to Main Admin, DO NOT show an error!
-          if (!relayDelivered) {
+          } else if (relayDelivered) {
+            // Relay delivered in <1s, so don't scare the user — BUT DO NOT drop the Firestore write!
+            // Keep dirtyLocalRef true and schedule a quiet background retry until DB confirms durability.
+            firestorePendingRetry = true;
+          } else {
             throw fsResult.err;
           }
         } else if (!firestorePromise && !relayDelivered) {
@@ -1252,21 +1256,23 @@ export function AgentEntryPortal({
           '8PM': clean8,
         };
         for (const s of dirtySessions) {
-          // CRITICAL: Only mark session clean if user did NOT type newer manual edits while this save was in flight!
-          if (sessionEditRevRef.current[s] === sentRevs[s]) {
+          // CRITICAL: Only mark session clean if Firestore confirmed (or quota cooldown) AND user didn't edit mid-flight!
+          if (!firestorePendingRetry && sessionEditRevRef.current[s] === sentRevs[s]) {
             pendingDirtySessionsRef.current.delete(s);
             lastRemoteSessionSigsRef.current[s] = localSessionSigs[s];
             lastRemoteRowIdsBySessionRef.current[s] = new Set(cleanBySession[s].map((r) => r.id));
-          } else {
+          } else if (sessionEditRevRef.current[s] !== sentRevs[s]) {
             hadNewerEditsDuringFlight = true;
           }
         }
         const remainingDirty = pendingDirtySessionsRef.current.size > 0;
         dirtyLocalRef.current = remainingDirty;
-        retryAttemptRef.current = 0;
+        if (!firestorePendingRetry) {
+          retryAttemptRef.current = 0;
+        }
         lastCloudSaveAtRef.current = Date.now();
 
-        if (!remainingDirty && !hadNewerEditsDuringFlight) {
+        if (!firestorePendingRetry && !remainingDirty && !hadNewerEditsDuringFlight) {
           lastSerializedRef.current = sig;
           recentSelfSavedSigsRef.current.add(sig);
           if (recentSelfSavedSigsRef.current.size > 15) {
@@ -1275,11 +1281,24 @@ export function AgentEntryPortal({
           }
         }
 
-        if ((remainingDirty || hadNewerEditsDuringFlight) && pendingSaveTimerRef.current === null) {
+        if (firestorePendingRetry) {
+          const attempt = Math.min(4, retryAttemptRef.current + 1);
+          retryAttemptRef.current = attempt;
+          const delayMs = attempt * 1500;
+          if (autoRetryTimerRef.current !== null) {
+            window.clearTimeout(autoRetryTimerRef.current);
+          }
+          autoRetryTimerRef.current = window.setTimeout(() => {
+            autoRetryTimerRef.current = null;
+            if (dirtyLocalRef.current && !isFirestoreQuotaCooldownActive()) {
+              void flushCloudSave(latestEntriesRef.current);
+            }
+          }, delayMs);
+        } else if ((remainingDirty || hadNewerEditsDuringFlight) && pendingSaveTimerRef.current === null) {
           queuedFlushAfterFlightRef.current = true;
         }
 
-        if (!remainingDirty && !hadNewerEditsDuringFlight && !queuedFlushAfterFlightRef.current) {
+        if (!firestorePendingRetry && !remainingDirty && !hadNewerEditsDuringFlight && !queuedFlushAfterFlightRef.current) {
           setSyncState('synced');
           if (!adminPreviewMode && agentRef.current) {
             writeAgentBootCache(agencyId, agentId, {
@@ -1302,6 +1321,7 @@ export function AgentEntryPortal({
         }
       } catch (err) {
         if (mySaveToken !== saveTokenRef.current) return;
+        lastRelaySigRef.current = '';
         if (isFirestoreQuotaExceededError(err)) {
           markFirestoreQuotaExceeded();
         }
@@ -1375,9 +1395,9 @@ export function AgentEntryPortal({
         firstPendingEditAtRef.current = nowMs;
       }
 
-      // 1. INSTANT LIVE RELAY PUSH (80ms on load/paste/add/delete, 350ms on inline typing — 0 Firestore Reads/Writes!)
+      // 1. INSTANT LIVE RELAY PUSH (80ms on load/paste/add/delete, 300ms on inline typing — 0 Firestore Reads/Writes!)
       // Ensures Main Admin sees Share Admin's 1PM/6PM/8PM data immediately EVEN WHEN Firestore limit is 0!
-      const relayDelayMs = instantDiscrete ? 80 : 350;
+      const relayDelayMs = instantDiscrete ? 80 : 300;
       relayPushTimerRef.current = window.setTimeout(() => {
         relayPushTimerRef.current = null;
         if (isFirestoreQuotaCooldownActive()) {
@@ -1411,42 +1431,49 @@ export function AgentEntryPortal({
             setRevokedReason('Admin ne aapka Share Admin link pause kar diya hai.');
             return;
           }
+          if (res.staleDate) {
+            lastRelaySigRef.current = '';
+            entriesDateRef.current = res.staleDate;
+            return;
+          }
           if (res.ok) {
             lastRelaySigRef.current = liveSig;
-            // Mark synced immediately once Live Relay delivers to Admin (Firestore backup still completes right behind it)
-            const latestNow = latestEntriesRef.current;
-            const latestSigNow = serializeSheetEntries(
-              sanitizeSheetEntriesForCloud(latestNow['1PM'], undefined, AGENT_SHEET_MAX_ROWS),
-              sanitizeSheetEntriesForCloud(latestNow['6PM'], undefined, AGENT_SHEET_MAX_ROWS),
-              sanitizeSheetEntriesForCloud(latestNow['8PM'], undefined, AGENT_SHEET_MAX_ROWS)
-            );
-            if (latestSigNow === liveSig) {
-              setSyncState('synced');
+            // Only mark 'synced' here if Firestore is in quota cooldown; otherwise wait for Firestore durability!
+            if (isFirestoreQuotaCooldownActive()) {
+              const latestNow = latestEntriesRef.current;
+              const latestSigNow = serializeSheetEntries(
+                sanitizeSheetEntriesForCloud(latestNow['1PM'], undefined, AGENT_SHEET_MAX_ROWS),
+                sanitizeSheetEntriesForCloud(latestNow['6PM'], undefined, AGENT_SHEET_MAX_ROWS),
+                sanitizeSheetEntriesForCloud(latestNow['8PM'], undefined, AGENT_SHEET_MAX_ROWS)
+              );
+              if (latestSigNow === liveSig) {
+                setSyncState('synced');
+              }
             }
           } else if (!isFirestoreQuotaCooldownActive()) {
-            // If Live Relay is temporarily unreachable, speed up Blaze Firestore fallback to ~400ms so Admin gets data in <=1s!
+            // If Live Relay is temporarily unreachable, speed up Blaze Firestore fallback to ~300ms so Admin gets data in <=1s!
+            lastRelaySigRef.current = '';
             if (pendingSaveTimerRef.current !== null) {
               window.clearTimeout(pendingSaveTimerRef.current);
             }
             pendingSaveTimerRef.current = window.setTimeout(() => {
               pendingSaveTimerRef.current = null;
               void flushCloudSave(latestEntriesRef.current, changedSessionId);
-            }, 400);
+            }, 300);
           }
         });
       }, relayDelayMs);
 
-      // 2. Low-Read/Write Blaze Firestore durability backup (4s for paste/load/add/delete, 8s for inline typing;
-      //    flushes immediately on app background/pagehide). Instant <1s delivery to Admin already happens via Live Relay above!
+      // 2. Fast durable Firestore backup (800ms discrete, 1500ms typing; flushes immediately on leave/background)
       if (!isFirestoreQuotaCooldownActive()) {
-        const debounceMs = instantDiscrete ? 4000 : 8000;
+        const debounceMs = instantDiscrete ? 800 : 1500;
         pendingSaveTimerRef.current = window.setTimeout(() => {
           pendingSaveTimerRef.current = null;
           void flushCloudSave(latestEntriesRef.current, changedSessionId);
         }, debounceMs);
       }
     },
-    [agencyId, flushCloudSave]
+    [agencyId, adminPreviewMode, flushCloudSave]
   );
 
   // Auto-flush recovered unsaved cache once agency & sheet have hydrated (works via Relay even if Firestore limit is 0!)
@@ -1463,7 +1490,7 @@ export function AgentEntryPortal({
 
   // Flush pending edits immediately when app is backgrounded, restored, comes back online, or unmounts
   useEffect(() => {
-    const flushPendingNow = (forceCloudFlush = false) => {
+    const flushPendingNow = () => {
       if (!adminPreviewMode && agentRef.current) {
         writeAgentBootCache(agencyId, agentId, {
           agency: agencyRef.current,
@@ -1483,8 +1510,31 @@ export function AgentEntryPortal({
         });
       }
       if (!dirtyLocalRef.current) return;
-      // Avoid rapid WhatsApp-switch Firestore write storms while still flushing immediately via Live Relay or on hard leave
-      if (!forceCloudFlush && !isFirestoreQuotaCooldownActive() && Date.now() - lastCloudSaveAtRef.current < 45000) return;
+      const curAgent = agentRef.current;
+      const curAgency = agencyRef.current;
+      if (curAgent && curAgency) {
+        const live = latestEntriesRef.current;
+        const r1 = sanitizeSheetEntriesForCloud(live['1PM'], undefined, AGENT_SHEET_MAX_ROWS);
+        const r6 = sanitizeSheetEntriesForCloud(live['6PM'], undefined, AGENT_SHEET_MAX_ROWS);
+        const r8 = sanitizeSheetEntriesForCloud(live['8PM'], undefined, AGENT_SHEET_MAX_ROWS);
+        const targetDate = entriesDateRef.current || curAgency.date;
+        if (!(curAgency.date && targetDate && targetDate < curAgency.date)) {
+          const sentSessions = Array.from(pendingDirtySessionsRef.current);
+          void relayPushAgentSheet(
+            {
+              agencyId,
+              agentId: curAgent.agentId,
+              accessKey: curAgent.accessKey || '',
+              date: targetDate,
+              entries1PM: r1,
+              entries6PM: r6,
+              entries8PM: r8,
+              changedSessions: sentSessions.length > 0 ? sentSessions : ['1PM', '6PM', '8PM'],
+            },
+            true
+          );
+        }
+      }
       if (pendingSaveTimerRef.current !== null) {
         window.clearTimeout(pendingSaveTimerRef.current);
         pendingSaveTimerRef.current = null;
@@ -1498,15 +1548,16 @@ export function AgentEntryPortal({
 
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
-        flushPendingNow(false);
+        flushPendingNow();
       } else if (document.visibilityState === 'visible' && dirtyLocalRef.current) {
-        flushPendingNow(false);
+        flushPendingNow();
       }
     };
-    const handleHardLeave = () => flushPendingNow(true);
+    const handleHardLeave = () => flushPendingNow();
     const handleOnline = () => {
       if (dirtyLocalRef.current) {
-        flushPendingNow(true);
+        lastRelaySigRef.current = '';
+        flushPendingNow();
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);

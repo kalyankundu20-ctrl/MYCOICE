@@ -237,6 +237,10 @@ interface RelayPartyRecord {
   active: boolean;
   accessKey: string;
   assignedUid: string;
+  rate?: number;
+  due?: number;
+  joma?: number;
+  balanceUpdatedAtMs?: number;
   updatedAtMs: number;
 }
 
@@ -293,6 +297,13 @@ function sanitizeDate(raw: unknown, fallback = ''): string {
 function sanitizeString(raw: unknown, maxLen: number, fallback = ''): string {
   if (typeof raw !== 'string') return fallback;
   return raw.trim().slice(0, maxLen);
+}
+
+function sanitizeMoney(raw: unknown, fallback: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  const clamped = Math.max(-1e9, Math.min(1e9, n));
+  return Math.round(clamped * 100) / 100;
 }
 
 function sanitizeStringList(raw: unknown, maxItems: number, maxLen = 60): string[] {
@@ -455,7 +466,7 @@ function schedulePersist(): void {
   persistTimer = setTimeout(() => {
     persistTimer = null;
     flushRelayStoreToDisk();
-  }, 400);
+  }, 150);
 }
 
 function getOrCreateBucket(agencyId: string): RelayAgencyBucket {
@@ -630,6 +641,45 @@ function getSubPartySheetsForMaster(bucket: RelayAgencyBucket, masterPartyId: st
       (s.parentMasterId === masterPartyId ||
         (Array.isArray(s.ancestorMasterIds) && s.ancestorMasterIds.includes(masterPartyId)))
   );
+}
+
+interface RelayPartyBalancePayload {
+  agencyId: string;
+  partyId: string;
+  name: string;
+  rate?: number;
+  due?: number;
+  joma?: number;
+  updatedAtMs: number;
+}
+
+function buildPartyBalancePayload(p: RelayPartyRecord): RelayPartyBalancePayload | null {
+  if (
+    typeof p.rate !== 'number' &&
+    typeof p.due !== 'number' &&
+    typeof p.joma !== 'number'
+  ) {
+    return null;
+  }
+  return {
+    agencyId: p.agencyId,
+    partyId: p.partyId,
+    name: p.name,
+    ...(typeof p.rate === 'number' ? { rate: p.rate } : {}),
+    ...(typeof p.due === 'number' ? { due: p.due } : {}),
+    ...(typeof p.joma === 'number' ? { joma: p.joma } : {}),
+    updatedAtMs: p.balanceUpdatedAtMs || p.updatedAtMs || 0,
+  };
+}
+
+function getPartyBalancesForBucket(bucket: RelayAgencyBucket): RelayPartyBalancePayload[] {
+  const out: RelayPartyBalancePayload[] = [];
+  for (const p of Object.values(bucket.parties || {})) {
+    if (!p || p.balanceUpdatedAtMs === undefined) continue;
+    const payload = buildPartyBalancePayload(p);
+    if (payload) out.push(payload);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -856,6 +906,21 @@ app.post('/api/relay/admin/sync-registry', async (req: Request, res: Response) =
       const nextParentMasterUid = sanitizeId(p.parentMasterUid, '');
       const nextAncestorMasterIds = sanitizeStringList(p.ancestorMasterIds, 10, 128);
       const nextAncestorMasterUids = sanitizeStringList(p.ancestorMasterUids, 10, 128);
+      const nextRate =
+        typeof p.rate === 'number' && Number.isFinite(p.rate)
+          ? Math.max(0, sanitizeMoney(p.rate, prev?.rate ?? 0))
+          : prev?.rate;
+      const nextDue =
+        typeof p.due === 'number' && Number.isFinite(p.due)
+          ? sanitizeMoney(p.due, prev?.due ?? 0)
+          : prev?.due;
+      const nextJoma =
+        typeof p.joma === 'number' && Number.isFinite(p.joma)
+          ? sanitizeMoney(p.joma, prev?.joma ?? 0)
+          : prev?.joma;
+      const incomingBalTs = Number(p.balanceUpdatedAtMs) || 0;
+      const prevBalTs = prev?.balanceUpdatedAtMs || 0;
+      const keepPrevBalance = prevBalTs > 0 && incomingBalTs > 0 && prevBalTs > incomingBalTs;
       bucket.parties[partyId] = {
         agencyId,
         partyId,
@@ -870,6 +935,19 @@ app.post('/api/relay/admin/sync-registry', async (req: Request, res: Response) =
         active: nextActive,
         accessKey: nextAccessKey,
         assignedUid: nextAssignedUid,
+        ...(keepPrevBalance
+          ? {
+              ...(typeof prev?.rate === 'number' ? { rate: prev.rate } : {}),
+              ...(typeof prev?.due === 'number' ? { due: prev.due } : {}),
+              ...(typeof prev?.joma === 'number' ? { joma: prev.joma } : {}),
+              balanceUpdatedAtMs: prevBalTs,
+            }
+          : {
+              ...(typeof nextRate === 'number' ? { rate: nextRate } : {}),
+              ...(typeof nextDue === 'number' ? { due: nextDue } : {}),
+              ...(typeof nextJoma === 'number' ? { joma: nextJoma } : {}),
+              ...(prevBalTs || incomingBalTs ? { balanceUpdatedAtMs: Math.max(prevBalTs, incomingBalTs) } : {}),
+            }),
         updatedAtMs: now,
       };
       if (prev && prev.active && !nextActive) {
@@ -1286,6 +1364,82 @@ app.post('/api/relay/admin/party-sheet', async (req: Request, res: Response) => 
   res.json({ ok: true, updatedAtMs: now });
 });
 
+// 5a-3. Main Admin pushes instant Joma / Due / Rate edit -> <1s delivery to Party & ALL Admin devices!
+app.post('/api/relay/admin/party-balance', async (req: Request, res: Response) => {
+  const user = await verifyFirebaseIdToken(extractBearerToken(req));
+  if (!user) {
+    res.status(401).json({ error: 'UNAUTHENTICATED' });
+    return;
+  }
+  const body = (req.body || {}) as Record<string, unknown>;
+  const agencyId = sanitizeId(body.agencyId, DEFAULT_AGENCY_ID);
+  const bucket = getOrCreateBucket(agencyId);
+  if (!isAuthorizedAdmin(user, bucket)) {
+    res.status(403).json({ error: 'ADMIN_ONLY' });
+    return;
+  }
+
+  const rawPartyId = sanitizeId(body.partyId, '');
+  const rawName = sanitizeString(body.name, 60, '').toUpperCase();
+  let matched: RelayPartyRecord | undefined = rawPartyId ? bucket.parties[rawPartyId] : undefined;
+  if (!matched && rawName) {
+    matched =
+      Object.values(bucket.parties).find(
+        (p) => !p.parentMasterId && p.name.trim().toUpperCase() === rawName
+      ) ||
+      Object.values(bucket.parties).find((p) => p.name.trim().toUpperCase() === rawName);
+  }
+
+  const now = Date.now();
+  const hasRate = typeof body.rate === 'number' && Number.isFinite(body.rate);
+  const hasDue = typeof body.due === 'number' && Number.isFinite(body.due);
+  const hasJoma = typeof body.joma === 'number' && Number.isFinite(body.joma);
+  if (!hasRate && !hasDue && !hasJoma) {
+    res.status(400).json({ error: 'NO_BALANCE_FIELDS' });
+    return;
+  }
+
+  const resolvedPartyId = matched?.partyId || rawPartyId;
+  const resolvedName = rawName || matched?.name || 'SELLER';
+  const nextRate = hasRate ? Math.max(0, sanitizeMoney(body.rate, matched?.rate ?? 0)) : matched?.rate;
+  const nextDue = hasDue ? sanitizeMoney(body.due, matched?.due ?? 0) : matched?.due;
+  const nextJoma = hasJoma ? sanitizeMoney(body.joma, matched?.joma ?? 0) : matched?.joma;
+
+  if (matched) {
+    if (hasRate) matched.rate = nextRate;
+    if (hasDue) matched.due = nextDue;
+    if (hasJoma) matched.joma = nextJoma;
+    if (rawName) matched.name = rawName;
+    matched.balanceUpdatedAtMs = now;
+    matched.updatedAtMs = now;
+    schedulePersist();
+  }
+
+  const balancePayload: RelayPartyBalancePayload = {
+    agencyId,
+    partyId: resolvedPartyId,
+    name: resolvedName,
+    ...(typeof nextRate === 'number' ? { rate: nextRate } : {}),
+    ...(typeof nextDue === 'number' ? { due: nextDue } : {}),
+    ...(typeof nextJoma === 'number' ? { joma: nextJoma } : {}),
+    updatedAtMs: now,
+  };
+
+  // Broadcast to target party AND to ALL Admin devices (do NOT exclude same UID — Admin may have 2 phones)
+  if (matched) {
+    broadcastToParty(agencyId, matched.partyId, {
+      type: 'relay:party-balance',
+      balance: balancePayload,
+    });
+  }
+  broadcastToAdmins(agencyId, {
+    type: 'relay:party-balance',
+    balance: balancePayload,
+  });
+
+  res.json({ ok: true, balance: balancePayload });
+});
+
 // 5b. Zero-Firestore Live Quota Telemetry: EVERY phone (Admin / Share Admin / Master / Seller)
 // pushes live Firestore usage here within seconds at ZERO Firestore cost -> instant Admin broadcast!
 app.post('/api/relay/quota/report', async (req: Request, res: Response) => {
@@ -1475,6 +1629,7 @@ app.get('/api/relay/admin/stream', async (req: Request, res: Response) => {
     agency: bucket.agency,
     sheets: Object.values(bucket.sheets),
     partySheets: Object.values(bucket.partySheets),
+    partyBalances: getPartyBalancesForBucket(bucket),
     quotaReports: getLatestQuotaReportsForBucket(bucket),
   });
 
@@ -1556,6 +1711,7 @@ app.get('/api/relay/party/stream', async (req: Request, res: Response) => {
     agency: bucket.agency,
     sheet: bucket.partySheets[authz.party.partyId] || null,
     subSheets: authz.party.role === 'master' ? getSubPartySheetsForMaster(bucket, authz.party.partyId) : [],
+    partyBalance: buildPartyBalancePayload(authz.party),
   });
 
   req.on('close', () => {
@@ -1688,6 +1844,7 @@ async function startServer(): Promise<void> {
             agency: bucket.agency,
             sheets: Object.values(bucket.sheets),
             partySheets: Object.values(bucket.partySheets),
+            partyBalances: getPartyBalancesForBucket(bucket),
             quotaReports: getLatestQuotaReportsForBucket(bucket),
           });
           return;
@@ -1718,6 +1875,7 @@ async function startServer(): Promise<void> {
             agency: bucket.agency,
             sheet: bucket.partySheets[authz.party.partyId] || null,
             subSheets: authz.party.role === 'master' ? getSubPartySheetsForMaster(bucket, authz.party.partyId) : [],
+            partyBalance: buildPartyBalancePayload(authz.party),
           });
           return;
         }
