@@ -2960,7 +2960,7 @@ export function subscribeSellerPortal(
     (err) => {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
-        callbacks.onAccessRevoked('Sheet access paused by Admin.');
+        callbacks.onAccessRevoked('Sheet access unavailable. Admin ne ID pause ya password reset kiya ho sakta hai — Retry karein.');
         return;
       }
       handleFirestoreError(err, OperationType.GET, `agencies/${agencyId}/sheets/${partyId}`);
@@ -8440,7 +8440,7 @@ export function subscribeAgentPortal(
     (err) => {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
-        callbacks.onAccessRevoked('Entry sheet access paused by Admin.');
+        callbacks.onAccessRevoked('Entry sheet access unavailable. Admin ne link pause ya reset kiya ho sakta hai — Retry karein.');
         return;
       }
       handleFirestoreError(err, OperationType.GET, `agencies/${agencyId}/agentSheets/${agentId}`);

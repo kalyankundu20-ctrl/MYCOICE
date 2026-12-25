@@ -183,6 +183,7 @@ interface RelayAgentRecord {
   active: boolean;
   accessKey: string;
   assignedUid: string;
+  assignedUids?: string[];
   updatedAtMs: number;
 }
 
@@ -237,6 +238,7 @@ interface RelayPartyRecord {
   active: boolean;
   accessKey: string;
   assignedUid: string;
+  assignedUids?: string[];
   rate?: number;
   due?: number;
   joma?: number;
@@ -539,7 +541,10 @@ function authorizeShareAdmin(
     }
   } else {
     for (const candidate of Object.values(bucket.agents)) {
-      if (candidate.assignedUid && candidate.assignedUid === user.uid) {
+      if (
+        (candidate.assignedUid && candidate.assignedUid === user.uid) ||
+        (Array.isArray(candidate.assignedUids) && candidate.assignedUids.includes(user.uid))
+      ) {
         matched = candidate;
         break;
       }
@@ -553,7 +558,11 @@ function authorizeShareAdmin(
     return { ok: false, status: 403, error: 'AGENT_PAUSED' };
   }
 
-  const uidMatches = Boolean(matched.assignedUid && matched.assignedUid === user.uid);
+  const existingUids = Array.isArray(matched.assignedUids) ? matched.assignedUids : [];
+  const uidMatches = Boolean(
+    (matched.assignedUid && matched.assignedUid === user.uid) ||
+    existingUids.includes(user.uid)
+  );
   const keyMatches = Boolean(accessKeyInput && matched.accessKey && safeEqualStrings(matched.accessKey, accessKeyInput));
   const adminMatches = isAuthorizedAdmin(user, bucket);
 
@@ -561,11 +570,21 @@ function authorizeShareAdmin(
     return { ok: false, status: 403, error: 'UNAUTHORIZED_AGENT' };
   }
 
-  // Bind verified Firebase uid when authenticated with a valid accessKey
-  if (keyMatches && !adminMatches && matched.assignedUid !== user.uid) {
-    matched.assignedUid = user.uid;
-    matched.updatedAtMs = Date.now();
-    schedulePersist();
+  // Bind verified Firebase uid when authenticated with a valid accessKey without evicting other active phones
+  if (keyMatches && !adminMatches) {
+    let changed = false;
+    if (matched.assignedUid !== user.uid) {
+      matched.assignedUid = user.uid;
+      changed = true;
+    }
+    if (!existingUids.includes(user.uid)) {
+      matched.assignedUids = [...existingUids.slice(-19), user.uid];
+      changed = true;
+    }
+    if (changed) {
+      matched.updatedAtMs = Date.now();
+      schedulePersist();
+    }
   }
 
   return { ok: true, agent: matched };
@@ -602,7 +621,10 @@ function authorizeParty(
     }
   } else {
     for (const candidate of Object.values(bucket.parties)) {
-      if (candidate.assignedUid && candidate.assignedUid === user.uid) {
+      if (
+        (candidate.assignedUid && candidate.assignedUid === user.uid) ||
+        (Array.isArray(candidate.assignedUids) && candidate.assignedUids.includes(user.uid))
+      ) {
         matched = candidate;
         break;
       }
@@ -616,7 +638,11 @@ function authorizeParty(
     return { ok: false, status: 403, error: 'PARTY_PAUSED' };
   }
 
-  const uidMatches = Boolean(matched.assignedUid && matched.assignedUid === user.uid);
+  const existingUids = Array.isArray(matched.assignedUids) ? matched.assignedUids : [];
+  const uidMatches = Boolean(
+    (matched.assignedUid && matched.assignedUid === user.uid) ||
+    existingUids.includes(user.uid)
+  );
   const keyMatches = Boolean(accessKeyInput && matched.accessKey && safeEqualStrings(matched.accessKey, accessKeyInput));
   const adminMatches = isAuthorizedAdmin(user, bucket);
 
@@ -624,10 +650,20 @@ function authorizeParty(
     return { ok: false, status: 403, error: 'UNAUTHORIZED_PARTY' };
   }
 
-  if (keyMatches && !adminMatches && matched.assignedUid !== user.uid) {
-    matched.assignedUid = user.uid;
-    matched.updatedAtMs = Date.now();
-    schedulePersist();
+  if (keyMatches && !adminMatches) {
+    let changed = false;
+    if (matched.assignedUid !== user.uid) {
+      matched.assignedUid = user.uid;
+      changed = true;
+    }
+    if (!existingUids.includes(user.uid)) {
+      matched.assignedUids = [...existingUids.slice(-19), user.uid];
+      changed = true;
+    }
+    if (changed) {
+      matched.updatedAtMs = Date.now();
+      schedulePersist();
+    }
   }
 
   return { ok: true, party: matched };
@@ -837,7 +873,15 @@ app.post('/api/relay/admin/sync-registry', async (req: Request, res: Response) =
       const prev = bucket.agents[agentId];
       const nextActive = a.active !== false;
       const nextAccessKey = sanitizeString(a.accessKey, 64, prev?.accessKey || '');
-      const nextAssignedUid = sanitizeId(a.assignedUid, '') || prev?.assignedUid || '';
+      const accessKeyChanged = Boolean(prev?.accessKey && nextAccessKey && prev.accessKey !== nextAccessKey);
+      const incomingAssignedUid = sanitizeId(a.assignedUid, '');
+      const nextAssignedUid = accessKeyChanged
+        ? incomingAssignedUid
+        : incomingAssignedUid || prev?.assignedUid || '';
+      const prevUids = !accessKeyChanged && Array.isArray(prev?.assignedUids) ? prev.assignedUids : [];
+      const nextAssignedUids = nextAssignedUid && !prevUids.includes(nextAssignedUid)
+        ? [...prevUids.slice(-19), nextAssignedUid]
+        : prevUids;
       const nextName = sanitizeString(a.name, 60, prev?.name || 'SHARE ADMIN');
       bucket.agents[agentId] = {
         agencyId,
@@ -848,12 +892,18 @@ app.post('/api/relay/admin/sync-registry', async (req: Request, res: Response) =
         active: nextActive,
         accessKey: nextAccessKey,
         assignedUid: nextAssignedUid,
+        assignedUids: nextAssignedUids,
         updatedAtMs: now,
       };
       if (prev && prev.active && !nextActive) {
         broadcastToAgent(agencyId, agentId, {
           type: 'relay:agent-paused',
           reason: 'Admin ne aapka Share Admin link pause kar diya hai.',
+        });
+      } else if (accessKeyChanged) {
+        broadcastToAgent(agencyId, agentId, {
+          type: 'relay:agent-paused',
+          reason: 'Admin ne naya Share Admin link banaya hai. Naye link se login karein.',
         });
       }
       // Keep sheet metadata aligned with agency metadata
@@ -878,6 +928,8 @@ app.post('/api/relay/admin/sync-registry', async (req: Request, res: Response) =
       for (const existingId of Object.keys(bucket.agents)) {
         if (!incomingIds.has(existingId)) {
           bucket.agents[existingId].active = false;
+          bucket.agents[existingId].assignedUid = '';
+          bucket.agents[existingId].assignedUids = [];
           broadcastToAgent(agencyId, existingId, {
             type: 'relay:agent-paused',
             reason: 'Admin ne aapka Share Admin link remove kar diya hai.',
@@ -900,7 +952,15 @@ app.post('/api/relay/admin/sync-registry', async (req: Request, res: Response) =
       const nextActive = p.active !== false;
       const nextRole: 'master' | 'client' = p.role === 'master' ? 'master' : 'client';
       const nextAccessKey = sanitizeString(p.accessKey, 64, prev?.accessKey || '');
-      const nextAssignedUid = sanitizeId(p.assignedUid, '') || prev?.assignedUid || '';
+      const accessKeyChanged = Boolean(prev?.accessKey && nextAccessKey && prev.accessKey !== nextAccessKey);
+      const incomingAssignedUid = sanitizeId(p.assignedUid, '');
+      const nextAssignedUid = accessKeyChanged
+        ? incomingAssignedUid
+        : incomingAssignedUid || prev?.assignedUid || '';
+      const prevUids = !accessKeyChanged && Array.isArray(prev?.assignedUids) ? prev.assignedUids : [];
+      const nextAssignedUids = nextAssignedUid && !prevUids.includes(nextAssignedUid)
+        ? [...prevUids.slice(-19), nextAssignedUid]
+        : prevUids;
       const nextName = sanitizeString(p.name, 60, prev?.name || 'SELLER');
       const nextParentMasterId = sanitizeId(p.parentMasterId, '');
       const nextParentMasterUid = sanitizeId(p.parentMasterUid, '');
@@ -935,6 +995,7 @@ app.post('/api/relay/admin/sync-registry', async (req: Request, res: Response) =
         active: nextActive,
         accessKey: nextAccessKey,
         assignedUid: nextAssignedUid,
+        assignedUids: nextAssignedUids,
         ...(keepPrevBalance
           ? {
               ...(typeof prev?.rate === 'number' ? { rate: prev.rate } : {}),
@@ -954,6 +1015,11 @@ app.post('/api/relay/admin/sync-registry', async (req: Request, res: Response) =
         broadcastToParty(agencyId, partyId, {
           type: 'relay:party-paused',
           reason: 'Admin ne aapka Seller ID pause kar diya hai.',
+        });
+      } else if (accessKeyChanged) {
+        broadcastToParty(agencyId, partyId, {
+          type: 'relay:party-paused',
+          reason: 'Admin ne aapka ID/Password ya Link reset kar diya hai. Naye ID/Link se login karein.',
         });
       }
       const existingPartySheet = bucket.partySheets[partyId];
@@ -978,6 +1044,8 @@ app.post('/api/relay/admin/sync-registry', async (req: Request, res: Response) =
       for (const existingId of Object.keys(bucket.parties)) {
         if (!incomingPartyIds.has(existingId)) {
           bucket.parties[existingId].active = false;
+          bucket.parties[existingId].assignedUid = '';
+          bucket.parties[existingId].assignedUids = [];
           broadcastToParty(agencyId, existingId, {
             type: 'relay:party-paused',
             reason: 'Admin ne aapka Seller ID remove kar diya hai.',

@@ -141,9 +141,37 @@ service cloud.firestore {
         get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(partyId)).data.active == true;
     }
 
+    function isPartyLinkMember(agencyId, partyId) {
+      return isActiveAgencyMember(agencyId) &&
+        getMemberDoc(agencyId).partyId == partyId &&
+        isPartyActive(agencyId, partyId) &&
+        (
+          get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(partyId)).data.assignedUid == request.auth.uid ||
+          (
+            ('accessKey' in getMemberDoc(agencyId)) &&
+            isValidAccessKey(getMemberDoc(agencyId).accessKey) &&
+            getMemberDoc(agencyId).accessKey == get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(partyId)).data.accessKey
+          )
+        );
+    }
+
     function isAgentActive(agencyId, agentId) {
       return exists(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)) &&
         get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.active == true;
+    }
+
+    function isAgentLinkMember(agencyId, agentId) {
+      return isActiveAgentMember(agencyId) &&
+        getMemberDoc(agencyId).partyId == agentId &&
+        isAgentActive(agencyId, agentId) &&
+        (
+          get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.assignedUid == request.auth.uid ||
+          (
+            ('accessKey' in getMemberDoc(agencyId)) &&
+            isValidAccessKey(getMemberDoc(agencyId).accessKey) &&
+            getMemberDoc(agencyId).accessKey == get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.accessKey
+          )
+        );
     }
 
     // Server-clock IST session cutoff check (1PM -> 12:55=775, 6PM -> 17:55=1075, 8PM -> 19:55=1195)
@@ -934,7 +962,20 @@ service cloud.firestore {
       match /parties/{partyId} {
         allow get: if isSignedIn() && isValidId(agencyId) && isValidId(partyId) && (
           isExistingDocAdmin() ||
-          (resource != null && existing().assignedUid == request.auth.uid && existing().active == true && isActiveAgencyMember(agencyId)) ||
+          (
+            resource != null &&
+            existing().active == true &&
+            isActiveAgencyMember(agencyId) &&
+            getMemberDoc(agencyId).partyId == partyId &&
+            (
+              existing().assignedUid == request.auth.uid ||
+              (
+                ('accessKey' in getMemberDoc(agencyId)) &&
+                isValidAccessKey(getMemberDoc(agencyId).accessKey) &&
+                getMemberDoc(agencyId).accessKey == existing().accessKey
+              )
+            )
+          ) ||
           (
             isActiveMasterMember(agencyId) && resource != null && (
               existing().parentMasterUid == request.auth.uid ||
@@ -1019,8 +1060,16 @@ service cloud.firestore {
             (
               // Action 4: Assigned active Master/Client records server-verified app-open timestamp for Admin visibility
               existing().active == true &&
-              existing().assignedUid == request.auth.uid &&
               isActiveAgencyMember(agencyId) &&
+              getMemberDoc(agencyId).partyId == partyId &&
+              (
+                existing().assignedUid == request.auth.uid ||
+                (
+                  ('accessKey' in getMemberDoc(agencyId)) &&
+                  isValidAccessKey(getMemberDoc(agencyId).accessKey) &&
+                  getMemberDoc(agencyId).accessKey == existing().accessKey
+                )
+              ) &&
               incoming().lastOpenedAt == request.time &&
               incoming().diff(existing()).affectedKeys().hasOnly(['lastOpenedAt', 'openCount', 'updatedAt'])
             ) ||
@@ -1133,12 +1182,7 @@ service cloud.firestore {
       match /sheets/{sheetId} {
         allow get: if isSignedIn() && isValidId(agencyId) && isValidId(sheetId) && (
           isExistingDocAdmin() ||
-          (
-            (resource == null || existing().assignedUid == request.auth.uid || existing().assignedUid == '') &&
-            isActiveAgencyMember(agencyId) &&
-            isPartyActive(agencyId, sheetId) &&
-            get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(sheetId)).data.assignedUid == request.auth.uid
-          ) ||
+          isPartyLinkMember(agencyId, sheetId) ||
           (
             isActiveMasterMember(agencyId) && resource != null && (
               existing().parentMasterUid == request.auth.uid ||
@@ -1173,14 +1217,11 @@ service cloud.firestore {
           (
             isAgencyAdmin(agencyId) ||
             (
-              isActiveAgencyMember(agencyId) &&
-              sheetId == getMemberDoc(agencyId).partyId &&
+              isPartyLinkMember(agencyId, sheetId) &&
               incoming().partyId == sheetId &&
               incoming().assignedUid == request.auth.uid &&
               incoming().ownerUid == get(/databases/$(database)/documents/agencies/$(agencyId)).data.ownerUid &&
               incoming().date == get(/databases/$(database)/documents/agencies/$(agencyId)).data.date &&
-              isPartyActive(agencyId, sheetId) &&
-              get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(sheetId)).data.assignedUid == request.auth.uid &&
               (incoming().entries1PM.size() == 0 || isSessionAllowedForAgency(agencyId, 775)) &&
               (incoming().entries6PM.size() == 0 || isSessionAllowedForAgency(agencyId, 1075)) &&
               (incoming().entries8PM.size() == 0 || isSessionAllowedForAgency(agencyId, 1195))
@@ -1221,10 +1262,7 @@ service cloud.firestore {
             ) ||
             (
               // Action 2: Active Party editing their own entry sheet (enforces 12:55 / 5:55 / 7:55 IST cutoffs)
-              (existing().assignedUid == request.auth.uid || existing().assignedUid == '') &&
-              isActiveAgencyMember(agencyId) &&
-              isPartyActive(agencyId, existing().partyId) &&
-              get(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(existing().partyId)).data.assignedUid == request.auth.uid &&
+              isPartyLinkMember(agencyId, existing().partyId) &&
               (
                 incoming().date == existing().date ||
                 incoming().date == get(/databases/$(database)/documents/agencies/$(agencyId)).data.date
@@ -1438,10 +1476,17 @@ service cloud.firestore {
           isExistingDocAdmin() ||
           (
             resource != null &&
-            existing().assignedUid == request.auth.uid &&
             existing().active == true &&
             isActiveAgentMember(agencyId) &&
-            getMemberDoc(agencyId).partyId == agentId
+            getMemberDoc(agencyId).partyId == agentId &&
+            (
+              existing().assignedUid == request.auth.uid ||
+              (
+                ('accessKey' in getMemberDoc(agencyId)) &&
+                isValidAccessKey(getMemberDoc(agencyId).accessKey) &&
+                getMemberDoc(agencyId).accessKey == existing().accessKey
+              )
+            )
           ) ||
           isAgencyAdmin(agencyId)
         );
@@ -1483,9 +1528,16 @@ service cloud.firestore {
             ) ||
             (
               existing().active == true &&
-              existing().assignedUid == request.auth.uid &&
               isActiveAgentMember(agencyId) &&
               getMemberDoc(agencyId).partyId == agentId &&
+              (
+                existing().assignedUid == request.auth.uid ||
+                (
+                  ('accessKey' in getMemberDoc(agencyId)) &&
+                  isValidAccessKey(getMemberDoc(agencyId).accessKey) &&
+                  getMemberDoc(agencyId).accessKey == existing().accessKey
+                )
+              ) &&
               incoming().lastOpenedAt == request.time &&
               incoming().diff(existing()).affectedKeys().hasOnly(['lastOpenedAt', 'openCount', 'updatedAt'])
             ) ||
@@ -1504,13 +1556,7 @@ service cloud.firestore {
       match /agentSheets/{agentId} {
         allow get: if isSignedIn() && isValidId(agencyId) && isValidId(agentId) && (
           isExistingDocAdmin() ||
-          (
-            (resource == null || existing().assignedUid == request.auth.uid || existing().assignedUid == '') &&
-            isActiveAgentMember(agencyId) &&
-            getMemberDoc(agencyId).partyId == agentId &&
-            isAgentActive(agencyId, agentId) &&
-            get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.assignedUid == request.auth.uid
-          ) ||
+          isAgentLinkMember(agencyId, agentId) ||
           isAgencyAdmin(agencyId)
         );
         allow list: if isVerifiedUser() && (
@@ -1528,10 +1574,7 @@ service cloud.firestore {
           (
             isAgencyAdmin(agencyId) ||
             (
-              isActiveAgentMember(agencyId) &&
-              getMemberDoc(agencyId).partyId == agentId &&
-              isAgentActive(agencyId, agentId) &&
-              get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.assignedUid == request.auth.uid &&
+              isAgentLinkMember(agencyId, agentId) &&
               incoming().assignedUid == request.auth.uid &&
               incoming().ownerUid == get(/databases/$(database)/documents/agencies/$(agencyId)).data.ownerUid &&
               incoming().date == get(/databases/$(database)/documents/agencies/$(agencyId)).data.date
@@ -1554,11 +1597,7 @@ service cloud.firestore {
               ])
             ) ||
             (
-              (existing().assignedUid == request.auth.uid || existing().assignedUid == '') &&
-              isActiveAgentMember(agencyId) &&
-              getMemberDoc(agencyId).partyId == agentId &&
-              isAgentActive(agencyId, agentId) &&
-              get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId)).data.assignedUid == request.auth.uid &&
+              isAgentLinkMember(agencyId, agentId) &&
               (
                 incoming().date == existing().date ||
                 (
@@ -1595,9 +1634,7 @@ service cloud.firestore {
           isExistingDocAdmin() ||
           (
             syncId == 'preview' &&
-            isActiveAgentMember(agencyId) &&
-            isAgentActive(agencyId, getMemberDoc(agencyId).partyId) &&
-            get(/databases/$(database)/documents/agencies/$(agencyId)/agents/$(getMemberDoc(agencyId).partyId)).data.assignedUid == request.auth.uid
+            isAgentLinkMember(agencyId, getMemberDoc(agencyId).partyId)
           ) ||
           isAgencyAdmin(agencyId)
         );
