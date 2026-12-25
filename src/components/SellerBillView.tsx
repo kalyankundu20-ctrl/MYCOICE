@@ -1080,17 +1080,17 @@ export const SellerBillView = memo(function SellerBillView({
               </tbody>
               {visibleBills.length > 0 && (
                 <tfoot>
-                  <tr className="h-[35px] sm:h-auto kk-table-head text-white text-[11.5px] sm:text-[14.5px] tracking-[-0.025em] sm:tracking-normal font-extrabold font-sans tabular-nums align-middle">
-                    <td className="bill-col-name sticky left-0 z-10 bg-[var(--kk-brand)] dark:bg-[#22305B] sm:min-w-[128px] px-1 sm:px-3 py-1 sm:py-3 text-center font-sans sm:text-[13.5px] font-extrabold uppercase tracking-[-0.02em] sm:tracking-wide border-r border-white/10 whitespace-nowrap">
+                  <tr className="h-[35px] sm:h-auto kk-table-head text-white text-[12px] sm:text-[15px] tracking-[-0.025em] sm:tracking-normal font-extrabold font-sans tabular-nums align-middle">
+                    <td className="bill-col-name sticky left-0 z-10 bg-[var(--kk-brand)] dark:bg-[#22305B] sm:min-w-[128px] px-0.5 sm:px-3 py-0.5 sm:py-3 text-center font-sans sm:text-[14px] font-extrabold uppercase leading-none tracking-[-0.03em] sm:tracking-wide border-r border-white/10 whitespace-nowrap">
                       <span className="block truncate sm:overflow-visible">TOTAL ({visibleBills.length})</span>
                     </td>
-                    <td className="bill-col-sess px-[1px] sm:px-2.5 py-1 sm:py-3 text-center text-white sm:text-[14.5px] border-r border-white/10 whitespace-nowrap">{formatINR(totals.mor)}</td>
-                    <td className="bill-col-day px-[1px] sm:px-2.5 py-1 sm:py-3 text-center text-white sm:text-[14.5px] border-r border-white/10 whitespace-nowrap">{formatINR(totals.day)}</td>
-                    <td className="bill-col-sess px-[1px] sm:px-2.5 py-1 sm:py-3 text-center text-white sm:text-[14.5px] border-r border-white/10 whitespace-nowrap">{formatINR(totals.eve)}</td>
-                    <td className="bill-col-sold px-[1px] sm:px-2.5 py-1 sm:py-3 text-center text-white sm:text-[14.5px] border-r border-white/10 whitespace-nowrap">{formatINR(totals.sold)}</td>
-                    <td className="bill-col-bill px-[1px] sm:px-2.5 py-1 sm:py-3 text-center text-white sm:text-[14.5px] border-r border-white/10 whitespace-nowrap">{formatINR(totals.bill)}</td>
+                    <td className="bill-col-sess px-[1px] sm:px-2.5 py-0.5 sm:py-3 leading-none text-center text-white sm:text-[15px] border-r border-white/10 whitespace-nowrap">{formatINR(totals.mor)}</td>
+                    <td className="bill-col-day px-[1px] sm:px-2.5 py-0.5 sm:py-3 leading-none text-center text-white sm:text-[15px] border-r border-white/10 whitespace-nowrap">{formatINR(totals.day)}</td>
+                    <td className="bill-col-sess px-[1px] sm:px-2.5 py-0.5 sm:py-3 leading-none text-center text-white sm:text-[15px] border-r border-white/10 whitespace-nowrap">{formatINR(totals.eve)}</td>
+                    <td className="bill-col-sold px-[1px] sm:px-2.5 py-0.5 sm:py-3 leading-none text-center text-white sm:text-[15px] border-r border-white/10 whitespace-nowrap">{formatINR(totals.sold)}</td>
+                    <td className="bill-col-bill px-[1px] sm:px-2.5 py-0.5 sm:py-3 leading-none text-center text-white sm:text-[15px] border-r border-white/10 whitespace-nowrap">{formatINR(totals.bill)}</td>
                     <td
-                      className={`bill-col-fresh px-[1px] sm:px-2.5 py-1 sm:py-3 text-center sm:text-[14.5px] border-r border-white/10 whitespace-nowrap ${
+                      className={`bill-col-fresh px-[1px] sm:px-2.5 py-0.5 sm:py-3 leading-none text-center sm:text-[15px] border-r border-white/10 whitespace-nowrap ${
                         totals.fresh > 0
                           ? 'text-emerald-300'
                           : totals.fresh < 0
