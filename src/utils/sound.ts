@@ -398,20 +398,58 @@ const LEADING_SILENCE_SEC = 0.006; // 6ms pure zero lead-in prevents DAC start p
 const TRAILING_SILENCE_SEC = 0.018; // 18ms pure zero tail prevents teardown pop
 const SCHEDULE_LOOKAHEAD_SEC = 0.004; // 4ms cushion avoids UI jitter clicks while staying snappy
 const MAX_PEAK_AMPLITUDE = 0.24; // Strict headroom ceiling prevents phone speaker clipping
-const WAV_SAMPLE_RATE = 22050; // Crisp, ultra-compact PCM WAV for instant HTML5 fallback
+const WAV_SAMPLE_RATE = 22050; // Crisp, ultra-compact PCM WAV for instant HTML5 playback
 const GESTURE_UNLOCK_DEBOUNCE_MS = 80; // Collapse touchend + click burst on iPhone into one wake
+const GESTURE_FRESHNESS_WINDOW_MS = 400; // Covers iOS synthetic click latency after touchend
+
+const SOUND_POOL_SIZES: Record<SoundName, number> = {
+  tap: 3,
+  add: 2,
+  success: 1,
+  warning: 1,
+  limitAlert: 1,
+  prizeReveal: 1,
+  remove: 1,
+  maaTara: 1,
+};
+
+const EAGER_PRIME_SOUNDS: SoundName[] = [
+  'tap',
+  'add',
+  'success',
+  'warning',
+  'limitAlert',
+  'prizeReveal',
+  'remove',
+];
+
+interface HtmlAudioPoolEntry {
+  elements: HTMLAudioElement[];
+  nextIndex: number;
+}
 
 let audioCtx: AudioContext | null = null;
 let masterGainNode: GainNode | null = null;
 let bufferCache = new Map<SoundName, AudioBuffer>();
 let wavBlobUrlCache = new Map<SoundName, string>();
-let htmlAudioBySound = new Map<SoundName, HTMLAudioElement>();
+const htmlAudioPools = new Map<SoundName, HtmlAudioPoolEntry>();
+const primedElements = new WeakSet<HTMLAudioElement>();
+const primingElements = new WeakSet<HTMLAudioElement>();
+let htmlAudioPoolPrimed = false;
 let unlockedOnce = false;
 let listenersBound = false;
 let lastUnlockMs = 0;
 let lastResumeAttemptMs = 0;
 let lastActivationGestureMs = 0;
 let inActivationCallbackDepth = 0;
+
+function isIosDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iPad|iPhone|iPod/i.test(ua)) return true;
+  // iPadOS 13+ reports Macintosh with touch points
+  return navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1;
+}
 
 const WELCOME_VOICE_URL = '/assets/welcome-kk-agency-v2.wav';
 
@@ -422,7 +460,10 @@ let welcomeGestureArmed = false;
 
 function isInsideRealUserGesture(): boolean {
   if (inActivationCallbackDepth > 0) return true;
-  if (typeof performance !== 'undefined' && performance.now() - lastActivationGestureMs <= 220) {
+  if (
+    typeof performance !== 'undefined' &&
+    performance.now() - lastActivationGestureMs <= GESTURE_FRESHNESS_WINDOW_MS
+  ) {
     return true;
   }
   try {
@@ -703,27 +744,156 @@ function getWavObjectUrl(name: SoundName): string {
   return uri;
 }
 
-function getDedicatedHtmlAudio(name: SoundName): HTMLAudioElement | null {
+function createHtmlAudioVoice(name: SoundName): HTMLAudioElement | null {
   if (typeof Audio === 'undefined') return null;
-  const existing = htmlAudioBySound.get(name);
-  if (existing) return existing;
   try {
     const el = new Audio(getWavObjectUrl(name));
     el.preload = 'auto';
     el.volume = 0.85;
     el.setAttribute('playsinline', 'true');
-    htmlAudioBySound.set(name, el);
+    el.setAttribute('webkit-playsinline', 'true');
+    try {
+      el.load();
+    } catch {
+      // Ignore eager load errors on restricted contexts
+    }
     return el;
   } catch {
     return null;
   }
 }
 
-function playViaHtmlAudioFallback(name: SoundName): boolean {
+function ensureHtmlAudioPool(name: SoundName): HtmlAudioPoolEntry | null {
+  if (typeof Audio === 'undefined') return null;
+  let pool = htmlAudioPools.get(name);
+  if (!pool) {
+    const size = SOUND_POOL_SIZES[name];
+    const elements: HTMLAudioElement[] = [];
+    for (let i = 0; i < size; i++) {
+      const el = createHtmlAudioVoice(name);
+      if (el) elements.push(el);
+    }
+    if (elements.length === 0) return null;
+    pool = { elements, nextIndex: 0 };
+    htmlAudioPools.set(name, pool);
+    return pool;
+  }
+
+  // Self-heal any slot whose media decoder errored or lost its source after long backgrounding
+  for (let i = 0; i < pool.elements.length; i++) {
+    const el = pool.elements[i];
+    if (el.error || !el.src) {
+      const fresh = createHtmlAudioVoice(name);
+      if (fresh) {
+        pool.elements[i] = fresh;
+        htmlAudioPoolPrimed = false;
+      }
+    }
+  }
+  return pool;
+}
+
+function preloadIosHtmlAudioPools() {
+  for (const name of EAGER_PRIME_SOUNDS) {
+    ensureHtmlAudioPool(name);
+  }
+}
+
+function primeHtmlAudioPoolsOnGesture() {
+  if (htmlAudioPoolPrimed || typeof Audio === 'undefined') return;
+  let allPrimed = true;
+  for (const name of EAGER_PRIME_SOUNDS) {
+    const pool = ensureHtmlAudioPool(name);
+    if (!pool) {
+      allPrimed = false;
+      continue;
+    }
+    for (const el of pool.elements) {
+      if (primedElements.has(el)) continue;
+      // Never mute/interrupt an element already actively playing an unmuted sound
+      if (!el.paused && !el.ended && !el.muted) {
+        primedElements.add(el);
+        continue;
+      }
+      if (primingElements.has(el)) continue;
+      allPrimed = false;
+      primingElements.add(el);
+      el.muted = true;
+      el.volume = 0;
+      try {
+        const p = el.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            primedElements.add(el);
+            // Only pause/reset if a real unmuted sound hasn't claimed this voice in the meantime
+            if (primingElements.has(el)) {
+              primingElements.delete(el);
+              try {
+                el.pause();
+                if (el.readyState >= 1) {
+                  el.currentTime = 0;
+                }
+              } catch {
+                // ignore
+              }
+              el.muted = false;
+              el.volume = 0.85;
+            }
+          }).catch(() => {
+            if (primingElements.has(el)) {
+              primingElements.delete(el);
+              el.muted = false;
+              el.volume = 0.85;
+            }
+          });
+        } else {
+          primingElements.delete(el);
+          primedElements.add(el);
+          el.muted = false;
+          el.volume = 0.85;
+        }
+      } catch {
+        primingElements.delete(el);
+        el.muted = false;
+        el.volume = 0.85;
+      }
+    }
+  }
+  if (allPrimed) {
+    htmlAudioPoolPrimed = true;
+  }
+}
+
+function playViaHtmlAudioPool(name: SoundName, fromRealGesture: boolean): boolean {
   if (!soundEnabled) return false;
-  const el = getDedicatedHtmlAudio(name);
-  if (!el) return false;
+  const pool = ensureHtmlAudioPool(name);
+  if (!pool || pool.elements.length === 0) return false;
+
+  // Prefer a voice that is not actively playing an unmuted sound; otherwise advance round-robin
+  const count = pool.elements.length;
+  let chosenIdx = pool.nextIndex % count;
+  for (let offset = 0; offset < count; offset++) {
+    const idx = (pool.nextIndex + offset) % count;
+    const candidate = pool.elements[idx];
+    if (candidate.paused || candidate.ended || primingElements.has(candidate)) {
+      chosenIdx = idx;
+      break;
+    }
+  }
+  pool.nextIndex = (chosenIdx + 1) % count;
+
+  let el = pool.elements[chosenIdx];
+  if (el.error || !el.src) {
+    const fresh = createHtmlAudioVoice(name);
+    if (!fresh) return false;
+    pool.elements[chosenIdx] = fresh;
+    el = fresh;
+    htmlAudioPoolPrimed = false;
+  }
+
   try {
+    // Claim the slot away from any in-flight silent prime
+    primingElements.delete(el);
     el.muted = false;
     el.volume = 0.85;
     if (el.readyState >= 1) {
@@ -734,9 +904,34 @@ function playViaHtmlAudioFallback(name: SoundName): boolean {
       }
     }
     const p = el.play();
-    if (p && typeof p.catch === 'function') {
-      p.catch(() => {
-        // Autoplay policy blocked outside gesture
+    if (p && typeof p.then === 'function') {
+      p.then(() => {
+        primedElements.add(el);
+      }).catch((err) => {
+        const errName = err instanceof Error ? err.name : '';
+        if (errName === 'AbortError') {
+          return;
+        }
+        if (errName === 'NotAllowedError') {
+          // Force re-prime on the next user gesture
+          htmlAudioPoolPrimed = false;
+        } else {
+          // Recreate unhealthy slot so the next tap plays cleanly
+          const fresh = createHtmlAudioVoice(name);
+          if (fresh) {
+            pool.elements[chosenIdx] = fresh;
+            htmlAudioPoolPrimed = false;
+          }
+        }
+        // Best-effort Web Audio safety net if an async cue was blocked on this HTMLAudioElement
+        if (soundEnabled && audioCtx && (audioCtx.state as string) === 'running') {
+          playBufferOnContext(audioCtx, name);
+        } else if (soundEnabled && fromRealGesture && errName !== 'NotAllowedError') {
+          const fallbackCtx = getOrCreateAudioContext(true);
+          if (fallbackCtx && (fallbackCtx.state as string) === 'running') {
+            playBufferOnContext(fallbackCtx, name);
+          }
+        }
       });
     }
     return true;
@@ -853,6 +1048,15 @@ function unlockOnActivationGesture() {
 
   inActivationCallbackDepth += 1;
   try {
+    configureAudioSession();
+
+    if (isIosDevice()) {
+      // On iOS, keep the Blob-URL HTML5 <audio> pool primary to avoid Apple's idle Web Audio
+      // AURemoteIO silent-disconnect bug where audioCtx.state falsely stays 'running'.
+      primeHtmlAudioPoolsOnGesture();
+      return;
+    }
+
     const ctx = getOrCreateAudioContext(true);
     if (!ctx) return;
 
@@ -885,6 +1089,11 @@ export function wakeSoundEngine() {
   lastActivationGestureMs = performance.now();
   lastUnlockMs = 0;
   configureAudioSession();
+  if (isIosDevice()) {
+    htmlAudioPoolPrimed = false;
+    primeHtmlAudioPoolsOnGesture();
+    return;
+  }
   const ctx = getOrCreateAudioContext(true);
   if (!ctx) return;
   resumeContextSafely(ctx, true);
@@ -899,6 +1108,10 @@ export function initSoundEngine() {
   // Set iOS AVAudioSession once at init (never toggle mid-session).
   configureAudioSession();
 
+  if (isIosDevice()) {
+    preloadIosHtmlAudioPools();
+  }
+
   // Bind ONLY to clean iOS user-activation events (skip duplicate mouseup on touch devices).
   const handleActivationGesture = () => {
     unlockOnActivationGesture();
@@ -911,6 +1124,15 @@ export function initSoundEngine() {
   const handleForegroundReturn = () => {
     if (!soundEnabled) return;
     configureAudioSession();
+    if (isIosDevice()) {
+      // Heal any voice slot whose media pipeline errored while backgrounded (never reload healthy slots)
+      for (const name of EAGER_PRIME_SOUNDS) {
+        if (htmlAudioPools.has(name)) {
+          ensureHtmlAudioPool(name);
+        }
+      }
+      return;
+    }
     if (audioCtx && (audioCtx.state as string) !== 'closed' && (audioCtx.state as string) !== 'running') {
       resumeContextSafely(audioCtx, true);
     }
@@ -985,23 +1207,37 @@ function playSound(name: SoundName): boolean {
   initSoundEngine();
 
   const fromRealGesture = isInsideRealUserGesture();
+
+  if (isIosDevice()) {
+    // Play directly via the in-memory Blob-URL HTML5 <audio> voice pool on iPhone/iPad so
+    // Apple's AVPlayer pipeline handles audio reliably even after long idle periods.
+    if (playViaHtmlAudioPool(name, fromRealGesture)) {
+      return true;
+    }
+    const fallbackCtx = getOrCreateAudioContext(fromRealGesture);
+    if (fallbackCtx && (fallbackCtx.state as string) === 'running') {
+      return playBufferOnContext(fallbackCtx, name);
+    }
+    return false;
+  }
+
   const ctx = getOrCreateAudioContext(fromRealGesture);
   if (!ctx) {
-    return fromRealGesture ? playViaHtmlAudioFallback(name) : false;
+    return fromRealGesture ? playViaHtmlAudioPool(name, true) : false;
   }
 
   if ((ctx.state as string) === 'running') {
     const ok = playBufferOnContext(ctx, name);
     if (ok) return true;
-    return fromRealGesture ? playViaHtmlAudioFallback(name) : false;
+    return fromRealGesture ? playViaHtmlAudioPool(name, true) : false;
   }
 
-  // Context is 'suspended' or 'interrupted' (e.g. after iPhone call, lock, or notification):
+  // Context is 'suspended' or 'interrupted':
   // Call ctx.resume() synchronously inside the gesture AND play the pre-warmed Blob-URL WAV
-  // synchronously (NO setTimeout, because iOS blocks play() inside delayed timers!).
+  // synchronously (NO setTimeout, because mobile browsers block play() inside delayed timers).
   resumeContextSafely(ctx, fromRealGesture);
   if (fromRealGesture) {
-    return playViaHtmlAudioFallback(name);
+    return playViaHtmlAudioPool(name, true);
   }
   return false;
 }
