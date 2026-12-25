@@ -3503,60 +3503,93 @@ export function SellerPortalApp({
         <div>
             {activeTab === 'My Bill' && myBill && (
               <div className="space-y-3.5">
-                {/* Summary KPI Grid (Strictly Sold, Bill, Prize, Fresh / Net Total — NO cut margin) */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  <div className="kk-surface-card kk-kpi-tickets rounded-2xl p-3.5">
-                    <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">Total Sold</div>
-                    <div className="text-xl sm:text-2xl font-black font-mono-tabular text-slate-950 dark:text-white mt-0.5">
+                {/* Executive Summary KPI Strip (Matches Admin Bill Tab — All Centered) */}
+                <div className="grid grid-cols-2 lg:grid-cols-5 gap-1.5 sm:gap-2.5">
+                  <div className="kk-brand-gradient kk-kpi-tickets text-white rounded-xl sm:rounded-2xl px-2.5 py-2 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+                    <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
+                      Total Sold
+                    </div>
+                    <div className="mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold font-mono-tabular tracking-[-0.02em] text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
                       {formatINR(myBill.sold)}
                     </div>
-                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+                    <div className="text-[9.5px] sm:text-[10.5px] font-semibold text-white/65 mt-1 whitespace-nowrap">
                       1PM + 6PM + 8PM
                     </div>
                   </div>
-                  <div className="kk-surface-card kk-kpi-gross rounded-2xl p-3.5">
-                    <div className="text-[11px] font-bold text-slate-500 dark:text-teal-200/85">Gross Bill</div>
-                    <div className="text-xl sm:text-2xl font-black font-mono-tabular text-slate-950 dark:text-white mt-0.5">
+                  <div className="kk-brand-gradient kk-kpi-gross text-white rounded-xl sm:rounded-2xl px-2.5 py-2 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+                    <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-sky-100/85 whitespace-nowrap">
+                      Gross Bill
+                    </div>
+                    <div className="mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold font-mono-tabular tracking-[-0.02em] text-sky-200 drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
                       {formatINR(myBill.bill)}
                     </div>
-                    <div className="text-[11px] font-semibold font-mono-tabular mt-0.5">
-                      <span className="text-slate-500 dark:text-slate-300">Fresh: </span>
-                      <span
-                        className={
-                          myBill.fresh > 0
-                            ? 'text-emerald-700 dark:text-emerald-300 font-bold'
-                            : myBill.fresh < 0
-                              ? 'text-rose-600 dark:text-rose-400 font-bold'
-                              : 'text-slate-700 dark:text-slate-200'
-                        }
-                      >
-                        {formatINR(myBill.fresh)}
-                      </span>
+                    <div className="text-[9.5px] sm:text-[10.5px] font-semibold text-sky-100/70 mt-1 whitespace-nowrap">
+                      Total Sale Value
                     </div>
                   </div>
-                  <div className="kk-surface-card kk-kpi-prizes rounded-2xl p-3.5">
-                    <div className="text-[11px] font-bold text-slate-500 dark:text-rose-300/90">Prize (-)</div>
-                    <div className="text-xl sm:text-2xl font-black font-mono-tabular text-emerald-700 dark:text-rose-400 mt-0.5">
+                  <div className="kk-brand-gradient kk-kpi-prizes text-white rounded-xl sm:rounded-2xl px-2.5 py-2 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+                    <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-rose-100/85 whitespace-nowrap">
+                      Prize (−)
+                    </div>
+                    <div
+                      className={`mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap ${
+                        myBill.prizeTotal > 0 ? 'text-rose-300' : 'text-emerald-300'
+                      }`}
+                    >
                       {formatINR(myBill.prizeTotal)}
                     </div>
-                    <div className="text-[11px] font-semibold text-emerald-700 dark:text-rose-300 mt-0.5">
+                    <div className="text-[9.5px] sm:text-[10.5px] font-semibold text-white/75 mt-1 whitespace-nowrap">
                       {hasAnyWinningNumbers ? `${myBill.prizes.length} Wins` : 'Waiting Win #'}
                     </div>
                   </div>
-                  <div className="kk-brand-gradient kk-kpi-net text-white rounded-2xl p-3.5 shadow-md">
-                    <div className="text-[11px] font-bold text-indigo-100">Net Total</div>
+                  <div className="kk-brand-gradient kk-kpi-fresh text-white rounded-xl sm:rounded-2xl px-2.5 py-2 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+                    <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-emerald-100/85 whitespace-nowrap">
+                      Fresh Bill (=)
+                    </div>
                     <div
-                      className={`text-xl sm:text-2xl font-black font-mono-tabular mt-0.5 ${
-                        myBill.total > 0
+                      className={`mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap ${
+                        myBill.fresh > 0
                           ? 'text-emerald-300 dark:text-[#34F5C5]'
-                          : myBill.total < 0
+                          : myBill.fresh < 0
                             ? 'text-rose-300'
                             : 'text-white'
                       }`}
                     >
-                      {formatINR(myBill.total)}
+                      {formatINR(myBill.fresh)}
                     </div>
-                    <div className="text-[10.5px] font-semibold text-indigo-100 font-mono-tabular mt-0.5">
+                    <div className="text-[9.5px] sm:text-[10.5px] font-semibold text-white/65 mt-1 whitespace-nowrap">
+                      Bill − Prize
+                    </div>
+                  </div>
+                  <div className="col-span-2 lg:col-span-1 kk-brand-gradient kk-kpi-net text-white rounded-xl sm:rounded-2xl px-2.5 py-2 sm:px-4 sm:py-3.5 flex flex-col items-center justify-center text-center border border-white/15 shadow-md overflow-hidden">
+                    <div className="text-[11.5px] sm:text-[13px] lg:text-xs leading-tight font-bold tracking-wide text-white/90 whitespace-nowrap">
+                      Net Payable Total
+                    </div>
+                    {(() => {
+                      const netText = `${formatINR(myBill.total)}`;
+                      const mobileSizeClass =
+                        netText.length <= 6
+                          ? 'text-[52px] min-[390px]:text-[64px] min-[420px]:text-[72px] sm:text-[78px]'
+                          : netText.length <= 8
+                            ? 'text-[48px] min-[390px]:text-[58px] min-[420px]:text-[66px] sm:text-[72px]'
+                            : netText.length <= 10
+                              ? 'text-[40px] min-[390px]:text-[48px] min-[420px]:text-[54px] sm:text-[62px]'
+                              : 'text-[34px] min-[390px]:text-[40px] min-[420px]:text-[44px] sm:text-[50px]';
+                      return (
+                        <div
+                          className={`mt-0.5 ${mobileSizeClass} lg:text-[28px] xl:text-[32px] leading-[0.98] font-extrabold font-mono-tabular tracking-[-0.025em] whitespace-nowrap max-w-full drop-shadow-[0_2px_10px_rgba(0,0,0,0.28)] ${
+                            myBill.total > 0
+                              ? 'text-emerald-300 dark:text-[#34F5C5]'
+                              : myBill.total < 0
+                                ? 'text-rose-300'
+                                : 'text-white'
+                          }`}
+                        >
+                          {netText}
+                        </div>
+                      );
+                    })()}
+                    <div className="text-[10px] font-semibold text-indigo-100/90 mt-1 whitespace-nowrap">
                       Joma − / Due +
                     </div>
                   </div>
@@ -3564,11 +3597,11 @@ export function SellerPortalApp({
 
                 {/* Detailed Breakdown Card: Time-Wise (1PM/6PM/8PM), Sold, Bill, Prize, Fresh, Joma, Due, Total */}
                 <div className="kk-surface-card rounded-2xl overflow-hidden">
-                  <div className="kk-table-head text-white px-4 py-3 flex items-center justify-between gap-2">
+                  <div className="kk-table-head text-white px-4 py-3 flex flex-wrap items-center justify-center sm:justify-between gap-2 text-center sm:text-left">
                     <span className="text-xs sm:text-sm font-extrabold break-words">
                       {myBill.name} — Daily Bill Summary
                     </span>
-                    <div className="shrink-0 flex items-center gap-1.5">
+                    <div className="shrink-0 flex items-center justify-center gap-1.5">
                       <button
                         type="button"
                         onClick={openMyBillCardModal}
@@ -3608,10 +3641,10 @@ export function SellerPortalApp({
                     </div>
                   </div>
 
-                  <div className="p-3.5 sm:p-4 space-y-2.5 font-mono-tabular">
+                  <div className="p-3 sm:p-4 space-y-2 font-mono-tabular">
                     {/* Row 1: Time-Wise Sold + Total Sold */}
-                    <div className="grid grid-cols-4 gap-2">
-                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-amber-400/25 rounded-xl p-2 sm:p-2.5 text-center">
+                    <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
+                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-amber-400/25 rounded-xl p-2 sm:p-2.5 text-center flex flex-col items-center justify-center">
                         <div className="font-sans text-[10px] font-bold text-amber-800 dark:text-amber-300">1PM (MOR)</div>
                         <div className="text-sm sm:text-base font-black text-slate-950 dark:text-white mt-0.5">
                           {formatINR(myBill.mor)}
@@ -3620,7 +3653,7 @@ export function SellerPortalApp({
                           {formatINR(myBill.amt1pm)}
                         </div>
                       </div>
-                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-sky-400/25 rounded-xl p-2 sm:p-2.5 text-center">
+                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-sky-400/25 rounded-xl p-2 sm:p-2.5 text-center flex flex-col items-center justify-center">
                         <div className="font-sans text-[10px] font-bold text-sky-800 dark:text-sky-300">6PM (DAY)</div>
                         <div className="text-sm sm:text-base font-black text-slate-950 dark:text-white mt-0.5">
                           {formatINR(myBill.day)}
@@ -3629,7 +3662,7 @@ export function SellerPortalApp({
                           {formatINR(myBill.amt6pm)}
                         </div>
                       </div>
-                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-violet-400/25 rounded-xl p-2 sm:p-2.5 text-center">
+                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-violet-400/25 rounded-xl p-2 sm:p-2.5 text-center flex flex-col items-center justify-center">
                         <div className="font-sans text-[10px] font-bold text-violet-800 dark:text-violet-300">8PM (EVE)</div>
                         <div className="text-sm sm:text-base font-black text-slate-950 dark:text-white mt-0.5">
                           {formatINR(myBill.eve)}
@@ -3638,7 +3671,7 @@ export function SellerPortalApp({
                           {formatINR(myBill.amt8pm)}
                         </div>
                       </div>
-                      <div className="bg-indigo-50/70 dark:bg-teal-500/15 border border-indigo-200/80 dark:border-teal-400/35 rounded-xl p-2 sm:p-2.5 text-center">
+                      <div className="bg-indigo-50/80 dark:bg-teal-500/15 border border-indigo-200/80 dark:border-teal-400/35 rounded-xl p-2 sm:p-2.5 text-center flex flex-col items-center justify-center">
                         <div className="font-sans text-[10px] font-bold text-[var(--kk-brand)] dark:text-teal-200">SOLD</div>
                         <div className="text-sm sm:text-base font-black text-[var(--kk-brand)] dark:text-white mt-0.5">
                           {formatINR(myBill.sold)}
@@ -3650,14 +3683,14 @@ export function SellerPortalApp({
                     </div>
 
                     {/* Row 2: Prize, Fresh, Joma, Due, Total */}
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                      <div className="bg-emerald-50/60 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-400/30 rounded-xl p-2.5 text-center">
-                        <div className="font-sans text-[10px] font-bold text-emerald-800 dark:text-emerald-300">PRIZE (-)</div>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2">
+                      <div className="bg-emerald-50/60 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-400/30 rounded-xl p-2.5 text-center flex flex-col items-center justify-center">
+                        <div className="font-sans text-[10px] font-bold text-emerald-800 dark:text-emerald-300">PRIZE (−)</div>
                         <div className="text-sm sm:text-base font-black text-emerald-800 dark:text-emerald-200 mt-0.5">
                           {formatINR(myBill.prizeTotal)}
                         </div>
                       </div>
-                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-slate-700/75 rounded-xl p-2.5 text-center">
+                      <div className="bg-slate-50 dark:bg-[#0D1A33] border border-slate-200/80 dark:border-slate-700/75 rounded-xl p-2.5 text-center flex flex-col items-center justify-center">
                         <div className="font-sans text-[10px] font-bold text-slate-600 dark:text-slate-300">FRESH BILL</div>
                         <div
                           className={`text-sm sm:text-base font-black mt-0.5 ${
@@ -3671,27 +3704,27 @@ export function SellerPortalApp({
                           {formatINR(myBill.fresh)}
                         </div>
                       </div>
-                      <div className="bg-sky-50/70 dark:bg-sky-500/15 border border-sky-200/80 dark:border-sky-400/30 rounded-xl p-2.5 text-center">
-                        <div className="font-sans text-[10px] font-bold text-sky-900 dark:text-sky-300">JOMA (-)</div>
+                      <div className="bg-sky-50/70 dark:bg-sky-500/15 border border-sky-200/80 dark:border-sky-400/30 rounded-xl p-2.5 text-center flex flex-col items-center justify-center">
+                        <div className="font-sans text-[10px] font-bold text-sky-900 dark:text-sky-300">JOMA (−)</div>
                         <div className="text-sm sm:text-base font-black text-sky-950 dark:text-sky-200 mt-0.5">
                           {formatINR(myBill.joma)}
                         </div>
                       </div>
-                      <div className="bg-amber-50/70 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-400/30 rounded-xl p-2.5 text-center">
+                      <div className="bg-amber-50/70 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-400/30 rounded-xl p-2.5 text-center flex flex-col items-center justify-center">
                         <div className="font-sans text-[10px] font-bold text-amber-900 dark:text-amber-300">DUE (+)</div>
                         <div className="text-sm sm:text-base font-black text-amber-950 dark:text-amber-200 mt-0.5">
                           {formatINR(myBill.due)}
                         </div>
                       </div>
-                      <div className="col-span-2 sm:col-span-1 bg-indigo-50/90 dark:bg-teal-500/20 border border-indigo-200 dark:border-teal-400/40 rounded-xl p-2.5 text-center">
-                        <div className="font-sans text-[10px] font-bold text-[var(--kk-brand)] dark:text-teal-200">NET TOTAL</div>
+                      <div className="col-span-2 sm:col-span-1 kk-brand-gradient text-white border border-white/15 rounded-xl p-2.5 text-center flex flex-col items-center justify-center shadow-xs">
+                        <div className="font-sans text-[10px] font-bold text-white/85">NET TOTAL</div>
                         <div
-                          className={`text-base font-black mt-0.5 ${
+                          className={`text-lg sm:text-base font-extrabold mt-0.5 ${
                             myBill.total > 0
-                              ? 'text-emerald-700 dark:text-[#34F5C5]'
+                              ? 'text-emerald-300 dark:text-[#34F5C5]'
                               : myBill.total < 0
-                                ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-slate-950 dark:text-white'
+                                ? 'text-rose-300'
+                                : 'text-white'
                           }`}
                         >
                           {formatINR(myBill.total)}
@@ -3700,8 +3733,8 @@ export function SellerPortalApp({
                     </div>
                   </div>
 
-                  <div className="px-4 pb-4 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                    <span className="inline-flex items-center gap-1 font-semibold">
+                  <div className="px-4 pb-4 flex flex-wrap items-center justify-center sm:justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 text-center">
+                    <span className="inline-flex items-center justify-center gap-1 font-semibold">
                       <Lock className="w-3 h-3 text-slate-400 dark:text-slate-500" />
                       {party.parentMasterId
                         ? 'Joma aur Due aapke Master ke dwara update hota hai'

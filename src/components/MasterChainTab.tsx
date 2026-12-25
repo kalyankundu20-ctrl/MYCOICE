@@ -390,48 +390,60 @@ export function MasterChainTab({
 
       {/* Executive KPI Summary Strip (NO Cut Margin — strictly Sold, Bill, Prize, Fresh Bill, Net Payable) */}
       {!billSheetOnly && (
-        <section aria-label="Sub-sellers billing summary" className="grid grid-cols-2 lg:grid-cols-5 gap-2.5">
-          <div className="kk-surface-card rounded-2xl px-4 py-3">
-            <div className="text-[11px] font-semibold text-slate-500">Sub-Sellers Sold</div>
-            <div className="mt-1 text-xl font-bold font-mono-tabular text-slate-950">
+        <section aria-label="Sub-sellers billing summary" className="grid grid-cols-2 lg:grid-cols-5 gap-1.5 sm:gap-2.5">
+          <div className="kk-brand-gradient kk-kpi-tickets text-white rounded-xl sm:rounded-2xl px-2.5 py-2 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+            <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
+              Sub-Sellers Sold
+            </div>
+            <div className="mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold font-mono-tabular tracking-[-0.02em] text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
               {formatINR(totals.sold)}
             </div>
-            <div className="text-[10.5px] font-semibold text-emerald-700 mt-0.5">
+            <div className="text-[9.5px] sm:text-[10.5px] font-semibold text-emerald-300 mt-1 whitespace-nowrap">
               {subParties.length} Sub-Sellers · {connectedCount} Live
             </div>
           </div>
-          <div className="kk-surface-card rounded-2xl px-4 py-3">
-            <div className="text-[11px] font-semibold text-slate-500">Gross Bill</div>
-            <div className="mt-1 text-xl font-bold font-mono-tabular text-slate-950">
+          <div className="kk-brand-gradient kk-kpi-gross text-white rounded-xl sm:rounded-2xl px-2.5 py-2 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+            <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-sky-100/85 whitespace-nowrap">
+              Gross Bill
+            </div>
+            <div className="mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold font-mono-tabular tracking-[-0.02em] text-sky-200 drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
               {formatINR(totals.bill)}
             </div>
-            <div className="text-[10.5px] font-semibold text-slate-500 mt-0.5">
+            <div className="text-[9.5px] sm:text-[10.5px] font-semibold text-sky-100/70 mt-1 whitespace-nowrap">
               1PM + 6PM + 8PM
             </div>
           </div>
-          <div className="kk-surface-card rounded-2xl px-4 py-3">
-            <div className="text-[11px] font-semibold text-slate-500">Sub Prizes (-)</div>
-            <div className="mt-1 text-xl font-bold font-mono-tabular text-emerald-700">
+          <div className="kk-brand-gradient kk-kpi-prizes text-white rounded-xl sm:rounded-2xl px-2.5 py-2 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+            <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-rose-100/85 whitespace-nowrap">
+              Sub Prizes (−)
+            </div>
+            <div
+              className={`mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap ${
+                totals.prize > 0 ? 'text-rose-300' : 'text-emerald-300'
+              }`}
+            >
               {formatINR(totals.prize)}
             </div>
-            <div className="text-[10.5px] font-semibold text-slate-500 mt-0.5">
+            <div className="text-[9.5px] sm:text-[10.5px] font-semibold text-white/70 mt-1 whitespace-nowrap">
               Winning Total
             </div>
           </div>
-          <div className="kk-surface-card rounded-2xl px-4 py-3">
-            <div className="text-[11px] font-semibold text-slate-500">Fresh Bill (=)</div>
+          <div className="kk-brand-gradient kk-kpi-fresh text-white rounded-xl sm:rounded-2xl px-2.5 py-2 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] overflow-hidden">
+            <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-emerald-100/85 whitespace-nowrap">
+              Fresh Bill (=)
+            </div>
             <div
-              className={`mt-1 text-xl font-bold font-mono-tabular ${
+              className={`mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap ${
                 totals.fresh > 0
-                  ? 'text-emerald-700'
+                  ? 'text-emerald-300'
                   : totals.fresh < 0
-                    ? 'text-rose-600'
-                    : 'text-slate-950'
+                    ? 'text-rose-300'
+                    : 'text-white'
               }`}
             >
               {formatINR(totals.fresh)}
             </div>
-            <div className="text-[10.5px] font-semibold text-slate-500 mt-0.5">
+            <div className="text-[9.5px] sm:text-[10.5px] font-semibold text-white/65 mt-1 whitespace-nowrap">
               Bill − Prize
             </div>
           </div>
