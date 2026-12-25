@@ -2233,7 +2233,7 @@ export function AgentEntryPortal({
             </button>
             {AGENT_SESSION_TABS.map((tab) => {
               const isActive = activeTab === tab.id;
-              const locked = isSessionEditLocked(tab.id);
+              const locked = sessionLockMap[tab.id].isLocked;
               return (
                 <button
                   key={tab.id}
@@ -2280,8 +2280,11 @@ export function AgentEntryPortal({
                   }}
                   className="kk-brand-gradient kk-kpi-tickets text-white rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] hover:brightness-110 transition-all cursor-pointer overflow-hidden"
                 >
-                  <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
-                    Morning (1PM)
+                  <div className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
+                    {sessionLockMap['1PM'].isLocked && (
+                      <Lock className="w-2.5 h-2.5 text-rose-300 shrink-0" />
+                    )}
+                    <span>Morning (1PM)</span>
                   </div>
                   <div className="mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold text-white font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
                     {formatINR(agentSellerDashboard.totals.mor)}
@@ -2295,8 +2298,11 @@ export function AgentEntryPortal({
                   }}
                   className="kk-brand-gradient kk-kpi-gross text-white rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] hover:brightness-110 transition-all cursor-pointer overflow-hidden"
                 >
-                  <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
-                    Day (6PM)
+                  <div className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
+                    {sessionLockMap['6PM'].isLocked && (
+                      <Lock className="w-2.5 h-2.5 text-rose-300 shrink-0" />
+                    )}
+                    <span>Day (6PM)</span>
                   </div>
                   <div className="mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold text-white font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
                     {formatINR(agentSellerDashboard.totals.day)}
@@ -2310,8 +2316,11 @@ export function AgentEntryPortal({
                   }}
                   className="kk-brand-gradient kk-kpi-prizes text-white rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] hover:brightness-110 transition-all cursor-pointer overflow-hidden"
                 >
-                  <div className="text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
-                    Evening (8PM)
+                  <div className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
+                    {sessionLockMap['8PM'].isLocked && (
+                      <Lock className="w-2.5 h-2.5 text-rose-300 shrink-0" />
+                    )}
+                    <span>Evening (8PM)</span>
                   </div>
                   <div className="mt-1 text-[22px] leading-none sm:text-[26px] font-extrabold text-white font-mono-tabular tracking-[-0.02em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)] whitespace-nowrap">
                     {formatINR(agentSellerDashboard.totals.eve)}
@@ -2603,15 +2612,29 @@ export function AgentEntryPortal({
                   const st = sessionLockMap[activeSession];
                   if (adminPreviewMode) {
                     return (
-                      <div className="bg-amber-50 border border-amber-200 text-amber-950 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div
+                        className={`border rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                          st.isLocked
+                            ? 'bg-rose-50 border-rose-200 text-rose-950'
+                            : 'bg-amber-50 border-amber-200 text-amber-950'
+                        }`}
+                      >
                         <span className="inline-flex items-center gap-1.5 font-extrabold">
-                          <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                          {st.isLocked ? (
+                            <Lock className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                          ) : (
+                            <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                          )}
                           <span>
                             Share Admin Cutoff: {st.cutoffLabel} IST{' '}
                             {st.isLocked ? '(Share Admin ke liye band)' : `(${st.remainingLabel})`}
                           </span>
                         </span>
-                        <span className="text-[11px] font-bold text-amber-800">
+                        <span
+                          className={`text-[11px] font-bold ${
+                            st.isLocked ? 'text-rose-800' : 'text-amber-800'
+                          }`}
+                        >
                           Admin Preview — Editing Unlocked
                         </span>
                       </div>
@@ -2697,7 +2720,7 @@ export function AgentEntryPortal({
           </button>
           {AGENT_SESSION_TABS.map((tab) => {
             const isActive = activeTab === tab.id;
-            const locked = isSessionEditLocked(tab.id);
+            const locked = sessionLockMap[tab.id].isLocked;
             return (
               <button
                 key={tab.id}
@@ -2706,15 +2729,27 @@ export function AgentEntryPortal({
                   AppSounds.tap();
                   selectPortalTab(tab.id);
                 }}
-                className={`flex flex-col items-center justify-center py-1.5 px-1.5 rounded-xl transition-all cursor-pointer ${
+                className={`relative flex flex-col items-center justify-center py-1.5 px-1.5 rounded-xl transition-all cursor-pointer ${
                   isActive
                     ? 'kk-brand-gradient text-white shadow-sm'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10'
                 }`}
               >
+                {locked && (
+                  <span
+                    aria-label={`${tab.shortLabel} locked`}
+                    className={`absolute top-0.5 right-0.5 z-20 w-3.5 h-3.5 rounded-full flex items-center justify-center ring-1 ${
+                      isActive
+                        ? 'bg-rose-500 text-white ring-white/80'
+                        : 'bg-rose-100 text-rose-700 ring-rose-200'
+                    }`}
+                  >
+                    <Lock className="w-2 h-2" />
+                  </span>
+                )}
                 <div className="flex items-center gap-1">
                   {locked ? (
-                    <Lock className={`w-3.5 h-3.5 ${isActive ? 'text-rose-200' : 'text-rose-500'}`} />
+                    <Lock className={`w-3.5 h-3.5 ${isActive ? 'text-rose-200' : 'text-rose-600'}`} />
                   ) : (
                     <Clock className="w-3.5 h-3.5" />
                   )}

@@ -3349,15 +3349,29 @@ export function SellerPortalApp({
     const st = sessionLockMap[sid];
     if (adminPreviewMode) {
       return (
-        <div className="bg-amber-50 border border-amber-200 text-amber-950 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div
+          className={`border rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+            st.isLocked
+              ? 'bg-rose-50 border-rose-200 text-rose-950'
+              : 'bg-amber-50 border-amber-200 text-amber-950'
+          }`}
+        >
           <span className="inline-flex items-center gap-1.5 font-extrabold">
-            <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+            {st.isLocked ? (
+              <Lock className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+            ) : (
+              <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+            )}
             <span>
               Seller Cutoff: {st.cutoffLabel} IST{' '}
               {st.isLocked ? '(Sellers ke liye band)' : `(${st.remainingLabel})`}
             </span>
           </span>
-          <span className="text-[11px] font-bold text-amber-800">
+          <span
+            className={`text-[11px] font-bold ${
+              st.isLocked ? 'text-rose-800' : 'text-amber-800'
+            }`}
+          >
             Admin Preview — Editing Unlocked
           </span>
         </div>
@@ -3900,8 +3914,8 @@ export function SellerPortalApp({
                     </span>
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {(['1PM', '6PM', '8PM'] as SessionId[]).map((sid) => {
-                        const locked = isSessionEditLocked(sid);
                         const st = sessionLockMap[sid];
+                        const locked = isArchiveViewMode || st.isLocked;
                         return (
                           <button
                             key={sid}
@@ -3913,7 +3927,7 @@ export function SellerPortalApp({
                             className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold border rounded-lg cursor-pointer ${
                               locked
                                 ? 'text-rose-700 bg-rose-50 hover:bg-rose-100 border-rose-200'
-                                : st.isClosingSoon && !adminPreviewMode
+                                : st.isClosingSoon
                                   ? 'text-amber-900 bg-amber-50 hover:bg-amber-100 border-amber-200'
                                   : 'text-[var(--kk-brand)] bg-indigo-50 hover:bg-indigo-100 border-indigo-200'
                             }`}
@@ -4310,7 +4324,7 @@ export function SellerPortalApp({
           const hasPrizeDot = item.id === 'Prize List' && prizeList.length > 0;
           const isLockedSessionTab =
             (item.id === '1PM' || item.id === '6PM' || item.id === '8PM') &&
-            isSessionEditLocked(item.id);
+            (isArchiveViewMode || sessionLockMap[item.id].isLocked);
           return (
             <button
               key={item.id}
