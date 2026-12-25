@@ -1013,6 +1013,8 @@ export function AgentEntryPortal({
         bySource: u.bySource || {},
         quotaExhausted: u.quotaExhausted,
         quotaExhaustedReason: u.quotaExhaustedReason,
+      }).then((ok) => {
+        if (!ok && lastQuotaSig === sig) lastQuotaSig = '';
       });
     };
 

@@ -1283,6 +1283,8 @@ export function SellerPortalApp({
         bySource: u.bySource || {},
         quotaExhausted: u.quotaExhausted,
         quotaExhaustedReason: u.quotaExhaustedReason,
+      }).then((ok) => {
+        if (!ok && lastSig === sig) lastSig = '';
       });
     };
 

@@ -2346,7 +2346,9 @@ export default function App() {
           quotaExhaustedReason: u.quotaExhaustedReason,
         },
         keepalive
-      );
+      ).then((ok) => {
+        if (!ok && lastSentSig === sig) lastSentSig = '';
+      });
     };
 
     const schedulePush = () => {
