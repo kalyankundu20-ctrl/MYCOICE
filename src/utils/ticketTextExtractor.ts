@@ -278,6 +278,15 @@ function parseTicketLine(
   // Normalize "M 5", "M/5", "E-10", "D(10)", "M:15" at line start
   rest = rest.replace(/^([A-Za-z]{1,2})\s*[-:(/]?\s*(\d{1,3})\)?(?=\s|[=\-/_)]|$)/, '$1$2');
 
+  // Normalize number-first Indian lottery shorthand: "10.Sm=15953", "10 sem=15953", "10 same 15953", "10m=15953", "10.5m=15953"
+  rest = rest.replace(
+    /^(\d{1,3})\s*(?:[.,-]?\s*(?:same|sem|sm|5m|pis|pcs|ps|m|d|e|s|p))\s*(?=[=)\]:/\\_-]|\s+\d{5}\b)/i,
+    (full, mult: string) => {
+      const mv = parseInt(mult, 10);
+      return VALID_MULTIPLIERS.has(mv) ? `${mult} ` : full;
+    }
+  );
+
   // Split compact glued codes like "E1062213" -> "E10 62213" or "M2060054-59" -> "M20 60054-59"
   rest = rest.replace(/^([A-Za-z]{1,2})(\d{1,3})(\d{5})(?=$|\s|[-=/_])/, (full, l: string, mult: string, num: string) => {
     const mv = parseInt(mult, 10);
