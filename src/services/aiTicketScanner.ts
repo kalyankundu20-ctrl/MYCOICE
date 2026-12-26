@@ -1,4 +1,5 @@
 import { createWorker, PSM, type Worker } from 'tesseract.js';
+import { auth } from '../firebase';
 import {
   extractTicketsToTsv,
   fixOcrDigitGlitches,
@@ -11,6 +12,8 @@ export interface AiScannerAuthContext {
   agentId?: string;
   accessKey?: string;
 }
+
+export type PhotoScanEngine = 'local' | 'ai';
 
 export interface PhotoBatchProgress {
   completedPhotos: number;
@@ -37,7 +40,6 @@ function getTargetPoolSize(photoCount: number): number {
 
 async function createConfiguredWorker(): Promise<Worker> {
   const worker = await createWorker('eng', 1, {
-    // Cache traineddata in IndexedDB automatically for instant repeat loads
     cacheMethod: 'write',
   });
   await worker.setParameters({
@@ -63,57 +65,60 @@ async function ensureWorkerAtIndex(index: number): Promise<Worker> {
   return workerInitPromises[index];
 }
 
-/**
- * Pre-warm the first local OCR worker in the background when the modal opens
- * so the very first photo starts scanning immediately with zero cold-start delay.
- */
 export function warmLocalOcrWorker(): void {
   void ensureWorkerAtIndex(0).catch(() => {
-    // Ignore background warm-up errors; real scan will surface any fatal error
+    // Ignore background warm-up errors
   });
 }
 
-/**
- * Enhance photo for maximum OCR accuracy:
- * 1. Scale to optimal OCR resolution (upscale tiny screenshots, downscale huge phone photos).
- * 2. Auto-detect dark mode screenshots and invert to crisp black-on-white.
- * 3. Apply adaptive contrast stretch on grayscale so chat bubbles / ruled paper fade cleanly to white.
- */
-async function preprocessPhotoForLocalOcr(file: File): Promise<HTMLCanvasElement> {
-  let source: CanvasImageSource;
-  let origW = 0;
-  let origH = 0;
-  let cleanup: () => void = () => {};
-
+async function loadImageSource(file: File): Promise<{
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  cleanup: () => void;
+}> {
   if (typeof createImageBitmap === 'function') {
     const bitmap = await createImageBitmap(file);
-    source = bitmap;
-    origW = bitmap.width;
-    origH = bitmap.height;
-    cleanup = () => {
-      try {
-        bitmap.close();
-      } catch {
-        // Ignore
-      }
+    return {
+      source: bitmap,
+      width: bitmap.width,
+      height: bitmap.height,
+      cleanup: () => {
+        try {
+          bitmap.close();
+        } catch {
+          // Ignore
+        }
+      },
     };
-  } else {
-    const objectUrl = URL.createObjectURL(file);
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error(`Photo read nahi hua: ${file.name}`));
-      el.src = objectUrl;
-    });
-    source = img;
-    origW = img.naturalWidth || img.width;
-    origH = img.naturalHeight || img.height;
-    cleanup = () => URL.revokeObjectURL(objectUrl);
   }
+  const objectUrl = URL.createObjectURL(file);
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error(`Photo read nahi hua: ${file.name}`));
+    el.src = objectUrl;
+  });
+  return {
+    source: img,
+    width: img.naturalWidth || img.width,
+    height: img.naturalHeight || img.height,
+    cleanup: () => URL.revokeObjectURL(objectUrl),
+  };
+}
+
+/**
+ * Enhance photo for Local Free OCR:
+ * 1. Auto-crop pure black letterbox bars (e.g. iPhone photo viewer screenshots) so white paper isn't misdetected as dark mode!
+ * 2. Scale cropped content to optimal OCR resolution (~1500px).
+ * 3. Detect true dark-theme chat screenshots ONLY on the cropped content & invert cleanly.
+ * 4. Apply gentle grayscale contrast stretch without destroying thin strokes.
+ */
+async function preprocessPhotoForLocalOcr(file: File): Promise<HTMLCanvasElement> {
+  const { source, width: origW, height: origH, cleanup } = await loadImageSource(file);
 
   try {
     const maxDim = Math.max(origW || 1, origH || 1);
-    // Target ~1500px longest side: sharp enough for tiny 5-digit text, compact enough for fast OCR
     let scale = 1;
     if (maxDim > 1650) {
       scale = 1650 / maxDim;
@@ -121,29 +126,58 @@ async function preprocessPhotoForLocalOcr(file: File): Promise<HTMLCanvasElement
       scale = Math.min(2, 1200 / maxDim);
     }
 
-    const targetW = Math.max(1, Math.round(origW * scale));
-    const targetH = Math.max(1, Math.round(origH * scale));
+    const fullW = Math.max(1, Math.round(origW * scale));
+    const fullH = Math.max(1, Math.round(origH * scale));
 
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) {
-      throw new Error('Browser canvas unavailable.');
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = fullW;
+    tempCanvas.height = fullH;
+    const tempCtx = tempCanvas.getContext('2d', { willReadFrequently: true });
+    if (!tempCtx) throw new Error('Browser canvas unavailable.');
+
+    tempCtx.fillStyle = '#ffffff';
+    tempCtx.fillRect(0, 0, fullW, fullH);
+    tempCtx.imageSmoothingEnabled = true;
+    tempCtx.imageSmoothingQuality = 'high';
+    tempCtx.drawImage(source, 0, 0, fullW, fullH);
+
+    // Detect and trim solid black top/bottom bars (iPhone/Android photo viewer screenshots)
+    const fullData = tempCtx.getImageData(0, 0, fullW, fullH).data;
+    const isRowNearBlack = (y: number): boolean => {
+      let brightPixels = 0;
+      const step = Math.max(1, Math.floor(fullW / 60));
+      let sampled = 0;
+      for (let x = 0; x < fullW; x += step) {
+        const idx = (y * fullW + x) * 4;
+        const lum = 0.299 * fullData[idx] + 0.587 * fullData[idx + 1] + 0.114 * fullData[idx + 2];
+        if (lum > 35) brightPixels++;
+        sampled++;
+      }
+      return brightPixels / Math.max(1, sampled) < 0.08;
+    };
+
+    let cropTop = 0;
+    while (cropTop < fullH * 0.4 && isRowNearBlack(cropTop)) {
+      cropTop += 2;
+    }
+    let cropBottom = fullH - 1;
+    while (cropBottom > fullH * 0.6 && isRowNearBlack(cropBottom)) {
+      cropBottom -= 2;
     }
 
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, targetW, targetH);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(source, 0, 0, targetW, targetH);
+    const cropH = Math.max(20, cropBottom - cropTop + 1);
+    const canvas = document.createElement('canvas');
+    canvas.width = fullW;
+    canvas.height = cropH;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('Browser canvas unavailable.');
 
-    // Grayscale + auto-invert dark screenshots + high-contrast stretch
-    const imgData = ctx.getImageData(0, 0, targetW, targetH);
+    ctx.drawImage(tempCanvas, 0, cropTop, fullW, cropH, 0, 0, fullW, cropH);
+
+    const imgData = ctx.getImageData(0, 0, fullW, cropH);
     const data = imgData.data;
     const pixelCount = data.length / 4;
 
-    // First pass: grayscale & average brightness + histogram percentiles
     let lumSum = 0;
     const hist = new Uint32Array(256);
     for (let i = 0; i < data.length; i += 4) {
@@ -154,14 +188,13 @@ async function preprocessPhotoForLocalOcr(file: File): Promise<HTMLCanvasElement
     }
 
     const avgLum = lumSum / Math.max(1, pixelCount);
-    const isDarkTheme = avgLum < 118;
+    const isDarkTheme = avgLum < 95;
 
-    // Find 2nd and 85th percentile to stretch contrast cleanly without clipping text
-    let lowCut = 25;
-    let highCut = 225;
+    let lowCut = 20;
+    let highCut = 230;
     let acc = 0;
     const lowTarget = pixelCount * 0.02;
-    const highTarget = pixelCount * 0.85;
+    const highTarget = pixelCount * 0.88;
     for (let v = 0; v < 256; v++) {
       acc += hist[v];
       if (acc >= lowTarget) {
@@ -177,18 +210,16 @@ async function preprocessPhotoForLocalOcr(file: File): Promise<HTMLCanvasElement
         break;
       }
     }
-    const span = Math.max(30, highCut - lowCut);
+    const span = Math.max(35, highCut - lowCut);
 
     for (let i = 0; i < data.length; i += 4) {
       let v = data[i];
       if (isDarkTheme) {
         v = 255 - v;
-        // For inverted dark theme, simple clean contrast boost
-        v = v < 65 ? 0 : v > 185 ? 255 : Math.round(((v - 65) / 120) * 255);
+        v = v < 60 ? 0 : v > 190 ? 255 : Math.round(((v - 60) / 130) * 255);
       } else {
-        // Stretch grayscale so ink is dark black and background/bubbles are pure white
         const stretched = Math.round(((v - lowCut) / span) * 255);
-        v = stretched <= 20 ? 0 : stretched >= 210 ? 255 : stretched;
+        v = stretched <= 18 ? 0 : stretched >= 215 ? 255 : stretched;
       }
       data[i] = v;
       data[i + 1] = v;
@@ -203,32 +234,88 @@ async function preprocessPhotoForLocalOcr(file: File): Promise<HTMLCanvasElement
   }
 }
 
-/**
- * 100% Free, Zero-API-Key, Offline Browser OCR for 1 to 50 photos in exact sequence.
- * Uses parallel warm Tesseract.js workers + canvas contrast preprocessing + deterministic 3-col TSV cleanup.
- */
-export async function scanPhotosInSequence(params: {
-  files: File[];
+async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/jpeg'; data: string }> {
+  const { source, width: origW, height: origH, cleanup } = await loadImageSource(file);
+  try {
+    const MAX_DIM = 1152;
+    const scale = Math.min(1, MAX_DIM / Math.max(origW || 1, origH || 1));
+    const targetW = Math.max(1, Math.round(origW * scale));
+    const targetH = Math.max(1, Math.round(origH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Browser canvas unavailable.');
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, 0, 0, targetW, targetH);
+
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.76);
+    const commaIdx = dataUrl.indexOf(',');
+    return {
+      mimeType: 'image/jpeg',
+      data: commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl,
+    };
+  } finally {
+    cleanup();
+  }
+}
+
+async function callAiExtractBatch(params: {
+  images: Array<{ mimeType: string; data: string }>;
   prefixLetter: TicketPrefixLetter;
-  initialPrefix?: string;
+  initialPrefix: string;
   authContext: AiScannerAuthContext;
   signal?: AbortSignal;
-  onProgress?: (progress: PhotoBatchProgress) => void;
-}): Promise<{
-  rows: ExtractedTicketRow[];
-  tsv: string;
-  failedBatches: number;
-  errors: string[];
-}> {
-  const limitedFiles = params.files.slice(0, MAX_SCANNER_PHOTOS);
-  const totalPhotos = limitedFiles.length;
-  if (totalPhotos === 0) {
-    return { rows: [], tsv: '', failedBatches: 0, errors: [] };
+}): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in first.');
+  const token = await user.getIdToken();
+
+  const res = await fetch('/api/ai/extract-tickets', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      agencyId: params.authContext.agencyId,
+      agentId: params.authContext.agentId || '',
+      accessKey: params.authContext.accessKey || '',
+      prefixLetter: params.prefixLetter,
+      initialPrefix: params.initialPrefix,
+      images: params.images,
+    }),
+    signal: params.signal,
+  });
+
+  const json = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    text?: string;
+    error?: string;
+  };
+
+  if (!res.ok) {
+    throw new Error(json.error || `AI scan failed (HTTP ${res.status})`);
   }
 
-  const initialPrefix = params.initialPrefix || `${params.prefixLetter}5`;
-  const poolSize = getTargetPoolSize(totalPhotos);
+  return typeof json.text === 'string' ? json.text : '';
+}
 
+async function scanPhotosWithLocalOcr(params: {
+  files: File[];
+  prefixLetter: TicketPrefixLetter;
+  initialPrefix: string;
+  signal?: AbortSignal;
+  onProgress?: (progress: PhotoBatchProgress) => void;
+}) {
+  const totalPhotos = params.files.length;
+  const poolSize = getTargetPoolSize(totalPhotos);
   const photoTexts: Array<string | null> = new Array(totalPhotos).fill(null);
   const errors: string[] = [];
   let failedPhotos = 0;
@@ -240,7 +327,7 @@ export async function scanPhotosInSequence(params: {
       .join('\n');
     return extractTicketsToTsv(combinedRaw, {
       prefixLetter: params.prefixLetter,
-      initialPrefix,
+      initialPrefix: params.initialPrefix,
     });
   };
 
@@ -252,16 +339,37 @@ export async function scanPhotosInSequence(params: {
     while (nextPhotoCursor < totalPhotos) {
       if (params.signal?.aborted) return;
       const photoIdx = nextPhotoCursor++;
-      const file = limitedFiles[photoIdx];
+      const file = params.files[photoIdx];
 
       try {
         const preprocessedCanvas = await preprocessPhotoForLocalOcr(file);
         if (params.signal?.aborted) return;
 
-        const { data } = await worker.recognize(preprocessedCanvas);
+        await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO });
+        const pass1 = await worker.recognize(preprocessedCanvas);
         if (params.signal?.aborted) return;
 
-        const repairedText = fixOcrDigitGlitches(data.text || '');
+        let repairedText = fixOcrDigitGlitches(pass1.data.text || '');
+        const check1 = extractTicketsToTsv(repairedText, {
+          prefixLetter: params.prefixLetter,
+          initialPrefix: params.initialPrefix,
+        });
+
+        // Second-pass fallback with SINGLE_BLOCK if AUTO missed rows
+        if (check1.rows.length === 0) {
+          await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK });
+          const pass2 = await worker.recognize(preprocessedCanvas);
+          if (params.signal?.aborted) return;
+          const repaired2 = fixOcrDigitGlitches(pass2.data.text || '');
+          const check2 = extractTicketsToTsv(repaired2, {
+            prefixLetter: params.prefixLetter,
+            initialPrefix: params.initialPrefix,
+          });
+          if (check2.rows.length > 0) {
+            repairedText = repaired2;
+          }
+        }
+
         photoTexts[photoIdx] = repairedText;
       } catch (err: unknown) {
         if (params.signal?.aborted) return;
@@ -295,4 +403,132 @@ export async function scanPhotosInSequence(params: {
     failedBatches: failedPhotos,
     errors,
   };
+}
+
+async function scanPhotosWithAiVision(params: {
+  files: File[];
+  prefixLetter: TicketPrefixLetter;
+  initialPrefix: string;
+  authContext: AiScannerAuthContext;
+  signal?: AbortSignal;
+  onProgress?: (progress: PhotoBatchProgress) => void;
+}) {
+  const totalPhotos = params.files.length;
+  const batchSize = totalPhotos <= 4 ? 1 : totalPhotos <= 12 ? 2 : 3;
+  const maxConcurrency = 4;
+
+  const batches: Array<{ batchIndex: number; files: File[] }> = [];
+  for (let i = 0; i < totalPhotos; i += batchSize) {
+    batches.push({ batchIndex: batches.length, files: params.files.slice(i, i + batchSize) });
+  }
+
+  const totalBatches = batches.length;
+  const batchRawTexts: Array<string | null> = new Array(totalBatches).fill(null);
+  const batchDoneCounts: number[] = new Array(totalBatches).fill(0);
+  const errors: string[] = [];
+  let failedBatches = 0;
+  let completedBatches = 0;
+
+  const rebuildOrderedOutput = () => {
+    const combinedRaw = batchRawTexts
+      .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+      .join('\n');
+    return extractTicketsToTsv(combinedRaw, {
+      prefixLetter: params.prefixLetter,
+      initialPrefix: params.initialPrefix,
+    });
+  };
+
+  let nextBatchCursor = 0;
+  const worker = async () => {
+    while (nextBatchCursor < totalBatches) {
+      if (params.signal?.aborted) return;
+      const myIdx = nextBatchCursor++;
+      const batch = batches[myIdx];
+      try {
+        const compressed = await Promise.all(batch.files.map((f) => compressPhotoForAiVision(f)));
+        if (params.signal?.aborted) return;
+        const rawText = await callAiExtractBatch({
+          images: compressed,
+          prefixLetter: params.prefixLetter,
+          initialPrefix: params.initialPrefix,
+          authContext: params.authContext,
+          signal: params.signal,
+        });
+        batchRawTexts[myIdx] = rawText;
+      } catch (err: unknown) {
+        if (params.signal?.aborted) return;
+        failedBatches++;
+        const msg = err instanceof Error ? err.message : 'AI batch failed';
+        errors.push(`Batch ${myIdx + 1}: ${msg}`);
+      } finally {
+        batchDoneCounts[myIdx] = batch.files.length;
+        completedBatches++;
+        if (!params.signal?.aborted && params.onProgress) {
+          const completedPhotos = batchDoneCounts.reduce((acc, n) => acc + n, 0);
+          const merged = rebuildOrderedOutput();
+          params.onProgress({
+            completedPhotos,
+            totalPhotos,
+            completedBatches,
+            totalBatches,
+            rowsSoFar: merged.rows,
+            tsvSoFar: merged.tsv,
+            failedBatches,
+          });
+        }
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(maxConcurrency, totalBatches) }, () => worker()));
+  const finalResult = rebuildOrderedOutput();
+  return {
+    rows: finalResult.rows,
+    tsv: finalResult.tsv,
+    failedBatches,
+    errors,
+  };
+}
+
+/**
+ * Scan 1 to 50 photos in exact sequence using either 100% Free Local OCR (default)
+ * or AI Vision (for handwritten paper slips when a Free Tier / active GEMINI_API_KEY is configured).
+ */
+export async function scanPhotosInSequence(params: {
+  files: File[];
+  prefixLetter: TicketPrefixLetter;
+  initialPrefix?: string;
+  engine?: PhotoScanEngine;
+  authContext: AiScannerAuthContext;
+  signal?: AbortSignal;
+  onProgress?: (progress: PhotoBatchProgress) => void;
+}): Promise<{
+  rows: ExtractedTicketRow[];
+  tsv: string;
+  failedBatches: number;
+  errors: string[];
+}> {
+  const limitedFiles = params.files.slice(0, MAX_SCANNER_PHOTOS);
+  if (limitedFiles.length === 0) {
+    return { rows: [], tsv: '', failedBatches: 0, errors: [] };
+  }
+  const initialPrefix = params.initialPrefix || `${params.prefixLetter}5`;
+  if (params.engine === 'ai') {
+    return scanPhotosWithAiVision({
+      files: limitedFiles,
+      prefixLetter: params.prefixLetter,
+      initialPrefix,
+      authContext: params.authContext,
+      signal: params.signal,
+      onProgress: params.onProgress,
+    });
+  }
+  return scanPhotosWithLocalOcr({
+    files: limitedFiles,
+    prefixLetter: params.prefixLetter,
+    initialPrefix,
+    signal: params.signal,
+    onProgress: params.onProgress,
+  });
 }

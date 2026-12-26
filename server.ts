@@ -1939,48 +1939,57 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
-  const maxAttempts = 2;
+  const candidateModels = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
+  let lastStatus = 500;
+  let lastError: unknown = null;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        store: false,
-        system_instruction: systemInstruction,
-        generation_config: {
-          thinking_level: 'minimal',
-        },
-        input: inputBlocks,
-      });
+  for (const modelName of candidateModels) {
+    const maxAttempts = 2;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const interaction = await ai.interactions.create({
+          model: modelName,
+          store: false,
+          system_instruction: systemInstruction,
+          generation_config:
+            modelName === 'gemini-helium' ? { thinking_level: 'minimal' } : undefined,
+          input: inputBlocks,
+        });
 
-      const text = typeof interaction.output_text === 'string' ? interaction.output_text : '';
-      res.json({ ok: true, text });
-      return;
-    } catch (err: unknown) {
-      const status = getHttpStatusFromGenAiError(err);
-      const isRetryable = status === 429 || status >= 500;
-      if (attempt < maxAttempts && isRetryable) {
-        await new Promise((resolve) => setTimeout(resolve, 650));
-        continue;
+        const text = typeof interaction.output_text === 'string' ? interaction.output_text : '';
+        res.json({ ok: true, text });
+        return;
+      } catch (err: unknown) {
+        lastError = err;
+        lastStatus = getHttpStatusFromGenAiError(err);
+        const isRetryable = lastStatus === 429 || lastStatus >= 500;
+        if (attempt < maxAttempts && isRetryable) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          continue;
+        }
+        break;
       }
-      const errObj = err as { body?: unknown; message?: unknown } | null;
-      const bodyStr = typeof errObj?.body === 'string' ? errObj.body : '';
-      let message =
-        err instanceof Error && err.message
-          ? err.message.slice(0, 220)
-          : 'AI photo extraction failed.';
-      if (
-        status === 401 ||
-        /ACCOUNT_STATE_INVALID|API_KEY_INVALID|UNAUTHENTICATED/i.test(bodyStr + message)
-      ) {
-        message =
-          'Gemini API key invalid ya disabled hai (401). Google AI Studio (aistudio.google.com/apikey) se nayi active GEMINI_API_KEY banakar Settings/Vercel Environment Variables me set karein.';
-      }
-      console.error(`[KK AI Extract] status=${status} error=${message}`);
-      res.status(status).json({ error: message });
-      return;
     }
   }
+
+  const errObj = lastError as { body?: unknown; message?: unknown } | null;
+  const bodyStr = typeof errObj?.body === 'string' ? errObj.body : '';
+  let message =
+    lastError instanceof Error && lastError.message
+      ? lastError.message.slice(0, 220)
+      : 'AI photo extraction failed.';
+  if (lastStatus === 402 || /prepayment credits|billing/i.test(bodyStr + message)) {
+    message =
+      'API key ke project me billing credits khatam hain (402). Bina billing ke handwriting scan ke liye upar "Open Gemini" (100% Free) use karein.';
+  } else if (
+    lastStatus === 401 ||
+    /ACCOUNT_STATE_INVALID|API_KEY_INVALID|UNAUTHENTICATED/i.test(bodyStr + message)
+  ) {
+    message =
+      'Gemini API key invalid/disabled hai (401). Bina billing ke handwriting scan ke liye upar "Open Gemini" (100% Free) use karein.';
+  }
+  console.error(`[KK AI Extract] status=${lastStatus} error=${message}`);
+  res.status(lastStatus).json({ error: message });
 });
 
 // ---------------------------------------------------------------------------
