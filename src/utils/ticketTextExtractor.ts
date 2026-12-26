@@ -215,7 +215,7 @@ function parseTicketLine(
   rawLine: string,
   prefixLetter: TicketPrefixLetter,
   currentPrefix: string
-): { rows: ExtractedTicketRow[]; nextPrefix: string } {
+): { rows: ExtractedTicketRow[]; nextPrefix: string; hadExplicitPrefix: boolean } {
   // Fast path: already strict 2-, 3-, or 4-column TSV (e.g. from AI, Excel, or KK Sheet Copy)
   if (rawLine.includes('\t')) {
     const cols = rawLine.split('\t').map((c) => c.trim());
@@ -232,6 +232,7 @@ function parseTicketLine(
         return {
           rows: [{ prefix: normPrefix, number: sNum, range: normRange }],
           nextPrefix: normPrefix,
+          hadExplicitPrefix: VALID_MULTIPLIERS.has(mult),
         };
       }
     }
@@ -247,6 +248,7 @@ function parseTicketLine(
         return {
           rows: [{ prefix: normPrefix, number: c1, range: normRange }],
           nextPrefix: normPrefix,
+          hadExplicitPrefix: VALID_MULTIPLIERS.has(mult),
         };
       }
       // Also handle blank Col1 with autofill: "\t53680\t89"
@@ -255,6 +257,7 @@ function parseTicketLine(
         return {
           rows: [{ prefix: currentPrefix, number: c1, range: normRange }],
           nextPrefix: currentPrefix,
+          hadExplicitPrefix: false,
         };
       }
     }
@@ -262,7 +265,7 @@ function parseTicketLine(
 
   const line = cleanLineForParsing(rawLine);
   if (!line || shouldSkipWholeLine(line)) {
-    return { rows: [], nextPrefix: currentPrefix };
+    return { rows: [], nextPrefix: currentPrefix, hadExplicitPrefix: false };
   }
 
   let activePrefix = currentPrefix;
@@ -323,7 +326,11 @@ function parseTicketLine(
         multiRows.push(sub);
       }
     }
-    return { rows: multiRows, nextPrefix: activePrefix };
+    return {
+      rows: multiRows,
+      nextPrefix: activePrefix,
+      hadExplicitPrefix: hasExplicitLeadingPrefix || multiRows.some((r) => r.prefix !== currentPrefix),
+    };
   }
 
   const single = parseSingleSegment(
@@ -334,10 +341,16 @@ function parseTicketLine(
     hasExplicitLeadingPrefix
   );
   if (!single) {
-    return { rows: [], nextPrefix: currentPrefix };
+    return { rows: [], nextPrefix: currentPrefix, hadExplicitPrefix: false };
   }
 
-  return { rows: [single], nextPrefix: single.prefix };
+  const explicitOnLine =
+    hasExplicitLeadingPrefix ||
+    single.prefix !== currentPrefix ||
+    /(?:^|[\s=\-/,:])([MDEmde])\s*[-:(/]?\s*(5|10|15|20)\s*$/.test(rest) ||
+    /[=/\-\s](5|10|15|20)\s*$/.test(rest);
+
+  return { rows: [single], nextPrefix: single.prefix, hadExplicitPrefix: explicitOnLine };
 }
 
 function parseSingleSegment(
@@ -486,6 +499,8 @@ export function extractTicketsToTsv(
 
   const rows: ExtractedTicketRow[] = [];
   let skippedLines = 0;
+  let pendingBareRowIndices: number[] = [];
+  let hasActiveTopHeader = false;
 
   // Strip fenced markdown wrappers before line iteration
   const cleaned = rawText
@@ -498,20 +513,48 @@ export function extractTicketsToTsv(
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
-    // Check for standalone prefix header line like "M10" or "E5:" or "10=" or "5)"
-    const standalonePrefix = trimmed.match(/^(?:([A-Za-z]{1,2})\s*(\d{1,3})|(\d{1,3})\s*[=):])\s*$/);
-    if (standalonePrefix && !/\d{5}/.test(trimmed)) {
+    // Strip WhatsApp timestamps/labels before checking standalone multiplier line ("10", "M10", "10=", "5)", "10 sem")
+    const cleanedCandidate = cleanLineForParsing(trimmed);
+    const standaloneSource = cleanedCandidate || trimmed;
+
+    const standalonePrefix = standaloneSource.match(
+      /^(?:([A-Za-z]{1,2})\s*[-:(/]?\s*(\d{1,3})\)?|(\d{1,3})\s*(?:[=):/.-]|\s*(?:same|sem|sm|m|d|e))?)\s*$/i
+    );
+    if (standalonePrefix && !/\d{5}/.test(standaloneSource)) {
       const mVal = parseInt(standalonePrefix[2] || standalonePrefix[3], 10);
-      if (mVal > 0 && mVal <= 500 && VALID_MULTIPLIERS.has(mVal)) {
-        currentPrefix = `${prefixLetter}${mVal}`;
+      if (VALID_MULTIPLIERS.has(mVal)) {
+        const nextPref = `${prefixLetter}${mVal}`;
+        if (pendingBareRowIndices.length > 0 && !hasActiveTopHeader) {
+          // Pattern: "94536" on line above, standalone "10" directly below -> attach to the row(s) above!
+          for (const idx of pendingBareRowIndices) {
+            rows[idx] = { ...rows[idx], prefix: nextPref };
+          }
+          pendingBareRowIndices = [];
+          currentPrefix = nextPref;
+          hasActiveTopHeader = false;
+        } else {
+          // Pattern: standalone header "10" above ticket rows -> apply to following rows
+          currentPrefix = nextPref;
+          pendingBareRowIndices = [];
+          hasActiveTopHeader = true;
+        }
         continue;
       }
     }
 
     const parsed = parseTicketLine(trimmed, prefixLetter, currentPrefix);
     if (parsed.rows.length > 0) {
+      const startIdx = rows.length;
       rows.push(...parsed.rows);
       currentPrefix = parsed.nextPrefix;
+      if (parsed.hadExplicitPrefix) {
+        pendingBareRowIndices = [];
+        hasActiveTopHeader = false;
+      } else if (!hasActiveTopHeader) {
+        for (let k = 0; k < parsed.rows.length; k++) {
+          pendingBareRowIndices.push(startIdx + k);
+        }
+      }
     } else {
       skippedLines++;
     }
