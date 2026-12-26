@@ -64,6 +64,15 @@ export function normalizeRangeSuffix(start5: string, rawEnd: string): string {
     const candidateStr = prefixPart + cleanEnd;
     const endInt = parseInt(candidateStr, 10);
     if (endInt > startInt && endInt - startInt <= 999) {
+      // Reject slip grand totals accidentally read into Col3 (e.g. "5=22010 = 135" -> delta 125, %5===0)
+      if (
+        cleanEnd.length === 3 &&
+        !cleanEnd.startsWith('0') &&
+        parseInt(cleanEnd, 10) % 5 === 0 &&
+        endInt - startInt > 29
+      ) {
+        return '';
+      }
       return cleanEnd;
     }
     // Handle genuine boundary wrap like 13495-05 -> 13505 or 13490-09 -> 13509 (small delta <= 19, leading '0')
@@ -382,9 +391,9 @@ function parseTicketLine(
 
   const activeMult = parseInt(activePrefix.replace(/\D/g, ''), 10) || 5;
 
-  // Check if rest has multiple independent 5-digit numbers separated by commas/semicolons
+  // Check if rest has multiple independent 5-digit numbers separated by commas/semicolons/plus
   // (NOT connected by "to", "_", "-", etc.)
-  const commaParts = rest.split(/[,;|]+/).map((p) => p.trim()).filter(Boolean);
+  const commaParts = rest.split(/[,;|+]+/).map((p) => p.trim()).filter(Boolean);
   if (commaParts.length > 1 && commaParts.every((p) => /\d{5}/.test(p))) {
     const multiRows: ExtractedTicketRow[] = [];
     for (const part of commaParts) {
@@ -405,6 +414,46 @@ function parseTicketLine(
       nextPrefix: activePrefix,
       hadExplicitPrefix: hasExplicitLeadingPrefix || multiRows.some((r) => r.prefix !== currentPrefix),
     };
+  }
+
+  // Handle shorthand "+" pair like "45896+97" (consecutive -> range 45896\t97) or "45896+99" (two separate rows)
+  // When followed by a standalone multiplier ("10" on next line), pendingBareRowIndices upgrades both/pair to E10.
+  const plusPairMatch = rest.match(/^(\d{5})\s*\+\s*(\d{2,5})(?:\s*=\s*(\d{1,4})\b)?\s*$/);
+  if (plusPairMatch) {
+    const pStart = plusPairMatch[1];
+    const pRawEnd = plusPairMatch[2];
+    const pTotal = explicitTotalQty || (plusPairMatch[3] ? parseInt(plusPairMatch[3], 10) : 0);
+    const normEnd = normalizeRangeSuffix(pStart, pRawEnd);
+    const count = normEnd ? getRangeTicketCount(pStart, normEnd) : 0;
+    if (normEnd && count === 2) {
+      const finalPrefix =
+        pTotal > 0
+          ? reconcilePrefixWithRangeTotal(prefixLetter, activePrefix, pStart, normEnd, pTotal)
+          : activePrefix;
+      return {
+        rows: [{ prefix: finalPrefix, number: pStart, range: normEnd }],
+        nextPrefix: finalPrefix,
+        hadExplicitPrefix: hasExplicitLeadingPrefix || finalPrefix !== currentPrefix,
+      };
+    }
+    const second5 =
+      pRawEnd.length === 5
+        ? pRawEnd
+        : pStart.slice(0, 5 - pRawEnd.length) + pRawEnd;
+    if (/^\d{5}$/.test(second5) && second5 !== pStart) {
+      const derivedPairPrefix =
+        !hasExplicitLeadingPrefix && pTotal > 0 && pTotal % 2 === 0 && VALID_MULTIPLIERS.has(pTotal / 2)
+          ? `${prefixLetter}${pTotal / 2}`
+          : activePrefix;
+      return {
+        rows: [
+          { prefix: derivedPairPrefix, number: pStart, range: '' },
+          { prefix: derivedPairPrefix, number: second5, range: '' },
+        ],
+        nextPrefix: derivedPairPrefix,
+        hadExplicitPrefix: hasExplicitLeadingPrefix || derivedPairPrefix !== currentPrefix,
+      };
+    }
   }
 
   const single = parseSingleSegment(
@@ -493,7 +542,7 @@ function parseSingleSegment(
 
   // Case 2: Two trailing numbers: "- 19 - 50", "-455=10", "=89=25", "/83=20", "- 09 - 20", "=8879=50"
   // First is range, second is total quantity (reconciles Col1 multiplier, excluded from Col3).
-  const twoTrailing = afterStart.match(/^[-/_=\s]+(\d{1,5})\s*[=-]\s*(\d{1,5})/);
+  const twoTrailing = afterStart.match(/^[-/_+=\s]+(\d{1,5})\s*[=-]\s*(\d{1,5})/);
   if (twoTrailing) {
     const rawRange = twoTrailing[1];
     const normRange = normalizeRangeSuffix(start5, rawRange);
@@ -553,8 +602,8 @@ function parseSingleSegment(
     return { prefix: finalPrefix, number: start5, range: normRange };
   }
 
-  // Case 5: Single trailing "-N" or "_N" or " N"
-  const dashOrSpaceMatch = afterStart.match(/^([-_\s]+)(\d{1,5})\b/);
+  // Case 5: Single trailing "-N", "_N", "+N", or " N"
+  const dashOrSpaceMatch = afterStart.match(/^([-_+\s]+)(\d{1,5})\b/);
   if (dashOrSpaceMatch) {
     const sep = dashOrSpaceMatch[1].includes('-') ? '-' : ' ';
     const candidate = dashOrSpaceMatch[2];
