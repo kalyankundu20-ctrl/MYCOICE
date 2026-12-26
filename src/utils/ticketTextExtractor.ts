@@ -382,22 +382,36 @@ function parseSingleSegment(
     return { prefix: segPrefix, number: start5, range: normRange };
   }
 
-  // Case 2: Two trailing numbers: "- 19 - 50" or "-455=10" or "- 09 - 20" or "- 52 = 15"
+  // Case 2: Two trailing numbers: "- 19 - 50", "-455=10", "=89=25", "/83=20", "- 09 - 20"
   // First is range, second is total quantity (excluded).
-  const twoTrailing = afterStart.match(/^[-/_\s]+(\d{1,5})\s*[=-]\s*(\d{1,5})/);
+  const twoTrailing = afterStart.match(/^[-/_=\s]+(\d{1,5})\s*[=-]\s*(\d{1,5})/);
   if (twoTrailing) {
     const rawRange = twoTrailing[1];
     const normRange = normalizeRangeSuffix(start5, rawRange);
     return { prefix: segPrefix, number: start5, range: normRange };
   }
 
-  // Case 3: Trailing "=N" (e.g. "53680=10" or "E5=41484=5")
-  const eqMatch = afterStart.match(/^=\s*(\d{1,4})\b/);
+  // Case 3: Trailing "=N" (e.g. "53680=10" -> M10, "E5=41484=5" -> qty excluded, "5=65985=89" -> range 89)
+  const eqMatch = afterStart.match(/^=\s*(\d{1,5})\b/);
   if (eqMatch) {
-    const eqVal = parseInt(eqMatch[1], 10);
+    const rawEq = eqMatch[1];
+    const eqVal = parseInt(rawEq, 10);
     // User rule: "Agar 53680=10 jaisa format ho, toh prefix M10 banega."
-    if (!segHasLeadingPrefix && VALID_MULTIPLIERS.has(eqVal)) {
+    if (!segHasLeadingPrefix && VALID_MULTIPLIERS.has(eqVal) && !rawEq.startsWith('0')) {
       segPrefix = `${prefixLetter}${eqVal}`;
+      return { prefix: segPrefix, number: start5, range: '' };
+    }
+    // If prefix was already given (e.g. "5=65985=89") or eqVal is NOT a standard quantity/multiplier,
+    // treat valid range suffixes (like 89 on 65985, 09 on 18706, 989 on 65985) as Column 3 range!
+    const isLikelyQty =
+      !rawEq.startsWith('0') &&
+      (eqVal === segMult ||
+        (STANDARD_QTY_TOKENS.has(eqVal) && eqVal <= parseInt(start5.slice(3), 10)));
+    if (!isLikelyQty) {
+      const normRange = normalizeRangeSuffix(start5, rawEq);
+      if (normRange) {
+        return { prefix: segPrefix, number: start5, range: normRange };
+      }
     }
     return { prefix: segPrefix, number: start5, range: '' };
   }

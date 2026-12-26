@@ -268,7 +268,7 @@ function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialP
     `Output ONLY raw 3-column TSV lines: Col1<TAB>Col2<TAB>Col3. No markdown, no notes, no headers.`,
     `Col1: "${prefixLetter}" + multiplier (${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20). Convert E5/D5/M5/M/5/5=/5)/10/ -> ${prefixLetter}5/${prefixLetter}10. For "53680=10" -> ${prefixLetter}10. If omitted, autofill previous row's prefix (default ${initialPrefix}).`,
     `Col2: exact 5-digit number after any symbol (-,/,=, ),space).`,
-    `Col3: range end suffix ONLY (53680-89 -> 89, M10-41960-69=100 -> 69, 10/78282/83=20 -> 83, 55454-455=10 -> 455, 13400 to 13409 =50 -> 09, 95200-19-50 -> 19). Leave Col3 EMPTY for single tickets or quantities (-5,-10,=10).`,
+    `Col3: range end suffix ONLY (53680-89 -> 89, 5=65985=89 -> 89, M10-41960-69=100 -> 69, 10/78282/83=20 -> 83, 55454-455=10 -> 455, 13400 to 13409 =50 -> 09, 95200-19-50 -> 19). Leave Col3 EMPTY for single tickets or quantities (-5,-10,=10).`,
     `Exclude totals (=50ps,=50,=100,/5,/10,BOX,BOOK,bottom totals like 185/105), dates, times, names, "Forwarded", headers.`,
   ].join('\n');
 }
