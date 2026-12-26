@@ -1939,34 +1939,51 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
-  const candidateModels = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
+  const modelPlan: Array<{ name: 'gemini-3.5-flash-lite' | 'gemini-helium'; timeoutMs: number }> = [
+    { name: 'gemini-3.5-flash-lite', timeoutMs: 20_000 },
+    { name: 'gemini-helium', timeoutMs: 28_000 },
+  ];
   let lastStatus = 500;
   let lastError: unknown = null;
 
-  for (const modelName of candidateModels) {
-    const maxAttempts = 2;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        const interaction = await ai.interactions.create({
-          model: modelName,
+  const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`MODEL_TIMEOUT_${timeoutMs}`)), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  for (const plan of modelPlan) {
+    try {
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: plan.name,
           store: false,
           system_instruction: systemInstruction,
           generation_config:
-            modelName === 'gemini-helium' ? { thinking_level: 'minimal' } : undefined,
+            plan.name === 'gemini-helium' ? { thinking_level: 'minimal' } : undefined,
           input: inputBlocks,
-        });
+        }),
+        plan.timeoutMs
+      );
 
-        const text = typeof interaction.output_text === 'string' ? interaction.output_text : '';
+      const text = typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
+      if (text || plan.name === 'gemini-helium') {
         res.json({ ok: true, text });
         return;
-      } catch (err: unknown) {
-        lastError = err;
-        lastStatus = getHttpStatusFromGenAiError(err);
-        const isRetryable = lastStatus === 429 || lastStatus >= 500;
-        if (attempt < maxAttempts && isRetryable) {
-          await new Promise((resolve) => setTimeout(resolve, 600));
-          continue;
-        }
+      }
+    } catch (err: unknown) {
+      lastError = err;
+      const errMsg = err instanceof Error ? err.message : '';
+      lastStatus = /MODEL_TIMEOUT/i.test(errMsg) ? 504 : getHttpStatusFromGenAiError(err);
+      if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
         break;
       }
     }

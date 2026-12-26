@@ -237,24 +237,63 @@ async function preprocessPhotoForLocalOcr(file: File): Promise<HTMLCanvasElement
 async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/jpeg'; data: string }> {
   const { source, width: origW, height: origH, cleanup } = await loadImageSource(file);
   try {
-    const MAX_DIM = 1152;
+    const MAX_DIM = 1024;
     const scale = Math.min(1, MAX_DIM / Math.max(origW || 1, origH || 1));
-    const targetW = Math.max(1, Math.round(origW * scale));
-    const targetH = Math.max(1, Math.round(origH * scale));
+    const fullW = Math.max(1, Math.round(origW * scale));
+    const fullH = Math.max(1, Math.round(origH * scale));
 
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Browser canvas unavailable.');
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = fullW;
+    tempCanvas.height = fullH;
+    const tempCtx = tempCanvas.getContext('2d', { willReadFrequently: true });
+    if (!tempCtx) throw new Error('Browser canvas unavailable.');
 
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, targetW, targetH);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(source, 0, 0, targetW, targetH);
+    tempCtx.fillStyle = '#ffffff';
+    tempCtx.fillRect(0, 0, fullW, fullH);
+    tempCtx.imageSmoothingEnabled = true;
+    tempCtx.imageSmoothingQuality = 'high';
+    tempCtx.drawImage(source, 0, 0, fullW, fullH);
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.76);
+    // Auto-trim solid black top/bottom letterbox bars (e.g. iPhone photo viewer screenshots)
+    let cropTop = 0;
+    let cropBottom = fullH - 1;
+    try {
+      const fullData = tempCtx.getImageData(0, 0, fullW, fullH).data;
+      const isRowNearBlack = (y: number): boolean => {
+        let brightPixels = 0;
+        const step = Math.max(1, Math.floor(fullW / 48));
+        let sampled = 0;
+        for (let x = 0; x < fullW; x += step) {
+          const idx = (y * fullW + x) * 4;
+          const lum = 0.299 * fullData[idx] + 0.587 * fullData[idx + 1] + 0.114 * fullData[idx + 2];
+          if (lum > 35) brightPixels++;
+          sampled++;
+        }
+        return brightPixels / Math.max(1, sampled) < 0.08;
+      };
+      while (cropTop < fullH * 0.35 && isRowNearBlack(cropTop)) cropTop += 2;
+      while (cropBottom > fullH * 0.65 && isRowNearBlack(cropBottom)) cropBottom -= 2;
+    } catch {
+      cropTop = 0;
+      cropBottom = fullH - 1;
+    }
+
+    const cropH = Math.max(20, cropBottom - cropTop + 1);
+    const outCanvas =
+      cropTop > 0 || cropBottom < fullH - 1
+        ? (() => {
+            const c = document.createElement('canvas');
+            c.width = fullW;
+            c.height = cropH;
+            const cCtx = c.getContext('2d');
+            if (cCtx) {
+              cCtx.drawImage(tempCanvas, 0, cropTop, fullW, cropH, 0, 0, fullW, cropH);
+            }
+            return c;
+          })()
+        : tempCanvas;
+
+    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.74);
     const commaIdx = dataUrl.indexOf(',');
     return {
       mimeType: 'image/jpeg',
@@ -414,8 +453,8 @@ async function scanPhotosWithAiVision(params: {
   onProgress?: (progress: PhotoBatchProgress) => void;
 }) {
   const totalPhotos = params.files.length;
-  const batchSize = totalPhotos <= 4 ? 1 : totalPhotos <= 12 ? 2 : 3;
-  const maxConcurrency = 4;
+  const batchSize = totalPhotos <= 4 ? 1 : totalPhotos <= 15 ? 2 : 3;
+  const maxConcurrency = 3;
 
   const batches: Array<{ batchIndex: number; files: File[] }> = [];
   for (let i = 0; i < totalPhotos; i += batchSize) {
@@ -439,6 +478,62 @@ async function scanPhotosWithAiVision(params: {
     });
   };
 
+  const isTransientError = (msg: string) =>
+    /\b(504|502|503|500|429|408)\b|timeout|network|failed to fetch|load failed/i.test(msg);
+
+  const isHardAuthError = (msg: string) =>
+    /\b(401|402|403|405)\b|billing|credits|API key|UNAUTHENTICATED|ADMIN_ONLY/i.test(msg);
+
+  const extractBatchWithRetry = async (batchFiles: File[]): Promise<string> => {
+    const compressed = await Promise.all(batchFiles.map((f) => compressPhotoForAiVision(f)));
+    if (params.signal?.aborted) return '';
+
+    try {
+      return await callAiExtractBatch({
+        images: compressed,
+        prefixLetter: params.prefixLetter,
+        initialPrefix: params.initialPrefix,
+        authContext: params.authContext,
+        signal: params.signal,
+      });
+    } catch (firstErr: unknown) {
+      if (params.signal?.aborted) throw firstErr;
+      const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      if (isHardAuthError(firstMsg) || !isTransientError(firstMsg)) {
+        throw firstErr;
+      }
+
+      // Automatic retry on transient 504/502/500/429/network hiccup
+      await new Promise((r) => setTimeout(r, 700));
+      if (params.signal?.aborted) throw firstErr;
+
+      if (compressed.length === 1) {
+        return await callAiExtractBatch({
+          images: compressed,
+          prefixLetter: params.prefixLetter,
+          initialPrefix: params.initialPrefix,
+          authContext: params.authContext,
+          signal: params.signal,
+        });
+      }
+
+      // Split multi-photo batch into 1-photo retries so each finishes super fast
+      const parts: string[] = [];
+      for (const singleImg of compressed) {
+        if (params.signal?.aborted) break;
+        const singleText = await callAiExtractBatch({
+          images: [singleImg],
+          prefixLetter: params.prefixLetter,
+          initialPrefix: params.initialPrefix,
+          authContext: params.authContext,
+          signal: params.signal,
+        });
+        if (singleText.trim()) parts.push(singleText.trim());
+      }
+      return parts.join('\n');
+    }
+  };
+
   let nextBatchCursor = 0;
   const worker = async () => {
     while (nextBatchCursor < totalBatches) {
@@ -446,21 +541,35 @@ async function scanPhotosWithAiVision(params: {
       const myIdx = nextBatchCursor++;
       const batch = batches[myIdx];
       try {
-        const compressed = await Promise.all(batch.files.map((f) => compressPhotoForAiVision(f)));
-        if (params.signal?.aborted) return;
-        const rawText = await callAiExtractBatch({
-          images: compressed,
-          prefixLetter: params.prefixLetter,
-          initialPrefix: params.initialPrefix,
-          authContext: params.authContext,
-          signal: params.signal,
-        });
+        const rawText = await extractBatchWithRetry(batch.files);
         batchRawTexts[myIdx] = rawText;
       } catch (err: unknown) {
         if (params.signal?.aborted) return;
-        failedBatches++;
         const msg = err instanceof Error ? err.message : 'AI batch failed';
-        errors.push(`Batch ${myIdx + 1}: ${msg}`);
+
+        // Per-batch local OCR safety net if AI timed out / failed on typed screenshots
+        let rescuedByLocal = false;
+        if (isTransientError(msg) || isHardAuthError(msg)) {
+          try {
+            const localFallback = await scanPhotosWithLocalOcr({
+              files: batch.files,
+              prefixLetter: params.prefixLetter,
+              initialPrefix: params.initialPrefix,
+              signal: params.signal,
+            });
+            if (localFallback.rows.length > 0 && localFallback.tsv.trim()) {
+              batchRawTexts[myIdx] = localFallback.tsv;
+              rescuedByLocal = true;
+            }
+          } catch {
+            // Keep original AI error below
+          }
+        }
+
+        if (!rescuedByLocal) {
+          failedBatches++;
+          errors.push(`Batch ${myIdx + 1}: ${msg}`);
+        }
       } finally {
         batchDoneCounts[myIdx] = batch.files.length;
         completedBatches++;

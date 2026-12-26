@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { GoogleGenAI } from '@google/genai';
 
 export const config = {
-  maxDuration: 30,
+  maxDuration: 60,
 };
 
 const FIREBASE_PROJECT_ID =
@@ -290,10 +290,25 @@ function getHttpStatusFromGenAiError(err: unknown): number {
     return numeric;
   }
   const msg = String(e.message || '');
+  if (/MODEL_TIMEOUT/i.test(msg)) return 504;
   if (/\b429\b|RESOURCE_EXHAUSTED|quota/i.test(msg)) return 429;
   if (/\b403\b|PERMISSION_DENIED/i.test(msg)) return 403;
   if (/\b400\b|INVALID_ARGUMENT/i.test(msg)) return 400;
   return 500;
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`MODEL_TIMEOUT_${timeoutMs}`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
@@ -403,40 +418,41 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
-  const candidateModels = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
+  const modelPlan: Array<{ name: 'gemini-3.5-flash-lite' | 'gemini-helium'; timeoutMs: number }> = [
+    { name: 'gemini-3.5-flash-lite', timeoutMs: 20_000 },
+    { name: 'gemini-helium', timeoutMs: 28_000 },
+  ];
   let lastStatus = 500;
   let lastError: unknown = null;
 
-  for (const modelName of candidateModels) {
-    const maxAttempts = 2;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        const interaction = await ai.interactions.create({
-          model: modelName,
+  for (const plan of modelPlan) {
+    try {
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: plan.name,
           store: false,
           system_instruction: systemInstruction,
           generation_config:
-            modelName === 'gemini-helium' ? { thinking_level: 'minimal' } : undefined,
+            plan.name === 'gemini-helium' ? { thinking_level: 'minimal' } : undefined,
           input: inputBlocks,
-        });
+        }),
+        plan.timeoutMs
+      );
 
-        const text = typeof interaction.output_text === 'string' ? interaction.output_text : '';
+      const text = typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
+      if (text || plan.name === 'gemini-helium') {
         sendJson(res, 200, { ok: true, text });
         return;
-      } catch (err: unknown) {
-        lastError = err;
-        lastStatus = getHttpStatusFromGenAiError(err);
-        const isRetryable = lastStatus === 429 || lastStatus >= 500;
-        if (attempt < maxAttempts && isRetryable) {
-          await new Promise((resolve) => setTimeout(resolve, 600));
-          continue;
-        }
-        // Try fallback model if model-not-found or restricted
-        if (lastStatus === 404 || lastStatus === 400 || lastStatus === 402) {
-          break;
-        }
+      }
+      // If primary returned empty, try fallback model
+    } catch (err: unknown) {
+      lastError = err;
+      lastStatus = getHttpStatusFromGenAiError(err);
+      // Auth/billing failures won't be fixed by switching models — fail fast
+      if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
         break;
       }
+      // Otherwise (timeout, 404, 429, 500) immediately try the backup model
     }
   }
 

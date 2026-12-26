@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/ai/extract-tickets.ts": {
+      "maxDuration": 60
+    }
+  },
   "headers": [
     {
       "source": "/manifest.webmanifest",
