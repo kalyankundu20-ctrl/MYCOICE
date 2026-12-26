@@ -295,7 +295,7 @@ async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/
           })()
         : tempCanvas;
 
-    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.74);
+    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.80);
     const commaIdx = dataUrl.indexOf(',');
     return {
       mimeType: 'image/jpeg',
