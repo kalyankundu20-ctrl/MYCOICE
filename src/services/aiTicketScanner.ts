@@ -35,8 +35,8 @@ export const MAX_SCANNER_PHOTOS = 50;
  * while preserving crisp legibility for small 5-digit numbers and handwriting.
  */
 export async function compressPhotoForTicketOcr(file: File): Promise<CompressedPhotoPayload> {
-  const MAX_DIM = 1280;
-  const JPEG_QUALITY = 0.78;
+  const MAX_DIM = 1152;
+  const JPEG_QUALITY = 0.75;
 
   // Prefer createImageBitmap when available (fast off-main-thread decode)
   let source: CanvasImageSource;
@@ -121,6 +121,7 @@ async function callExtractBatchEndpoint(params: {
   const token = await getBearerToken();
   const res = await fetch('/api/ai/extract-tickets', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
@@ -143,6 +144,11 @@ async function callExtractBatchEndpoint(params: {
   };
 
   if (!res.ok) {
+    if (res.status === 405 && !json.error) {
+      throw new Error(
+        'Photo scan server route deploy nahi hua (HTTP 405). App ko re-deploy karein aur GEMINI_API_KEY set karein.'
+      );
+    }
     throw new Error(json.error || `Scan failed (HTTP ${res.status})`);
   }
 
@@ -174,11 +180,11 @@ export async function scanPhotosInSequence(params: {
 
   const initialPrefix = params.initialPrefix || `${params.prefixLetter}5`;
 
-  // Dynamic batch sizing:
-  // - 1..4 photos: 1-2 per batch so first numbers appear as fast as possible
-  // - 5..12 photos: 2-3 per batch
-  // - 13..50 photos: 4 per batch with 4 concurrent workers
-  const batchSize = totalPhotos <= 4 ? 1 : totalPhotos <= 12 ? 2 : 4;
+  // Dynamic batch sizing (keeps payloads well below 1MB for fast mobile & Vercel execution):
+  // - 1..4 photos: 1 per batch so first numbers stream immediately
+  // - 5..12 photos: 2 per batch
+  // - 13..50 photos: 3 per batch with 4 parallel workers
+  const batchSize = totalPhotos <= 4 ? 1 : totalPhotos <= 12 ? 2 : 3;
   const maxConcurrency = 4;
 
   const batches: Array<{ batchIndex: number; files: File[] }> = [];

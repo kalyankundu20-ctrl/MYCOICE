@@ -2,12 +2,12 @@ import {
   AlertCircle,
   Camera,
   Check,
+  ChevronDown,
   ClipboardPaste,
   Copy,
-  FileText,
-  Images,
   Loader2,
   Plus,
+  RefreshCw,
   Sparkles,
   Square,
   Trash2,
@@ -69,15 +69,28 @@ export function TicketAiScannerModal({
 }: TicketAiScannerModalProps) {
   const sessionLetter = getSessionPrefixLetter(sessionId);
 
-  const [mode, setMode] = useState<'photo' | 'text'>('photo');
   const [prefixMode, setPrefixMode] = useState<'M' | 'SESSION'>('M');
   const activePrefixLetter: TicketPrefixLetter =
     prefixMode === 'M' ? 'M' : sessionLetter;
 
   const [rawTextInput, setRawTextInput] = useState('');
   const [photos, setPhotos] = useState<QueuedPhoto[]>([]);
+  const [photoTsv, setPhotoTsv] = useState('');
   const [outputTsv, setOutputTsv] = useState('');
   const [sellerName, setSellerName] = useState('');
+
+  const uniqueSellerNames = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const raw of availableNames) {
+      const clean = (raw || '').trim().toUpperCase();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        list.push(clean);
+      }
+    }
+    return list;
+  }, [availableNames]);
 
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState<PhotoBatchProgress | null>(null);
@@ -100,34 +113,49 @@ export function TicketAiScannerModal({
     };
   }, []);
 
-  // Re-normalize existing output prefix instantly (<1ms) whenever user toggles M <-> Session prefix
+  // Recompute unified output instantaneously whenever text, photoTsv, or prefix changes
   useEffect(() => {
-    setOutputTsv((prev) => {
-      if (!prev.trim()) return prev;
-      return extractTicketsToTsv(prev, { prefixLetter: activePrefixLetter }).tsv;
-    });
-  }, [activePrefixLetter]);
+    const hasText = rawTextInput.trim().length > 0;
+    const hasPhotoTsv = photoTsv.trim().length > 0;
 
-  // Instant <5ms text extraction whenever rawTextInput changes in text mode
-  useEffect(() => {
-    if (mode !== 'text') return;
-    if (!rawTextInput.trim()) {
+    if (!hasText && !hasPhotoTsv) {
       setOutputTsv('');
-      setElapsedMs(null);
-      setErrorMsg(null);
+      if (!scanning) setElapsedMs(null);
       return;
     }
-    const t0 = performance.now();
-    const res = extractTicketsToTsv(rawTextInput, {
-      prefixLetter: activePrefixLetter,
-    });
-    const dt = Math.max(1, Math.round(performance.now() - t0));
-    setOutputTsv(res.tsv);
-    setElapsedMs(dt);
-    setErrorMsg(null);
-  }, [rawTextInput, mode, activePrefixLetter]);
 
-  // Parse final outputTsv cleanly for live row count & ticket count preview + Sheet Add
+    const t0 = performance.now();
+    const parts: string[] = [];
+    let carryPrefix = `${activePrefixLetter}5`;
+
+    if (hasText) {
+      const textRes = extractTicketsToTsv(rawTextInput, {
+        prefixLetter: activePrefixLetter,
+        initialPrefix: carryPrefix,
+      });
+      if (textRes.tsv) {
+        parts.push(textRes.tsv);
+        carryPrefix = textRes.lastPrefix;
+      }
+    }
+
+    if (hasPhotoTsv) {
+      const photoRes = extractTicketsToTsv(photoTsv, {
+        prefixLetter: activePrefixLetter,
+        initialPrefix: carryPrefix,
+      });
+      if (photoRes.tsv) {
+        parts.push(photoRes.tsv);
+      }
+    }
+
+    setOutputTsv(parts.join('\n'));
+    if (hasText && !hasPhotoTsv && !scanning) {
+      setElapsedMs(Math.max(1, Math.round(performance.now() - t0)));
+    }
+  }, [rawTextInput, photoTsv, activePrefixLetter, scanning]);
+
+  // Parse final editable outputTsv cleanly for live row count & ticket count preview + Sheet Add
   const parsedOutput = useMemo(() => {
     if (!outputTsv.trim()) {
       return { rows: [], totalQty: 0 };
@@ -154,7 +182,10 @@ export function TicketAiScannerModal({
 
   const runPhotoScan = useCallback(
     async (targetFiles: File[]) => {
-      if (targetFiles.length === 0) return;
+      if (targetFiles.length === 0) {
+        setPhotoTsv('');
+        return;
+      }
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -182,14 +213,14 @@ export function TicketAiScannerModal({
           onProgress: (prog) => {
             setProgress(prog);
             if (prog.tsvSoFar) {
-              setOutputTsv(prog.tsvSoFar);
+              setPhotoTsv(prog.tsvSoFar);
             }
           },
         });
 
         if (controller.signal.aborted) return;
 
-        setOutputTsv(result.tsv);
+        setPhotoTsv(result.tsv);
         setElapsedMs(Math.max(1, Math.round(performance.now() - startedAt)));
 
         if (result.errors.length > 0) {
@@ -238,7 +269,6 @@ export function TicketAiScannerModal({
 
       const combined = [...photosRef.current, ...nextQueued];
       setPhotos(combined);
-      setMode('photo');
       setErrorMsg(
         imageFiles.length > remainingSlots
           ? `Sirf pehle ${MAX_SCANNER_PHOTOS} photos liye gaye.`
@@ -254,14 +284,20 @@ export function TicketAiScannerModal({
 
   const handleRemovePhoto = (photoId: string) => {
     AppSounds.tap();
-    setPhotos((prev) => {
-      const target = prev.find((p) => p.id === photoId);
-      if (target) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((p) => p.id !== photoId);
-    });
+    const nextPhotos = photosRef.current.filter((p) => p.id !== photoId);
+    const target = photosRef.current.find((p) => p.id === photoId);
+    if (target) URL.revokeObjectURL(target.previewUrl);
+    setPhotos(nextPhotos);
+    if (nextPhotos.length === 0) {
+      setPhotoTsv('');
+      setProgress(null);
+      setErrorMsg(null);
+    } else {
+      void runPhotoScan(nextPhotos.map((p) => p.file));
+    }
   };
 
-  const handleClearPhotos = () => {
+  const handleClearAll = () => {
     AppSounds.tap();
     abortRef.current?.abort();
     setScanning(false);
@@ -269,6 +305,8 @@ export function TicketAiScannerModal({
       URL.revokeObjectURL(p.previewUrl);
     }
     setPhotos([]);
+    setRawTextInput('');
+    setPhotoTsv('');
     setOutputTsv('');
     setProgress(null);
     setElapsedMs(null);
@@ -297,11 +335,11 @@ export function TicketAiScannerModal({
     try {
       const clipText = await navigator.clipboard.readText();
       if (clipText) {
-        setMode('text');
-        setRawTextInput(clipText);
+        setRawTextInput((prev) => (prev.trim() ? `${prev}\n${clipText}` : clipText));
+        setErrorMsg(null);
       }
     } catch {
-      setErrorMsg('Clipboard read permission blocked — text box me direct paste karein.');
+      setErrorMsg('Clipboard read blocked — text box me direct paste karein.');
     }
   };
 
@@ -363,67 +401,21 @@ export function TicketAiScannerModal({
             </div>
             <div className="min-w-0">
               <h3 className="text-sm font-black text-slate-900 dark:text-white truncate">
-                Fast Photo &amp; Text Extractor
+                Instant Text &amp; Photo Extractor
               </h3>
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
-                Up to {MAX_SCANNER_PHOTOS} photos in sequence · Instant text · 3-Col Tab Output
+                Paste text ya 1–{MAX_SCANNER_PHOTOS} photos add karein · 3-Col Tab Output
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleClose}
-            className="p-2 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
-            aria-label="Close scanner"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Mode Tabs + Prefix Toggle */}
-        <div className="px-4 pt-3 pb-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800/80">
-          <div className="inline-flex p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
-            <button
-              type="button"
-              onClick={() => {
-                AppSounds.tap();
-                setMode('photo');
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
-                mode === 'photo'
-                  ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-teal-300 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Images className="w-3.5 h-3.5" />
-              <span>Photos ({photos.length}/{MAX_SCANNER_PHOTOS})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                AppSounds.tap();
-                setMode('text');
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
-                mode === 'text'
-                  ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-teal-300 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <FileText className="w-3.5 h-3.5" />
-              <span>Instant Text</span>
-            </button>
-          </div>
-
-          <div className="inline-flex items-center gap-1 text-[11px] font-bold">
-            <span className="text-slate-500 dark:text-slate-400">Prefix:</span>
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => {
                 AppSounds.tap();
                 setPrefixMode('M');
               }}
-              className={`px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
+              className={`px-2 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
                 prefixMode === 'M'
                   ? 'bg-indigo-600 text-white border-indigo-600 dark:bg-teal-500 dark:border-teal-500'
                   : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
@@ -438,7 +430,7 @@ export function TicketAiScannerModal({
                   AppSounds.tap();
                   setPrefixMode('SESSION');
                 }}
-                className={`px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
+                className={`px-2 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
                   prefixMode === 'SESSION'
                     ? 'bg-indigo-600 text-white border-indigo-600 dark:bg-teal-500 dark:border-teal-500'
                     : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
@@ -447,203 +439,179 @@ export function TicketAiScannerModal({
                 {sessionId} ({sessionLetter})
               </button>
             )}
+            <button
+              type="button"
+              onClick={handleClose}
+              className="p-2 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+              aria-label="Close scanner"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </div>
 
-        {/* Scrollable Body */}
+        {/* Hidden multi-photo picker */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const files = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = '';
+            if (files.length > 0) {
+              enqueuePhotoFiles(files, true);
+            }
+          }}
+        />
+
+        {/* Scrollable Body — Single Unified Instant Text + Photo Area */}
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-          {mode === 'photo' ? (
-            <div className="space-y-2.5">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  const files = e.target.files ? Array.from(e.target.files) : [];
-                  e.target.value = '';
-                  if (files.length > 0) {
-                    enqueuePhotoFiles(files, true);
-                  }
+          {/* Unified Toolbar: Add Photos + Paste Text + Re-Scan + Clear */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={scanning || photos.length >= MAX_SCANNER_PHOTOS}
+                onClick={() => {
+                  AppSounds.tap();
+                  fileInputRef.current?.click();
                 }}
-              />
+                className="h-8 inline-flex items-center gap-1.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 dark:bg-teal-500 dark:hover:bg-teal-600 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shadow-xs"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>
+                  {photos.length === 0
+                    ? `Add Photo (0/${MAX_SCANNER_PHOTOS})`
+                    : `Add Photo (${photos.length}/${MAX_SCANNER_PHOTOS})`}
+                </span>
+              </button>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={scanning || photos.length >= MAX_SCANNER_PHOTOS}
-                  onClick={() => {
-                    AppSounds.tap();
-                    fileInputRef.current?.click();
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 dark:bg-teal-500 dark:hover:bg-teal-600 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shadow-xs"
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>
-                    {photos.length === 0
-                      ? 'Select Photos (1–50)'
-                      : `Add More Photos (${photos.length}/${MAX_SCANNER_PHOTOS})`}
-                  </span>
-                </button>
+              <button
+                type="button"
+                onClick={() => void handlePasteFromClipboardButton()}
+                className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-indigo-50 dark:bg-sky-500/15 hover:bg-indigo-100 dark:hover:bg-sky-500/25 text-indigo-700 dark:text-sky-200 border border-indigo-200 dark:border-sky-400/30 text-xs font-bold cursor-pointer"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5" />
+                <span>Paste Text</span>
+              </button>
 
-                {photos.length > 0 && !scanning && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      AppSounds.tap();
-                      void runPhotoScan(photos.map((p) => p.file));
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shadow-xs"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Re-Scan All ({photos.length})</span>
-                  </button>
-                )}
-
-                {scanning && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      AppSounds.tap();
-                      abortRef.current?.abort();
-                      setScanning(false);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
-                  >
-                    <Square className="w-3 h-3 fill-current" />
-                    <span>Stop</span>
-                  </button>
-                )}
-
-                {photos.length > 0 && !scanning && (
-                  <button
-                    type="button"
-                    onClick={handleClearPhotos}
-                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Clear</span>
-                  </button>
-                )}
-              </div>
-
-              {photos.length === 0 ? (
+              {photos.length > 0 && !scanning && (
                 <button
                   type="button"
                   onClick={() => {
                     AppSounds.tap();
-                    fileInputRef.current?.click();
+                    void runPhotoScan(photos.map((p) => p.file));
                   }}
-                  className="w-full py-6 px-4 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-teal-400 bg-slate-50/70 dark:bg-slate-800/40 text-center cursor-pointer transition-colors"
+                  className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
                 >
-                  <Images className="w-7 h-7 mx-auto text-indigo-500 dark:text-teal-400 mb-1.5" />
-                  <div className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
-                    1 se 50 photos ek sath select karein (ya Ctrl+V paste karein)
-                  </div>
-                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
-                    WhatsApp screenshots ya handwritten slips — sequence 1 to N maintain rahega
-                  </div>
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Re-Scan</span>
                 </button>
-              ) : (
-                <div className="flex gap-2 overflow-x-auto pb-1.5">
-                  {photos.map((p, idx) => (
-                    <div
-                      key={p.id}
-                      className="relative w-14 h-16 shrink-0 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800"
-                    >
-                      <img
-                        src={p.previewUrl}
-                        alt={`Photo ${idx + 1}`}
-                        className="w-full h-full object-cover"
-                      />
-                      <span className="absolute top-0.5 left-0.5 px-1 py-0.2 rounded bg-slate-950/75 text-white text-[9px] font-black font-mono-tabular">
-                        #{idx + 1}
-                      </span>
-                      {!scanning && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemovePhoto(p.id)}
-                          className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-rose-600 text-white flex items-center justify-center cursor-pointer"
-                          aria-label={`Remove photo ${idx + 1}`}
-                        >
-                          <X className="w-2.5 h-2.5" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
               )}
 
-              {/* Live Progress Bar */}
-              {scanning && progress && (
-                <div className="rounded-xl bg-indigo-50/90 dark:bg-teal-950/40 border border-indigo-200 dark:border-teal-500/30 px-3 py-2 space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px] font-extrabold text-indigo-900 dark:text-teal-200">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>
-                        Scanning {progress.completedPhotos}/{progress.totalPhotos} photos
-                        {progress.totalBatches > 1
-                          ? ` (Batch ${progress.completedBatches}/${progress.totalBatches})`
-                          : ''}
-                      </span>
-                    </span>
-                    <span className="font-mono-tabular">
-                      {progress.rowsSoFar.length} rows ready
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full rounded-full bg-indigo-200/70 dark:bg-slate-800 overflow-hidden">
-                    <div
-                      className="h-full bg-indigo-600 dark:bg-teal-400 transition-all duration-200"
-                      style={{
-                        width: `${Math.max(
-                          8,
-                          Math.round(
-                            (progress.completedPhotos / Math.max(1, progress.totalPhotos)) * 100
-                          )
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                </div>
+              {scanning && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    abortRef.current?.abort();
+                    setScanning(false);
+                  }}
+                  className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  <span>Stop</span>
+                </button>
               )}
             </div>
-          ) : (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                  WhatsApp message / raw numbers paste karein (Instant &lt; 0.1s):
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void handlePasteFromClipboardButton()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-sky-500/15 hover:bg-indigo-100 dark:hover:bg-sky-500/25 text-indigo-700 dark:text-sky-200 text-[11px] font-bold cursor-pointer"
-                  >
-                    <ClipboardPaste className="w-3 h-3" />
-                    <span>Paste Clipboard</span>
-                  </button>
-                  {rawTextInput && (
+
+            {(rawTextInput || photos.length > 0 || outputTsv) && !scanning && (
+              <button
+                type="button"
+                onClick={handleClearAll}
+                className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear</span>
+              </button>
+            )}
+          </div>
+
+          {/* Unified Instant Text Input (also accepts Ctrl+V image paste) */}
+          <textarea
+            value={rawTextInput}
+            onChange={(e) => {
+              setRawTextInput(e.target.value);
+              if (errorMsg && !photos.length) setErrorMsg(null);
+            }}
+            rows={4}
+            placeholder={'Yahan WhatsApp text paste karein (instant < 0.1s) ya upar "Add Photo" se 1–50 photos select karein...\nExample:\nE5=41484\nE5=55454-455=10\nBooking: 5=13400 to 13409. =50'}
+            className="w-full px-3 py-2 text-xs font-mono-tabular rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+
+          {/* Attached Photos Strip (Sequence #1..#50) */}
+          {photos.length > 0 && (
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {photos.map((p, idx) => (
+                <div
+                  key={p.id}
+                  className="relative w-14 h-16 shrink-0 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800"
+                >
+                  <img
+                    src={p.previewUrl}
+                    alt={`Photo ${idx + 1}`}
+                    className="w-full h-full object-cover"
+                  />
+                  <span className="absolute top-0.5 left-0.5 px-1 rounded bg-slate-950/75 text-white text-[9px] font-black font-mono-tabular">
+                    #{idx + 1}
+                  </span>
+                  {!scanning && (
                     <button
                       type="button"
-                      onClick={() => {
-                        AppSounds.tap();
-                        setRawTextInput('');
-                      }}
-                      className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold cursor-pointer"
+                      onClick={() => handleRemovePhoto(p.id)}
+                      className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-rose-600 text-white flex items-center justify-center cursor-pointer"
+                      aria-label={`Remove photo ${idx + 1}`}
                     >
-                      Clear
+                      <X className="w-2.5 h-2.5" />
                     </button>
                   )}
                 </div>
+              ))}
+            </div>
+          )}
+
+          {/* Live Progress Bar for Photos */}
+          {scanning && progress && (
+            <div className="rounded-xl bg-indigo-50/90 dark:bg-teal-950/40 border border-indigo-200 dark:border-teal-500/30 px-3 py-2 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-extrabold text-indigo-900 dark:text-teal-200">
+                <span className="inline-flex items-center gap-1.5">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>
+                    Scanning {progress.completedPhotos}/{progress.totalPhotos} photos
+                    {progress.totalBatches > 1
+                      ? ` (Batch ${progress.completedBatches}/${progress.totalBatches})`
+                      : ''}
+                  </span>
+                </span>
+                <span className="font-mono-tabular">
+                  {progress.rowsSoFar.length} rows ready
+                </span>
               </div>
-              <textarea
-                value={rawTextInput}
-                onChange={(e) => setRawTextInput(e.target.value)}
-                rows={4}
-                placeholder={'Example:\nE5=41484\nE5=55454-455=10\nBooking: 5=13400 to 13409. =50\n53680=10'}
-                className="w-full px-3 py-2 text-xs font-mono-tabular rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
+              <div className="h-1.5 w-full rounded-full bg-indigo-200/70 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-indigo-600 dark:bg-teal-400 transition-all duration-200"
+                  style={{
+                    width: `${Math.max(
+                      8,
+                      Math.round(
+                        (progress.completedPhotos / Math.max(1, progress.totalPhotos)) * 100
+                      )
+                    )}%`,
+                  }}
+                />
+              </div>
             </div>
           )}
 
@@ -687,22 +655,33 @@ export function TicketAiScannerModal({
         <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/95 space-y-2.5">
           {!readOnly && (
             <div className="flex items-center gap-2">
-              <label className="text-[11px] font-extrabold text-slate-600 dark:text-slate-300 shrink-0">
+              <label
+                htmlFor="kk-ai-scanner-seller-select"
+                className="text-[11px] font-extrabold text-slate-600 dark:text-slate-300 shrink-0"
+              >
                 Seller Name:
               </label>
-              <input
-                type="text"
-                list="kk-ai-scanner-seller-names"
-                value={sellerName}
-                onChange={(e) => setSellerName(e.target.value.toUpperCase())}
-                placeholder="Optional (sheet me add karne ke liye)"
-                className="flex-1 min-w-0 h-8 px-2.5 text-xs font-bold uppercase rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-              <datalist id="kk-ai-scanner-seller-names">
-                {availableNames.map((n) => (
-                  <option key={n} value={n} />
-                ))}
-              </datalist>
+              <div className="relative flex-1 min-w-0">
+                <select
+                  id="kk-ai-scanner-seller-select"
+                  value={sellerName}
+                  onChange={(e) => {
+                    AppSounds.tap();
+                    setSellerName(e.target.value);
+                  }}
+                  className="w-full h-9 pl-3 pr-8 text-xs font-extrabold uppercase rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 appearance-none cursor-pointer"
+                >
+                  <option value="">
+                    -- Select Seller ({uniqueSellerNames.length}) --
+                  </option>
+                  {uniqueSellerNames.map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-4 h-4 text-slate-500 dark:text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+              </div>
             </div>
           )}
 
