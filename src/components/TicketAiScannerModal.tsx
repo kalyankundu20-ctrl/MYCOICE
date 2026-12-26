@@ -332,17 +332,62 @@ export function TicketAiScannerModal({
     return /^[^\n]{1,120}\.(?:jpe?g|png|webp|heic|heif|gif)$/i.test(t) && !/\d{5}/.test(t);
   };
 
+  const extractDataUriImagesFromHtml = (html: string, startIndex: number): File[] => {
+    if (!html || !html.includes('data:image/')) return [];
+    const extracted: File[] = [];
+    try {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const imgs = doc.querySelectorAll('img[src^="data:image/"]');
+      imgs.forEach((img) => {
+        const src = img.getAttribute('src') || '';
+        const match = src.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
+        if (!match) return;
+        const mimeType = match[1].toLowerCase();
+        const b64 = match[2].replace(/\s+/g, '');
+        const binary = atob(b64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const ext = mimeType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+        extracted.push(
+          new File([bytes], `pasted_html_${Date.now()}_${startIndex + extracted.length + 1}.${ext}`, {
+            type: mimeType,
+          })
+        );
+      });
+    } catch {
+      // Ignore malformed HTML / base64
+    }
+    return extracted;
+  };
+
   const handlePasteEvent = (e: ClipboardEvent<HTMLDivElement>) => {
+    // Allow normal editing inside the bottom TSV output textarea
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.dataset?.tsvOutput === 'true') {
+      return;
+    }
+
     const pastedImages: File[] = [];
+    const seenFileKeys = new Set<string>();
+    const addUniqueImageFile = (f: File | null) => {
+      if (!f) return;
+      if (!(f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name))) return;
+      const key = `${f.name}_${f.size}_${f.type}_${f.lastModified}`;
+      if (seenFileKeys.has(key)) return;
+      seenFileKeys.add(key);
+      pastedImages.push(f);
+    };
+
     const textItemPromises: Array<Promise<string>> = [];
     const items = e.clipboardData?.items;
 
     if (items && items.length > 0) {
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
-        if (it.kind === 'file' && it.type.startsWith('image/')) {
-          const file = it.getAsFile();
-          if (file) pastedImages.push(file);
+        if (it.kind === 'file' && (it.type.startsWith('image/') || !it.type)) {
+          addUniqueImageFile(it.getAsFile());
         } else if (it.kind === 'string' && it.type === 'text/plain') {
           textItemPromises.push(
             new Promise<string>((resolve) => {
@@ -357,12 +402,16 @@ export function TicketAiScannerModal({
       }
     }
 
-    if (pastedImages.length === 0 && e.clipboardData?.files && e.clipboardData.files.length > 0) {
+    if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
       for (let i = 0; i < e.clipboardData.files.length; i++) {
-        const f = e.clipboardData.files[i];
-        if (f && (f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name))) {
-          pastedImages.push(f);
-        }
+        addUniqueImageFile(e.clipboardData.files[i]);
+      }
+    }
+
+    const htmlData = e.clipboardData?.getData('text/html') || '';
+    if (pastedImages.length === 0 && htmlData.includes('data:image/')) {
+      for (const imgFile of extractDataUriImagesFromHtml(htmlData, pastedImages.length)) {
+        addUniqueImageFile(imgFile);
       }
     }
 
@@ -409,36 +458,67 @@ export function TicketAiScannerModal({
         const textChunks: string[] = [];
 
         for (const item of clipboardItems) {
+          let gotImageFromItem = false;
           const imageTypes = item.types.filter((t) => t.startsWith('image/'));
-          const preferredImageType =
-            imageTypes.find((t) => t === 'image/jpeg') ||
-            imageTypes.find((t) => t === 'image/png') ||
-            imageTypes.find((t) => t === 'image/webp') ||
-            imageTypes[0];
+          const orderedImageTypes = [
+            ...imageTypes.filter((t) => t === 'image/jpeg'),
+            ...imageTypes.filter((t) => t === 'image/png'),
+            ...imageTypes.filter((t) => t === 'image/webp'),
+            ...imageTypes.filter((t) => t !== 'image/jpeg' && t !== 'image/png' && t !== 'image/webp'),
+          ];
 
-          if (preferredImageType) {
-            const blob = await item.getType(preferredImageType);
-            const ext = preferredImageType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
-            pastedImages.push(
-              new File([blob], `pasted_${Date.now()}_${pastedImages.length + 1}.${ext}`, {
-                type: preferredImageType,
-              })
-            );
+          for (const imgType of orderedImageTypes) {
+            try {
+              const blob = await item.getType(imgType);
+              if (blob && blob.size > 0) {
+                const ext = imgType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+                pastedImages.push(
+                  new File([blob], `pasted_${Date.now()}_${pastedImages.length + 1}.${ext}`, {
+                    type: imgType,
+                  })
+                );
+                gotImageFromItem = true;
+                break;
+              }
+            } catch {
+              // Try next image representation in this ClipboardItem
+            }
           }
 
+          let gotTextFromItem = false;
           if (item.types.includes('text/plain')) {
-            const blob = await item.getType('text/plain');
-            const txt = (await blob.text()).trim();
-            if (txt && !(preferredImageType && isOnlyImageFilename(txt))) {
-              textChunks.push(txt);
+            try {
+              const blob = await item.getType('text/plain');
+              const txt = (await blob.text()).trim();
+              if (txt && !(gotImageFromItem && isOnlyImageFilename(txt))) {
+                textChunks.push(txt);
+                gotTextFromItem = true;
+              }
+            } catch {
+              // Fall through to text/html check if available
             }
-          } else if (item.types.includes('text/html')) {
-            const blob = await item.getType('text/html');
-            const html = await blob.text();
-            const doc = new DOMParser().parseFromString(html, 'text/html');
-            const txt = (doc.body?.innerText || doc.body?.textContent || '').trim();
-            if (txt && !(preferredImageType && isOnlyImageFilename(txt))) {
-              textChunks.push(txt);
+          }
+
+          if (item.types.includes('text/html')) {
+            try {
+              const blob = await item.getType('text/html');
+              const html = await blob.text();
+              if (!gotImageFromItem && html.includes('data:image/')) {
+                const htmlImgs = extractDataUriImagesFromHtml(html, pastedImages.length);
+                if (htmlImgs.length > 0) {
+                  pastedImages.push(...htmlImgs);
+                  gotImageFromItem = true;
+                }
+              }
+              if (!gotTextFromItem) {
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                const txt = (doc.body?.innerText || doc.body?.textContent || '').trim();
+                if (txt && !(gotImageFromItem && isOnlyImageFilename(txt))) {
+                  textChunks.push(txt);
+                }
+              }
+            } catch {
+              // Ignore unreadable HTML item
             }
           }
         }
@@ -448,6 +528,9 @@ export function TicketAiScannerModal({
           setRawTextInput((prev) => (prev.trim() ? `${prev}\n${joined}` : joined));
         }
         if (pastedImages.length > 0) {
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
           enqueuePhotoFiles(pastedImages, true);
         }
         if (pastedImages.length > 0 || textChunks.length > 0) {
@@ -766,6 +849,7 @@ export function TicketAiScannerModal({
             </div>
 
             <textarea
+              data-tsv-output="true"
               value={outputTsv}
               onChange={(e) => setOutputTsv(e.target.value)}
               rows={8}

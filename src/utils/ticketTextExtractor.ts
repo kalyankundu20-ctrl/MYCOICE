@@ -194,10 +194,10 @@ function cleanLineForParsing(rawLine: string): string {
   s = s.replace(/^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}[.,\s]*(?:\d{1,2}\s*(?:am|pm))?[.,:\s]*/i, '');
 
   // Remove explicit total/exclusion tokens anywhere on line:
-  //   =50ps, = 50 ps, =50pcs, /5, /10 (when followed by end/space/non-5-digit), BOX, BOOK
-  s = s.replace(/=\s*\d+\s*(?:ps|pcs|pc|p|box|book|tk|rs)\b\.?/gi, '');
-  s = s.replace(/\b\d+\s*(?:ps|pcs|box|book)\b\.?/gi, '');
-  s = s.replace(/\b(?:box|book|total|pcs|ps)\b/gi, '');
+  //   =50ps, =50piss, =70 pis, =50pcs, /5, /10 (when followed by end/space/non-5-digit), BOX, BOOK
+  s = s.replace(/=\s*\d+\s*(?:piss|pis|ps|pcs|pc|p|box|book|tk|rs)\b\.?/gi, '');
+  s = s.replace(/\b\d+\s*(?:piss|pis|ps|pcs|box|book)\b\.?/gi, '');
+  s = s.replace(/\b(?:box|book|total|piss|pis|pcs|ps)\b/gi, '');
 
   return s.trim();
 }
