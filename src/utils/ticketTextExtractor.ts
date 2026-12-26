@@ -373,9 +373,20 @@ function parseSingleSegment(
   if (!startMatch || startMatch.index === undefined) return null;
 
   const start5 = startMatch[1];
-  const afterStart = s.slice(startMatch.index + 5).trim();
+  let afterStart = s.slice(startMatch.index + 5).trimEnd();
 
-  if (!afterStart) {
+  // Trailing letter-prefixed multiplier: "12000 M5", "12000-M10", "12000=E15", "12000/D20", "12000-09 M5", "12000 m 20"
+  const trailingLetterMult = afterStart.match(/(?:^|[\s=\-/,:])([MDEmde])\s*[-:(/]?\s*(\d{1,3})\s*$/);
+  if (trailingLetterMult) {
+    const tVal = parseInt(trailingLetterMult[2], 10);
+    if (!segHasLeadingPrefix && VALID_MULTIPLIERS.has(tVal)) {
+      segPrefix = `${prefixLetter}${tVal}`;
+      segMult = tVal;
+    }
+    afterStart = afterStart.slice(0, trailingLetterMult.index).trimEnd();
+  }
+
+  if (!afterStart.trim()) {
     return { prefix: segPrefix, number: start5, range: '' };
   }
 
@@ -396,7 +407,7 @@ function parseSingleSegment(
   }
 
   // Case 3: Trailing "=N" (e.g. "53680=10" -> M10, "E5=41484=5" -> qty excluded, "5=65985=89" -> range 89)
-  const eqMatch = afterStart.match(/^=\s*(\d{1,5})\b/);
+  const eqMatch = afterStart.match(/^\s*=\s*(\d{1,5})\b/);
   if (eqMatch) {
     const rawEq = eqMatch[1];
     const eqVal = parseInt(rawEq, 10);
@@ -420,14 +431,18 @@ function parseSingleSegment(
     return { prefix: segPrefix, number: start5, range: '' };
   }
 
-  // Case 4: Trailing "/N" (e.g. "53680/5", "53680/10") — Rule 3 excludes /5, /10 from Col 3
-  const slashMatch = afterStart.match(/^\/\s*(\d{1,5})\b/);
+  // Case 4: Trailing "/N" (e.g. "53680/5", "53680/10", "53680/15", "53680/20") — Rule 3 excludes /5, /10 from Col 3
+  const slashMatch = afterStart.match(/^\s*\/\s*(\d{1,5})\b/);
   if (slashMatch) {
-    const slVal = parseInt(slashMatch[1], 10);
-    if (STANDARD_QTY_TOKENS.has(slVal)) {
+    const rawSl = slashMatch[1];
+    const slVal = parseInt(rawSl, 10);
+    if (STANDARD_QTY_TOKENS.has(slVal) && !rawSl.startsWith('0')) {
+      if (!segHasLeadingPrefix && VALID_MULTIPLIERS.has(slVal)) {
+        segPrefix = `${prefixLetter}${slVal}`;
+      }
       return { prefix: segPrefix, number: start5, range: '' };
     }
-    const normRange = normalizeRangeSuffix(start5, slashMatch[1]);
+    const normRange = normalizeRangeSuffix(start5, rawSl);
     return { prefix: segPrefix, number: start5, range: normRange };
   }
 
@@ -436,9 +451,11 @@ function parseSingleSegment(
   if (dashOrSpaceMatch) {
     const sep = dashOrSpaceMatch[1].includes('-') ? '-' : ' ';
     const candidate = dashOrSpaceMatch[2];
+    const candVal = parseInt(candidate, 10);
     if (isLikelyQuantityNotRange(start5, candidate, segMult, sep)) {
-      // If no leading prefix and user wrote e.g. "53680 - 10" where 10 is clearly quantity?
-      // Wait: keep autofill prefix when dash quantity unless '=' was used, and keep Col 3 empty per Rule 1.
+      if (!segHasLeadingPrefix && VALID_MULTIPLIERS.has(candVal) && !candidate.startsWith('0')) {
+        segPrefix = `${prefixLetter}${candVal}`;
+      }
       return { prefix: segPrefix, number: start5, range: '' };
     }
     const normRange = normalizeRangeSuffix(start5, candidate);
