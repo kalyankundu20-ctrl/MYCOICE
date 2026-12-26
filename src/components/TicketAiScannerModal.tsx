@@ -432,6 +432,14 @@ export function TicketAiScannerModal({
             if (txt && !(preferredImageType && isOnlyImageFilename(txt))) {
               textChunks.push(txt);
             }
+          } else if (item.types.includes('text/html')) {
+            const blob = await item.getType('text/html');
+            const html = await blob.text();
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const txt = (doc.body?.innerText || doc.body?.textContent || '').trim();
+            if (txt && !(preferredImageType && isOnlyImageFilename(txt))) {
+              textChunks.push(txt);
+            }
           }
         }
 
