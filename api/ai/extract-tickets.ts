@@ -267,8 +267,8 @@ function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialP
     `Extract ALL valid 5-digit lottery ticket rows (handwritten slips, photo cards, AND WhatsApp chat text). For 2-column slips, read entire LEFT column top-to-bottom first, then RIGHT column. Skip crossed-out/scribbled rows; use rewritten value if corrected.`,
     `Output ONLY raw TSV: Col1<TAB>Col2<TAB>Col3. No markdown, notes, or headers.`,
     `Col1 ONLY ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, or ${prefixLetter}20 — NEVER output ${prefixLetter}1/${prefixLetter}2/${prefixLetter}3/${prefixLetter}4/${prefixLetter}25/${prefixLetter}30/${prefixLetter}50/${prefixLetter}100 even if seen. Distinguish handwritten "20-"/"20=" (${prefixLetter}20) vs "10-"/"10=" (${prefixLetter}10) vs "15-" (${prefixLetter}15) vs "5-" (${prefixLetter}5). "M/5","E5","5)","5sm"->${prefixLetter}5; "10.Sm=","10sem=","10same=","10m="->${prefixLetter}10 (Sm/sem=same, keep 10); "20.Sm=","20m=","20-"->${prefixLetter}20. Trailing "53680=10"->${prefixLetter}10, "=20"->${prefixLetter}20. If missing/invalid, autofill previous valid row (default ${initialPrefix}). Cross-check range totals (e.g. 33553-59 = 70 pis -> 7*10 -> ${prefixLetter}10).`,
-    `Col2: exact 5-digit number. Col3: range suffix ONLY (53680-89->89, 5=65985=89->89, 10/78282/83=20->83, 55454-455=10->455, 13400 to 13409->09, 95200-19-50->19); empty for single/qty (-5,-10,=10,=20).`,
-    `Exclude totals (=50ps,=70pis,=100,Total=110pis,/5,/10,BOX,BOOK), dates, times, names, headers.`,
+    `Col2: exact 5-digit number. Col3: 2–3 digit range suffix on the SAME line ONLY (53680-89->89, 5=65985=89->89, 10/78282/83=20->83, 55454-455=10->455, 13400 to 13409->09, 95200-19-50->19); empty for single/qty (-5,-10,=10,=20). NEVER put a single digit (1,6,8) in Col3.`,
+    `Exclude standalone draw times written at bottom/top of a slip (1, 6, 8 meaning 1PM/6PM/8PM), totals (=50ps,=70pis,=100,Total=110pis,/5,/10,BOX,BOOK), dates, times, names, headers.`,
   ].join('\n');
 }
 

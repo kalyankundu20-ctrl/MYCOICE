@@ -58,8 +58,8 @@ export function normalizeRangeSuffix(start5: string, rawEnd: string): string {
     return cleanEnd.slice(sliceStart);
   }
 
-  // 1-4 digit suffix
-  if (cleanEnd.length >= 1 && cleanEnd.length <= 4) {
+  // 2-4 digit suffix only — single-digit tokens (1, 5, 6, 8) are draw times (1PM/6PM/8PM) or quantities, never ranges
+  if (cleanEnd.length >= 2 && cleanEnd.length <= 4) {
     const prefixPart = start5.slice(0, 5 - cleanEnd.length);
     const candidateStr = prefixPart + cleanEnd;
     const endInt = parseInt(candidateStr, 10);
