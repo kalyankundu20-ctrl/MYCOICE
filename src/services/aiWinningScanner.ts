@@ -138,26 +138,98 @@ async function compressWinningChartPhoto(
 
     const cropH = Math.max(40, cropBottom - cropTop + 1);
 
-    // Single full vertical chart: send 2 overlapping zoomed halves for ~2x DPI on the 100-number 5th prize grid!
+    // Single full vertical chart: split into crisp top (0%–56%) & bottom (50%–100%) halves
+    // so both halves can be scanned in PARALLEL in ~2–5 seconds total!
     if (allowSplitCrop && cropH / preW >= 0.85) {
       const topH = Math.round(cropH * 0.56);
       const bottomStart = cropTop + Math.round(cropH * 0.50);
       const bottomH = Math.max(40, cropTop + cropH - bottomStart);
       return [
-        encodeCanvasCrop(tempCanvas, 0, cropTop, preW, topH, 1800, 0.90),
-        encodeCanvasCrop(tempCanvas, 0, bottomStart, preW, bottomH, 1800, 0.92),
+        encodeCanvasCrop(tempCanvas, 0, cropTop, preW, topH, 1400, 0.85),
+        encodeCanvasCrop(tempCanvas, 0, bottomStart, preW, bottomH, 1600, 0.88),
       ];
     }
 
-    return [encodeCanvasCrop(tempCanvas, 0, cropTop, preW, cropH, 1800, 0.90)];
+    return [encodeCanvasCrop(tempCanvas, 0, cropTop, preW, cropH, 1600, 0.88)];
   } finally {
     cleanup();
   }
 }
 
+async function fetchWinningSectionStream(params: {
+  agencyId: string;
+  token: string;
+  images: Array<{ mimeType: 'image/jpeg'; data: string }>;
+  section: 'all' | 'top' | 'bottom';
+  highAccuracy?: boolean;
+  signal?: AbortSignal;
+  onChunk: (accumulatedText: string) => void;
+}): Promise<string> {
+  const res = await fetch('/api/ai/extract-winning', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.token}`,
+    },
+    body: JSON.stringify({
+      agencyId: params.agencyId,
+      images: params.images,
+      section: params.section,
+      ...(params.highAccuracy ? { highAccuracy: true } : {}),
+    }),
+    signal: params.signal,
+  });
+
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+
+  if (!res.ok) {
+    const json = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(json.error || `Winning scan failed (HTTP ${res.status})`);
+  }
+
+  if (contentType.includes('application/json')) {
+    const json = (await res.json().catch(() => ({}))) as { text?: string };
+    const finalText = typeof json.text === 'string' ? json.text : '';
+    params.onChunk(finalText);
+    return finalText;
+  }
+
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let accumulated = '';
+    let lastEmitLen = 0;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        const chunk = decoder.decode(value, { stream: true });
+        if (chunk) {
+          accumulated += chunk;
+          if (chunk.includes('\n') || accumulated.length - lastEmitLen >= 8) {
+            lastEmitLen = accumulated.length;
+            params.onChunk(accumulated);
+          }
+        }
+      }
+    }
+    const tail = decoder.decode();
+    if (tail) accumulated += tail;
+    params.onChunk(accumulated);
+    return accumulated;
+  }
+
+  const plainText = await res.text();
+  params.onChunk(plainText);
+  return plainText;
+}
+
 export async function scanWinningChartPhotos(params: {
   files: File[];
   authContext: WinningScannerAuthContext;
+  highAccuracy?: boolean;
   signal?: AbortSignal;
   onPartialFormatted?: (result: FormattedWinningResult, rawText: string) => void;
 }): Promise<{ result: FormattedWinningResult; rawText: string }> {
@@ -179,69 +251,88 @@ export async function scanWinningChartPhotos(params: {
     return { result: formatWinningResultCleanBlock(''), rawText: '' };
   }
 
-  const res = await fetch('/api/ai/extract-winning', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      agencyId: params.authContext.agencyId,
-      images: compressed,
-    }),
-    signal: params.signal,
-  });
-
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
-
-  if (!res.ok) {
-    const json = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(json.error || `Winning scan failed (HTTP ${res.status})`);
-  }
-
-  const emitPartial = (raw: string) => {
+  const emitCombined = (combined: string) => {
     if (!params.onPartialFormatted || params.signal?.aborted) return;
-    params.onPartialFormatted(formatWinningResultCleanBlock(raw), raw);
+    params.onPartialFormatted(formatWinningResultCleanBlock(combined), combined);
   };
 
-  if (contentType.includes('application/json')) {
-    const json = (await res.json().catch(() => ({}))) as { text?: string };
-    const finalText = typeof json.text === 'string' ? json.text : '';
-    const formatted = formatWinningResultCleanBlock(finalText);
-    emitPartial(finalText);
-    return { result: formatted, rawText: finalText };
-  }
+  // Fast dual-parallel path: single tall chart split into Top (1st-4th) & Bottom (5th)
+  if (allowSplitCrop && compressed.length === 2) {
+    let topRaw = '';
+    let bottomRaw = '';
+    const emitMerged = () => {
+      const merged = [topRaw.trim(), bottomRaw.trim()].filter(Boolean).join('\n');
+      emitCombined(merged);
+    };
 
-  if (res.body && typeof res.body.getReader === 'function') {
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let accumulated = '';
-    let lastEmitLen = 0;
+    const [topOutcome, bottomOutcome] = await Promise.allSettled([
+      fetchWinningSectionStream({
+        agencyId: params.authContext.agencyId,
+        token,
+        images: [compressed[0]],
+        section: 'top',
+        highAccuracy: params.highAccuracy,
+        signal: params.signal,
+        onChunk: (txt) => {
+          topRaw = txt;
+          emitMerged();
+        },
+      }),
+      fetchWinningSectionStream({
+        agencyId: params.authContext.agencyId,
+        token,
+        images: [compressed[1]],
+        section: 'bottom',
+        highAccuracy: params.highAccuracy,
+        signal: params.signal,
+        onChunk: (txt) => {
+          bottomRaw = txt;
+          emitMerged();
+        },
+      }),
+    ]);
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        const chunk = decoder.decode(value, { stream: true });
-        if (chunk) {
-          accumulated += chunk;
-          if (chunk.includes('\n') || accumulated.length - lastEmitLen >= 10) {
-            lastEmitLen = accumulated.length;
-            emitPartial(accumulated);
-          }
-        }
-      }
+    if (params.signal?.aborted) {
+      return { result: formatWinningResultCleanBlock(''), rawText: '' };
     }
-    const tail = decoder.decode();
-    if (tail) accumulated += tail;
-    const formatted = formatWinningResultCleanBlock(accumulated);
-    emitPartial(accumulated);
-    return { result: formatted, rawText: accumulated };
+
+    const topFinal = topOutcome.status === 'fulfilled' ? topOutcome.value : '';
+    const bottomFinal = bottomOutcome.status === 'fulfilled' ? bottomOutcome.value : '';
+    const combinedFinal = [topFinal.trim(), bottomFinal.trim()].filter(Boolean).join('\n');
+
+    if (!combinedFinal) {
+      const firstErr =
+        topOutcome.status === 'rejected'
+          ? topOutcome.reason
+          : bottomOutcome.status === 'rejected'
+            ? bottomOutcome.reason
+            : new Error('Winning scan failed.');
+      throw firstErr instanceof Error ? firstErr : new Error(String(firstErr));
+    }
+
+    const formatted = formatWinningResultCleanBlock(combinedFinal);
+    emitCombined(combinedFinal);
+    if (topOutcome.status === 'rejected' || bottomOutcome.status === 'rejected') {
+      const errObj =
+        topOutcome.status === 'rejected'
+          ? topOutcome.reason
+          : (bottomOutcome as PromiseRejectedResult).reason;
+      console.warn('[KK AI Winning] Partial dual scan error:', errObj);
+    }
+    return { result: formatted, rawText: combinedFinal };
   }
 
-  const plainText = await res.text();
+  // Multi-photo or landscape photo fallback: single 'all' request
+  const plainText = await fetchWinningSectionStream({
+    agencyId: params.authContext.agencyId,
+    token,
+    images: compressed,
+    section: 'all',
+    highAccuracy: params.highAccuracy,
+    signal: params.signal,
+    onChunk: emitCombined,
+  });
   const formatted = formatWinningResultCleanBlock(plainText);
-  emitPartial(plainText);
+  emitCombined(plainText);
   return { result: formatted, rawText: plainText };
 }

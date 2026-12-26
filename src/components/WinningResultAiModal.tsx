@@ -69,6 +69,7 @@ export function WinningResultAiModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [zoomPhotoUrl, setZoomPhotoUrl] = useState<string | null>(null);
+  const [isDeepScan, setIsDeepScan] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -107,12 +108,13 @@ export function WinningResultAiModal({
   );
 
   const runPhotoScan = useCallback(
-    async (targetPhotos: QueuedPhoto[]) => {
+    async (targetPhotos: QueuedPhoto[], highAccuracy = false) => {
       if (targetPhotos.length === 0) return;
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
 
+      setIsDeepScan(highAccuracy);
       setScanning(true);
       setErrorMsg(null);
       setElapsedMs(null);
@@ -122,6 +124,7 @@ export function WinningResultAiModal({
         const { result } = await scanWinningChartPhotos({
           files: targetPhotos.map((p) => p.file),
           authContext,
+          highAccuracy,
           signal: controller.signal,
           onPartialFormatted: (partial) => {
             if (controller.signal.aborted) return;
@@ -359,11 +362,19 @@ export function WinningResultAiModal({
             {photos.length > 0 && !scanning && (
               <button
                 type="button"
-                onClick={() => void runPhotoScan(photos)}
+                onClick={() => {
+                  const needsDeep =
+                    parsedStats.totalCount > 0 && !parsedStats.isExactStandardChart;
+                  void runPhotoScan(photos, needsDeep);
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-xs transition-colors cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                <span>Re-Scan</span>
+                <span>
+                  {parsedStats.totalCount > 0 && !parsedStats.isExactStandardChart
+                    ? 'Deep Re-Scan'
+                    : 'Re-Scan'}
+                </span>
               </button>
             )}
 
@@ -462,7 +473,7 @@ export function WinningResultAiModal({
               {scanning && (
                 <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-400/35 text-xs font-bold text-indigo-800 dark:text-indigo-200">
                   <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  <span>High-accuracy scan chal raha hai...</span>
+                  <span>{isDeepScan ? 'Deep-check scan chal raha hai...' : 'Fast scan chal raha hai...'}</span>
                 </div>
               )}
             </div>

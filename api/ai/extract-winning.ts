@@ -222,7 +222,44 @@ async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>
   return (JSON.parse(raw) || {}) as Record<string, unknown>;
 }
 
-function buildWinningResultSystemInstruction(): string {
+type WinningScanSection = 'all' | 'top' | 'bottom';
+
+function buildWinningResultSystemInstruction(section: WinningScanSection): string {
+  if (section === 'top') {
+    return [
+      `You are an exact, zero-hallucination OCR engine extracting ONLY 1st, 2nd, 3rd, and 4th Prize winning numbers from the TOP half of a lottery result chart photo.`,
+      `ZERO GUESSING RULE: ONLY transcribe digits clearly visible in the image. NEVER invent, guess, or fill in numbers from memory. Skip 5th prize completely.`,
+      `OUTPUT FORMAT — Plain vertical text ONLY, ZERO blank lines, NO markdown fences (\`\`\`), NO explanations, NO brackets, NO [span]/[cite] tags:`,
+      `1st`,
+      `<exact 5-digit main winning number ONLY — STRIP series/prefix letters like 56E>`,
+      `2nd`,
+      `<exact 10 five-digit numbers, one per line, preserve leading zeros>`,
+      `3rd`,
+      `<exact 10 four-digit numbers, one per line, preserve leading zeros>`,
+      `4th`,
+      `<exact 10 four-digit numbers, one per line, preserve leading zeros>`,
+      `RULES:`,
+      `- 1st Prize: ONLY main 5-digit number (e.g. "56E 42401" -> "42401"). Do NOT repeat the Consolation Prize line.`,
+      `- 2nd/3rd/4th: Read row-by-row left-to-right (2 rows x 5 cols = 10 numbers each). Preserve leading zeros.`,
+      `- 2nd/3rd/4th lists are printed in strictly ascending numeric order. Carefully distinguish 0/8/6/9/3/5 and 1/7 and 4/9.`,
+      `- IGNORE promotional ads, previous winners (e.g. "DEAR CROREPATIS"), draw dates, draw numbers, MRP, GST, rupee amounts, and any visible top row of 5th prize.`,
+    ].join('\n');
+  }
+  if (section === 'bottom') {
+    return [
+      `You are an exact, zero-hallucination OCR engine extracting ONLY the 5th Prize table (100 four-digit numbers) from the BOTTOM half of a lottery result chart photo.`,
+      `ZERO GUESSING RULE: ONLY transcribe digits clearly visible in the 5th Prize grid. NEVER invent, guess, or extrapolate numbers. Do NOT include 1st/2nd/3rd/4th prizes or promotional ads.`,
+      `OUTPUT FORMAT — Plain vertical text ONLY, ZERO blank lines, NO markdown fences (\`\`\`), NO explanations, NO brackets, NO [span]/[cite] tags:`,
+      `5th`,
+      `<exact 100 four-digit numbers, one per line, preserve leading zeros>`,
+      `RULES:`,
+      `- Read ALL 100 four-digit numbers from the 10-column x 10-row 5th Prize grid COLUMN-BY-COLUMN from left to right (col 1 top-to-bottom 10 numbers, col 2 top-to-bottom 10 numbers, ..., col 10 top-to-bottom 10 numbers).`,
+      `- Count exactly 10 numbers per column so nothing is skipped or duplicated.`,
+      `- Preserve leading zeros (e.g. 0079, 0662). Carefully distinguish 0/8/6/9/3/5 and 1/7 and 4/9.`,
+      `- Official 5th prize grid is printed in strictly ascending numeric order. If a digit breaks order, re-check that exact cell in the image.`,
+      `- IGNORE any visible 4th prize row above, promotional banners, previous winner tickets (like "42K 84075"), draw dates, MRP, GST, seller names, and rupee amounts.`,
+    ].join('\n');
+  }
   return [
     `You are an exact, zero-hallucination OCR engine extracting OFFICIAL winning numbers (1st, 2nd, 3rd, 4th, and 5th Prize) from lottery result chart photo(s).`,
     `ZERO GUESSING RULE: ONLY transcribe digits that are clearly visible in the image(s). NEVER invent, guess, extrapolate, or fill in numbers from memory. Do NOT skip any row or column. Every single digit matters for financial payouts.`,
@@ -347,6 +384,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     return;
   }
 
+  const rawSection = typeof body.section === 'string' ? body.section.trim().toLowerCase() : 'all';
+  const section: WinningScanSection =
+    rawSection === 'top' || rawSection === 'bottom' ? rawSection : 'all';
+  const highAccuracy = body.highAccuracy === true;
+
+  const userPromptBySection: Record<WinningScanSection, string> = {
+    top: 'Transcribe ONLY 1st (main 5-digit number, NO series letters), 2nd (10 five-digit numbers), 3rd (10 four-digit numbers), and 4th (10 four-digit numbers). Skip 5th prize and all ads. Zero blank lines, no markdown or brackets.',
+    bottom: 'Transcribe ONLY the 5th Prize 10x10 table (ALL 100 four-digit numbers column-by-column left to right, 10 per column). Preserve leading zeros. Start with heading 5th on line 1. Ignore 4th prize, ads, and previous winners. Zero blank lines, no markdown or brackets.',
+    all: 'Transcribe ONLY exact clearly visible winning numbers — ZERO guessing or invented numbers. 1st (main 5-digit number ONLY, no series letters), 2nd (10 five-digit numbers), 3rd (10 four-digit numbers), 4th (10 four-digit numbers), and 5th (ALL 100 four-digit numbers read column-by-column left to right, 10 per column). Re-check any digit that breaks ascending order (0/8/6/9/3/5). Ignore middle promotional ads/previous winners. Output ONLY headings 1st/2nd/3rd/4th/5th and numbers, one per line, zero blank lines, no markdown or brackets.',
+  };
+
   const inputBlocks: Array<
     { type: 'image'; mime_type: string; data: string } | { type: 'text'; text: string }
   > = validatedImages.map((img) => ({
@@ -356,20 +404,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   }));
   inputBlocks.push({
     type: 'text',
-    text: 'Transcribe ONLY exact clearly visible winning numbers — ZERO guessing or invented numbers. 1st (main 5-digit number ONLY, no series letters), 2nd (10 five-digit numbers), 3rd (10 four-digit numbers), 4th (10 four-digit numbers), and 5th (ALL 100 four-digit numbers read column-by-column left to right, 10 per column). Re-check any digit that breaks ascending order (0/8/6/9/3/5). Ignore middle promotional ads/previous winners. Output ONLY headings 1st/2nd/3rd/4th/5th and numbers, one per line, zero blank lines, no markdown or brackets.',
+    text: userPromptBySection[section],
   });
 
-  const systemInstruction = buildWinningResultSystemInstruction();
+  const systemInstruction = buildWinningResultSystemInstruction(section);
   const modelPlan: Array<{
     name: 'gemini-3.5-flash-lite' | 'gemini-helium';
     stream: boolean;
     timeoutMs: number;
     thinkingLevel?: 'minimal' | 'low';
-  }> = [
-    { name: 'gemini-helium', stream: true, timeoutMs: 28_000, thinkingLevel: 'low' },
-    { name: 'gemini-helium', stream: false, timeoutMs: 24_000, thinkingLevel: 'minimal' },
-    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 14_000 },
-  ];
+  }> = highAccuracy
+    ? [
+        { name: 'gemini-helium', stream: true, timeoutMs: 28_000, thinkingLevel: 'low' },
+        { name: 'gemini-helium', stream: false, timeoutMs: 24_000, thinkingLevel: 'minimal' },
+        { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 14_000 },
+      ]
+    : [
+        { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 12_000 },
+        { name: 'gemini-helium', stream: true, timeoutMs: 18_000, thinkingLevel: 'minimal' },
+        { name: 'gemini-helium', stream: false, timeoutMs: 20_000, thinkingLevel: 'minimal' },
+      ];
 
   let lastStatus = 500;
   let lastError: unknown = null;

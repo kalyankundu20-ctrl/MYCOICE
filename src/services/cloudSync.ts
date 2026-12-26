@@ -6990,6 +6990,15 @@ function buildSafeArchivePayload(
       if (jsonLen <= 180_000) break;
     }
   }
+  // Hard safety guard below Firestore's 1 MiB protobuf limit even when entries are empty
+  // (e.g. a very heavy day with thousands of prizeList rows).
+  if (jsonLen > 650_000 && Array.isArray(basePayload.prizeList) && basePayload.prizeList.length > 500) {
+    basePayload.prizeList = basePayload.prizeList.slice(0, 500);
+    jsonLen = JSON.stringify(basePayload).length;
+  }
+  if (jsonLen > 750_000 && Array.isArray(basePayload.limitPrizeGroups)) {
+    basePayload.limitPrizeGroups = [];
+  }
   return basePayload;
 }
 
@@ -7515,10 +7524,18 @@ export async function syncAdminArchivesCloud(
   knownArchiveDocIds: Set<string>,
   agencyId = AGENCY_ID,
   allowDeletions = false,
-  referenceIsoDate?: string
+  referenceIsoDate?: string,
+  forceWriteDocIds?: Set<string>
 ): Promise<void> {
   const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
-  const safeAdminUids = adminUids.length > 0 ? adminUids.slice(0, 10) : [ownerUid];
+  const cleanedAdmins = Array.from(
+    new Set(
+      (adminUids || [])
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter((u) => u.length > 0 && u.length <= 128)
+    )
+  ).slice(0, 10);
+  const safeAdminUids = cleanedAdmins.length > 0 ? cleanedAdmins : [ownerUid];
 
   const desiredMap = new Map<
     string,
@@ -7530,7 +7547,8 @@ export async function syncAdminArchivesCloud(
   for (const snap of history) {
     if (!snap || !snap.id) continue;
     const docId = makeAdminArchiveDocId(snap.id);
-    if (isArchiveSnapshotExpired(snap, nowMs, referenceIsoDate)) {
+    const isForced = Boolean(forceWriteDocIds && forceWriteDocIds.has(docId));
+    if (!isForced && isArchiveSnapshotExpired(snap, nowMs, referenceIsoDate)) {
       if (!desiredMap.has(docId)) {
         const binnedSnap: DaySnapshot = {
           ...snap,
@@ -7565,6 +7583,7 @@ export async function syncAdminArchivesCloud(
   }
 
   const toWrite = Array.from(desiredMap.values()).filter((item) => {
+    if (forceWriteDocIds && forceWriteDocIds.has(item.docId)) return true;
     if (!knownArchiveDocIds.has(item.docId)) return true;
     if (knownArchiveSigs[item.docId] === item.sig) return false;
     // Zero-Write Auto-Recycle: if this archive is already saved in Firestore and ONLY moved into
@@ -7583,6 +7602,38 @@ export async function syncAdminArchivesCloud(
     : [];
 
   if (toWrite.length === 0 && toDelete.length === 0) return;
+
+  const isTransientErr = (err: unknown): boolean => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '').toLowerCase()
+        : '';
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+    return (
+      code === 'unavailable' ||
+      code === 'deadline-exceeded' ||
+      code === 'aborted' ||
+      msg.includes('timeout') ||
+      msg.includes('network') ||
+      msg.includes('failed to fetch') ||
+      msg.includes('unavailable')
+    );
+  };
+
+  const isNotFoundErr = (err: unknown): boolean => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '').toLowerCase()
+        : '';
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+    return (
+      code === 'not-found' ||
+      msg.includes('no document to update') ||
+      msg.includes('no entity to update') ||
+      msg.includes('not-found') ||
+      msg.includes('not_found')
+    );
+  };
 
   const CONCURRENCY = 4;
   for (let i = 0; i < toWrite.length; i += CONCURRENCY) {
@@ -7609,11 +7660,10 @@ export async function syncAdminArchivesCloud(
           updatedAt: serverTimestampLite(),
         });
 
-        try {
+        const commitOnce = async (): Promise<boolean> => {
           // ALWAYS attempt stateless updateDocLite FIRST (even when knownArchiveDocIds missed this docId
           // after a cached boot), falling back to setDocLite ONLY on not-found!
           // Prevents PERMISSION_DENIED on existing docs where setDoc would violate createdAt immutability.
-          let createdNew = false;
           try {
             await withNetworkTimeout(
               updateDocLite(ref, {
@@ -7626,17 +7676,26 @@ export async function syncAdminArchivesCloud(
               }),
               15000
             );
+            return false;
           } catch (updateErr) {
-            const code =
-              typeof updateErr === 'object' && updateErr !== null && 'code' in updateErr
-                ? String((updateErr as { code?: unknown }).code || '')
-                : '';
-            const msg = updateErr instanceof Error ? updateErr.message.toLowerCase() : '';
-            if (code === 'not-found' || msg.includes('no document to update') || msg.includes('not-found')) {
+            if (isNotFoundErr(updateErr)) {
               await withNetworkTimeout(setDocLite(ref, buildCreateBody()), 15000);
-              createdNew = true;
+              return true;
+            }
+            throw updateErr;
+          }
+        };
+
+        try {
+          let createdNew = false;
+          try {
+            createdNew = await commitOnce();
+          } catch (firstErr) {
+            if (isTransientErr(firstErr) && !isFirestoreQuotaExceededError(firstErr)) {
+              await new Promise((r) => setTimeout(r, 700));
+              createdNew = await commitOnce();
             } else {
-              throw updateErr;
+              throw firstErr;
             }
           }
           knownArchiveDocIds.add(docId);

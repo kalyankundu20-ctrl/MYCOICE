@@ -8398,23 +8398,59 @@ export default function App() {
 
       setRestoredSyncState('syncing');
       let syncedOk = false;
+      const formatShortSyncErr = (err: unknown): string => {
+        if (isFirestoreQuotaExceededError(err)) return 'Quota khatam';
+        const raw = err instanceof Error ? err.message : String(err || '');
+        let code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        let detail = raw;
+        if (raw.trim().startsWith('{')) {
+          try {
+            const parsed = JSON.parse(raw) as { error?: string; code?: string };
+            if (parsed.error) detail = String(parsed.error);
+            if (!code && parsed.code) code = String(parsed.code);
+          } catch {
+            // Keep raw string
+          }
+        }
+        const combined = `${code} ${detail}`.toLowerCase();
+        if (combined.includes('quota') || combined.includes('resource-exhausted')) return 'Quota khatam';
+        if (combined.includes('permission-denied') || combined.includes('insufficient permissions')) return 'Permission denied';
+        if (combined.includes('unauthenticated') || combined.includes('token')) return 'Login expired';
+        if (combined.includes('timeout') || combined.includes('deadline-exceeded') || combined.includes('unavailable') || combined.includes('network')) return 'Network/Timeout';
+        if (combined.includes('exceeds the maximum allowed size') || combined.includes('too large')) return 'Doc size bada hai';
+        const short = (code || detail).replace(/\s+/g, ' ').trim().slice(0, 42);
+        return short || 'Sync error';
+      };
+
       const runSync = async (): Promise<void> => {
         let hadFailure = false;
         let syncedPartyDocs = 0;
+        let lastErrReason = '';
 
-        // 1. Save Admin's updated archive history to Admin Cloud Vault
+        // 1. Save ONLY the edited/cascaded restored snapshot(s) to Admin Cloud Vault
+        //    (never re-upload up to 180 unrelated old history snapshots during Retry Sync!)
         try {
+          const forceIds = new Set<string>(
+            cascadedSnapshots.filter((s) => s && s.id).map((s) => makeAdminArchiveDocId(s.id))
+          );
           await syncAdminArchivesCloud(
             ownerUid,
             adminUids,
-            nextHistory,
-            recycleBin,
+            cascadedSnapshots,
+            [],
             adminArchiveSigsRef.current,
             adminArchiveDocIdsRef.current,
-            agencyId
+            agencyId,
+            false,
+            undefined,
+            forceIds
           );
         } catch (err) {
           hadFailure = true;
+          lastErrReason = formatShortSyncErr(err);
           console.error('[KK Agency] Restored Admin archive vault sync failed:', err);
         }
 
@@ -8456,6 +8492,7 @@ export default function App() {
           }
         } catch (err) {
           hadFailure = true;
+          if (!lastErrReason) lastErrReason = formatShortSyncErr(err);
           console.error('[KK Agency] Restored partyArchives sync failed:', err);
         }
 
@@ -8463,11 +8500,12 @@ export default function App() {
         // NEVER update Current Day (Live) Due/Joma in Firestore or local liveBackup if the Archived Day failed to sync!
         if (hadFailure) {
           setRestoredSyncState('error');
+          const reasonSuffix = lastErrReason ? ` (${lastErrReason})` : '';
           showToast(
             partialFailedNames.length > 0
               ? `Archive sync adhura (${partialFailedNames.slice(0, 2).join(', ')}) — Current Day update roka gaya hai, Retry Sync dabayein`
-              : 'Archived day sync nahi hua — Current Day update roka gaya hai, Retry Sync dabayein',
-            5000
+              : `Archived day sync nahi hua${reasonSuffix} — Current Day update roka gaya hai, Retry Sync dabayein`,
+            5500
           );
           return;
         }
