@@ -66,10 +66,10 @@ export function normalizeRangeSuffix(start5: string, rawEnd: string): string {
     if (endInt > startInt && endInt - startInt <= 999) {
       return cleanEnd;
     }
-    // Handle boundary wrap like 13495-05 -> 13505 (only for 2-3 digit suffixes when small delta)
-    if (cleanEnd.length === 2) {
+    // Handle genuine boundary wrap like 13495-05 -> 13505 or 13490-09 -> 13509 (small delta <= 19, leading '0')
+    if (cleanEnd.length === 2 && cleanEnd.startsWith('0')) {
       const wrapped = endInt + 100;
-      if (wrapped > startInt && wrapped - startInt <= 99) {
+      if (wrapped > startInt && wrapped - startInt <= 19) {
         return cleanEnd;
       }
     }
@@ -96,9 +96,9 @@ function getRangeTicketCount(start5: string, normRange: string): number {
   if (candidateInt > startInt && candidateInt - startInt <= 999) {
     return candidateInt - startInt + 1;
   }
-  if (cleanEnd.length === 2) {
+  if (cleanEnd.length === 2 && cleanEnd.startsWith('0')) {
     const wrapped = candidateInt + 100;
-    if (wrapped > startInt && wrapped - startInt <= 99) {
+    if (wrapped > startInt && wrapped - startInt <= 19) {
       return wrapped - startInt + 1;
     }
   }
