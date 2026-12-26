@@ -8406,23 +8406,44 @@ export default function App() {
             ? String((err as { code?: unknown }).code || '')
             : '';
         let detail = raw;
+        let opTag = '';
+        let evTag = '';
         if (raw.trim().startsWith('{')) {
           try {
-            const parsed = JSON.parse(raw) as { error?: string; code?: string };
+            const parsed = JSON.parse(raw) as {
+              error?: string;
+              code?: string;
+              operationType?: string;
+              path?: string;
+              authInfo?: { emailVerified?: boolean | null };
+            };
             if (parsed.error) detail = String(parsed.error);
             if (!code && parsed.code) code = String(parsed.code);
+            if (parsed.path) {
+              const col = parsed.path.includes('partyArchives')
+                ? 'partyArchives'
+                : parsed.path.includes('/archives/')
+                  ? 'archives'
+                  : '';
+              if (col) opTag = parsed.operationType ? `${col}/${parsed.operationType}` : col;
+            }
+            if (parsed.authInfo && parsed.authInfo.emailVerified === false) {
+              evTag = 'unverified';
+            }
           } catch {
             // Keep raw string
           }
         }
+        const suffixParts = [opTag, evTag].filter(Boolean);
+        const suffix = suffixParts.length > 0 ? ` · ${suffixParts.join(' · ')}` : '';
         const combined = `${code} ${detail}`.toLowerCase();
-        if (combined.includes('quota') || combined.includes('resource-exhausted')) return 'Quota khatam';
-        if (combined.includes('permission-denied') || combined.includes('insufficient permissions')) return 'Permission denied';
-        if (combined.includes('unauthenticated') || combined.includes('token')) return 'Login expired';
-        if (combined.includes('timeout') || combined.includes('deadline-exceeded') || combined.includes('unavailable') || combined.includes('network')) return 'Network/Timeout';
-        if (combined.includes('exceeds the maximum allowed size') || combined.includes('too large')) return 'Doc size bada hai';
+        if (combined.includes('quota') || combined.includes('resource-exhausted')) return `Quota khatam${suffix}`;
+        if (combined.includes('permission-denied') || combined.includes('insufficient permissions')) return `Permission denied${suffix}`;
+        if (combined.includes('unauthenticated') || combined.includes('token')) return `Login expired${suffix}`;
+        if (combined.includes('timeout') || combined.includes('deadline-exceeded') || combined.includes('unavailable') || combined.includes('network')) return `Network/Timeout${suffix}`;
+        if (combined.includes('exceeds the maximum allowed size') || combined.includes('too large')) return `Doc size bada hai${suffix}`;
         const short = (code || detail).replace(/\s+/g, ' ').trim().slice(0, 42);
-        return short || 'Sync error';
+        return (short || 'Sync error') + suffix;
       };
 
       const runSync = async (): Promise<void> => {

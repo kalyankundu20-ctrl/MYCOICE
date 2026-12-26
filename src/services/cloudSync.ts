@@ -7528,14 +7528,16 @@ export async function syncAdminArchivesCloud(
   forceWriteDocIds?: Set<string>
 ): Promise<void> {
   const cleanAgencyId = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const currentUid = auth.currentUser?.uid || '';
+  const safeOwnerUid = sanitizeId(ownerUid || currentUid, currentUid || 'unknown-owner');
   const cleanedAdmins = Array.from(
     new Set(
-      (adminUids || [])
+      [...(adminUids || []), currentUid, safeOwnerUid]
         .map((u) => (typeof u === 'string' ? u.trim() : ''))
         .filter((u) => u.length > 0 && u.length <= 128)
     )
   ).slice(0, 10);
-  const safeAdminUids = cleanedAdmins.length > 0 ? cleanedAdmins : [ownerUid];
+  const safeAdminUids = cleanedAdmins.length > 0 ? cleanedAdmins : [safeOwnerUid];
 
   const desiredMap = new Map<
     string,
@@ -7635,52 +7637,112 @@ export async function syncAdminArchivesCloud(
     );
   };
 
+  const isPermissionErr = (err: unknown): boolean => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '').toLowerCase()
+        : '';
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+    return code === 'permission-denied' || msg.includes('permission-denied') || msg.includes('insufficient permissions');
+  };
+
   const CONCURRENCY = 4;
   for (let i = 0; i < toWrite.length; i += CONCURRENCY) {
     const slice = toWrite.slice(i, i + CONCURRENCY);
     await Promise.all(
       slice.map(async ({ docId, snap, inRecycleBin, sig }) => {
         const ref = docLite(dbLite, 'agencies', cleanAgencyId, 'archives', docId);
+        const sdkRef = doc(db, 'agencies', cleanAgencyId, 'archives', docId);
         const cleanDate = sanitizeIsoDate(snap.date);
         const cleanSavedAt = String(snap.savedAt || new Date().toISOString()).slice(0, 64);
         const cleanTrigger = sanitizeArchiveTrigger(snap.trigger);
         const payload = buildSafeArchivePayload(snap, inRecycleBin);
         const existed = knownArchiveDocIds.has(docId);
+        const isForced = Boolean(forceWriteDocIds && forceWriteDocIds.has(docId));
+        let attemptedOp: OperationType = existed ? OperationType.UPDATE : OperationType.CREATE;
 
-        const buildCreateBody = () => ({
+        const buildCreateBody = (useSdkTimestamp = false) => ({
           agencyId: cleanAgencyId,
           snapshotId: docId,
-          ownerUid,
+          ownerUid: safeOwnerUid,
           adminUids: safeAdminUids,
           date: cleanDate,
           savedAt: cleanSavedAt,
           trigger: cleanTrigger,
           payload,
-          createdAt: serverTimestampLite(),
-          updatedAt: serverTimestampLite(),
+          createdAt: useSdkTimestamp ? serverTimestamp() : serverTimestampLite(),
+          updatedAt: useSdkTimestamp ? serverTimestamp() : serverTimestampLite(),
         });
 
+        const buildUpdateBody = (useSdkTimestamp = false) => ({
+          adminUids: safeAdminUids,
+          date: cleanDate,
+          savedAt: cleanSavedAt,
+          trigger: cleanTrigger,
+          payload,
+          updatedAt: useSdkTimestamp ? serverTimestamp() : serverTimestampLite(),
+        });
+
+        const commitCreateOrUpdate = async (docExists: boolean, useSdk = false): Promise<boolean> => {
+          if (!docExists) {
+            attemptedOp = OperationType.CREATE;
+            if (useSdk) {
+              await withNetworkTimeout(setDoc(sdkRef, buildCreateBody(true)), 15000);
+            } else {
+              await withNetworkTimeout(setDocLite(ref, buildCreateBody(false)), 15000);
+            }
+            return true;
+          }
+          attemptedOp = OperationType.UPDATE;
+          if (useSdk) {
+            await withNetworkTimeout(updateDoc(sdkRef, buildUpdateBody(true)), 15000);
+          } else {
+            await withNetworkTimeout(updateDocLite(ref, buildUpdateBody(false)), 15000);
+          }
+          return false;
+        };
+
         const commitOnce = async (): Promise<boolean> => {
-          // ALWAYS attempt stateless updateDocLite FIRST (even when knownArchiveDocIds missed this docId
-          // after a cached boot), falling back to setDocLite ONLY on not-found!
-          // Prevents PERMISSION_DENIED on existing docs where setDoc would violate createdAt immutability.
+          // For forced writes (Restored Archive edit / Retry Sync), probe existence first via getDocLite
+          // because calling updateDocLite on a nonexistent doc triggers PERMISSION_DENIED (resource == null)
+          // inside Firestore rules instead of NOT_FOUND!
+          if (isForced || !existed) {
+            const existingSnap = await withNetworkTimeout(getDocLite(ref), 10000).catch(() => null);
+            if (existingSnap) {
+              recordFirestoreReadUnits(existingSnap.exists() ? 4096 : 512, 1, 'archives');
+              if (!existingSnap.exists()) {
+                return await commitCreateOrUpdate(false, false);
+              }
+              try {
+                return await commitCreateOrUpdate(true, false);
+              } catch (updErr) {
+                if (isPermissionErr(updErr)) {
+                  await auth.currentUser?.getIdToken(true).catch(() => null);
+                  return await commitCreateOrUpdate(true, true);
+                }
+                throw updErr;
+              }
+            }
+          }
+
+          // Default path: attempt stateless updateDocLite FIRST, falling back cleanly via getDocLite
+          // on either NOT_FOUND or PERMISSION_DENIED (missing doc evaluates resource == null in rules!).
           try {
-            await withNetworkTimeout(
-              updateDocLite(ref, {
-                adminUids: safeAdminUids,
-                date: cleanDate,
-                savedAt: cleanSavedAt,
-                trigger: cleanTrigger,
-                payload,
-                updatedAt: serverTimestampLite(),
-              }),
-              15000
-            );
-            return false;
+            return await commitCreateOrUpdate(true, false);
           } catch (updateErr) {
             if (isNotFoundErr(updateErr)) {
-              await withNetworkTimeout(setDocLite(ref, buildCreateBody()), 15000);
-              return true;
+              return await commitCreateOrUpdate(false, false);
+            }
+            if (isPermissionErr(updateErr)) {
+              const existingSnap = await withNetworkTimeout(getDocLite(ref), 10000).catch(() => null);
+              if (existingSnap) {
+                recordFirestoreReadUnits(existingSnap.exists() ? 4096 : 512, 1, 'archives');
+                if (!existingSnap.exists()) {
+                  return await commitCreateOrUpdate(false, false);
+                }
+              }
+              await auth.currentUser?.getIdToken(true).catch(() => null);
+              return await commitCreateOrUpdate(true, true);
             }
             throw updateErr;
           }
@@ -7706,7 +7768,7 @@ export async function syncAdminArchivesCloud(
             recordFirestoreReadUnits(512, 1, 'archives');
           }
         } catch (err) {
-          handleFirestoreError(err, existed ? OperationType.UPDATE : OperationType.CREATE, ref.path);
+          handleFirestoreError(err, attemptedOp, ref.path);
         }
       })
     );
