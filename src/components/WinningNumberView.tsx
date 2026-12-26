@@ -1,8 +1,6 @@
 import {
   ArrowRight,
-  Check,
   CheckCircle2,
-  ClipboardPaste,
   Eraser,
   Hash,
   Layers,
@@ -13,11 +11,10 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { formatINR, SESSIONS } from '../engine/calculations';
 import { ParsedWinningNumber, SessionId, WinningRawBySession } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
-import { formatWinningResultCleanBlock } from '../utils/winningResultFormatter';
 import { WinningResultAiModal } from './WinningResultAiModal';
 
 interface WinningNumberViewProps {
@@ -157,41 +154,10 @@ function SessionResultCard({
     '4th': '',
     '5th': '',
   });
-  const [justPasted, setJustPasted] = useState(false);
-  const [showManualPasteBox, setShowManualPasteBox] = useState(false);
-  const [manualPasteText, setManualPasteText] = useState('');
   const [confirmClearSession, setConfirmClearSession] = useState(false);
-  const pasteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const meta = SESSION_META[sessionId];
   const buckets = groupParsedByRank(parsedList);
-
-  const triggerPastedFeedback = () => {
-    setJustPasted(true);
-    setShowManualPasteBox(false);
-    setManualPasteText('');
-    window.setTimeout(() => setJustPasted(false), 1600);
-  };
-
-  const handleClipboardPaste = async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (text && text.trim()) {
-        const cleaned = formatWinningResultCleanBlock(text.trim()).cleanBlock;
-        onChangeRaw(cleaned || text.trim());
-        AppSounds.success();
-        triggerPastedFeedback();
-        return;
-      }
-    } catch {
-      // Clipboard permission blocked by browser — show compact inline paste box
-    }
-    AppSounds.tap();
-    setShowManualPasteBox(true);
-    window.setTimeout(() => {
-      pasteTextareaRef.current?.focus();
-    }, 60);
-  };
 
   const handleAddNumbersToRank = (rank: RankKey, rawText: string) => {
     const trimmed = rawText.trim();
@@ -202,7 +168,6 @@ function SessionResultCard({
       onChangeRaw(trimmed);
       setRankInputs((prev) => ({ ...prev, [rank]: '' }));
       AppSounds.success();
-      triggerPastedFeedback();
       return;
     }
 
@@ -265,28 +230,6 @@ function SessionResultCard({
             <span>Photo / AI</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => void handleClipboardPaste()}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-xl border transition-colors cursor-pointer whitespace-nowrap ${
-              justPasted
-                ? 'bg-emerald-600 text-white border-emerald-600'
-                : 'bg-white dark:bg-teal-500/18 hover:bg-[var(--kk-tint)] dark:hover:bg-teal-500/28 text-[var(--kk-brand)] dark:text-teal-200 border-slate-200 dark:border-teal-400/45 hover:border-[var(--kk-tint-border)] shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
-            }`}
-          >
-            {justPasted ? (
-              <>
-                <Check className="w-3 h-3" />
-                <span>Pasted!</span>
-              </>
-            ) : (
-              <>
-                <ClipboardPaste className="w-3 h-3" />
-                <span>Paste Result</span>
-              </>
-            )}
-          </button>
-
           {rawValue.trim() &&
             (!confirmClearSession ? (
               <button
@@ -331,60 +274,6 @@ function SessionResultCard({
 
       {/* Main Content Area: Structured 1st – 5th Rank Cards */}
       <div className="p-3 space-y-2.5 flex-1 bg-slate-50/40 dark:bg-[#081020]/70">
-        {showManualPasteBox && (
-          <div className="bg-white dark:bg-[#0D1A32] border border-[var(--kk-tint-border)] dark:border-teal-400/40 rounded-xl p-2.5 space-y-2 shadow-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
-                Paste {sessionId} result here (Long-press → Paste)
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  AppSounds.tap();
-                  setShowManualPasteBox(false);
-                  setManualPasteText('');
-                }}
-                aria-label="Close paste box"
-                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-md cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <textarea
-              ref={pasteTextareaRef}
-              value={manualPasteText}
-              onChange={(e) => setManualPasteText(e.target.value)}
-              onPaste={(e) => {
-                const pasted = e.clipboardData.getData('text').trim();
-                if (pasted) {
-                  e.preventDefault();
-                  onChangeRaw(pasted);
-                  AppSounds.success();
-                  triggerPastedFeedback();
-                }
-              }}
-              placeholder="Paste official draw result text..."
-              rows={4}
-              className="w-full p-2.5 text-sm sm:text-xs font-semibold font-mono-tabular text-slate-950 dark:text-white placeholder:text-slate-400 bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-700 rounded-lg focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-[var(--kk-brand)]/35 dark:focus:border-teal-400 resize-none"
-            />
-            <div className="flex justify-end">
-              <button
-                type="button"
-                disabled={!manualPasteText.trim()}
-                onClick={() => {
-                  if (!manualPasteText.trim()) return;
-                  onChangeRaw(manualPasteText.trim());
-                  AppSounds.success();
-                  triggerPastedFeedback();
-                }}
-                className="px-3 py-1.5 text-xs font-bold text-white kk-brand-gradient rounded-lg disabled:opacity-40 cursor-pointer"
-              >
-                Apply Result
-              </button>
-            </div>
-          </div>
-        )}
-
           {/* Structured 1st – 5th App Rank Cards */}
           {RANK_ORDER.map((rank) => {
             const style = RANK_STYLE[rank];

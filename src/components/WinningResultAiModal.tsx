@@ -4,7 +4,6 @@ import {
   Camera,
   Check,
   CheckCircle2,
-  ClipboardPaste,
   Copy,
   Loader2,
   RefreshCw,
@@ -247,48 +246,6 @@ export function WinningResultAiModal({
     }
   };
 
-  const handlePasteButton = async () => {
-    AppSounds.tap();
-    setErrorMsg(null);
-    try {
-      if (typeof navigator.clipboard?.read === 'function') {
-        const items = await navigator.clipboard.read();
-        const imgs: File[] = [];
-        let txt = '';
-        for (const item of items) {
-          const imgType = item.types.find((t) => t.startsWith('image/'));
-          if (imgType) {
-            const blob = await item.getType(imgType);
-            if (blob && blob.size > 0) {
-              const ext = imgType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
-              imgs.push(new File([blob], `win_${Date.now()}_${imgs.length + 1}.${ext}`, { type: imgType }));
-            }
-          }
-          if (!txt && item.types.includes('text/plain')) {
-            const blob = await item.getType('text/plain');
-            txt = (await blob.text()).trim();
-          }
-        }
-        if (imgs.length > 0) {
-          enqueuePhotos(imgs, true);
-          return;
-        }
-        if (txt) {
-          applyPastedText(txt);
-          return;
-        }
-      }
-      const clipText = (await navigator.clipboard.readText()).trim();
-      if (clipText) {
-        applyPastedText(clipText);
-        return;
-      }
-      setErrorMsg('Clipboard khali hai — pehle result photo ya text copy karein.');
-    } catch {
-      setErrorMsg('Neeche box me tap karke Paste dabayein ya Gallery icon se result photo select karein.');
-    }
-  };
-
   const handleCopyCleanBlock = async () => {
     const cleanText = parsedStats.cleanBlock;
     if (!cleanText) return;
@@ -389,15 +346,6 @@ export function WinningResultAiModal({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void handlePasteButton()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs transition-colors cursor-pointer"
-            >
-              <ClipboardPaste className="w-3.5 h-3.5" />
-              <span>Paste Photo / Text</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => {
                 AppSounds.tap();
                 fileInputRef.current?.click();
@@ -454,8 +402,8 @@ export function WinningResultAiModal({
             />
           </div>
 
-          {/* Compact Paste Box + Gallery Trigger */}
-          <div className="relative">
+          {/* Compact Paste Box */}
+          <div>
             <textarea
               value={rawTextInput}
               onChange={(e) => {
@@ -468,21 +416,10 @@ export function WinningResultAiModal({
                   setCleanBlock('');
                 }
               }}
-              placeholder="Result text ya copied official chart photo yahan Paste karein — ya camera icon se Gallery se photo chunein..."
+              placeholder="Result text ya copied official chart photo yahan Paste karein..."
               rows={2}
-              className="w-full pr-11 pl-3 py-2.5 text-sm sm:text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700 rounded-2xl focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-none"
+              className="w-full px-3 py-2.5 text-sm sm:text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700 rounded-2xl focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-none"
             />
-            <button
-              type="button"
-              onClick={() => {
-                AppSounds.tap();
-                fileInputRef.current?.click();
-              }}
-              title="Upload Result Chart Photo"
-              className="absolute right-2.5 bottom-2.5 w-7 h-7 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-indigo-600 dark:text-teal-300 hover:bg-indigo-50 dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer"
-            >
-              <Camera className="w-4 h-4" />
-            </button>
           </div>
 
           {/* Photo Thumbnail Strip */}
