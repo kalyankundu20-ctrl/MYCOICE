@@ -60,6 +60,51 @@ function getSessionPrefixLetter(sessionId: SessionId): TicketPrefixLetter {
   return 'M';
 }
 
+function parseCustomItemCommand(
+  rawInput: string,
+  defaultLetter: TicketPrefixLetter
+): string | null {
+  const clean = rawInput.trim().toUpperCase();
+  if (!clean) return null;
+  // Accepts "E10", "E10 karo", "sab E10", "E/10", "E 10", "M15", "E25", or just "10"
+  const letterNum = clean.match(/\b([A-Z]{1,2})\s*[-/:]?\s*(\d{1,3})\b/);
+  if (letterNum) {
+    const num = parseInt(letterNum[2], 10);
+    if (Number.isFinite(num) && num > 0 && num <= 999) {
+      return `${letterNum[1]}${num}`;
+    }
+  }
+  const numOnly = clean.match(/\b(\d{1,3})\b/);
+  if (numOnly) {
+    const num = parseInt(numOnly[1], 10);
+    if (Number.isFinite(num) && num > 0 && num <= 999) {
+      return `${defaultLetter}${num}`;
+    }
+  }
+  return null;
+}
+
+function applyBulkItemToTsv(tsv: string, newItem: string): string {
+  if (!tsv.trim() || !newItem) return tsv;
+  return tsv
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return '';
+      if (trimmed.includes('\t')) {
+        const cols = trimmed.split('\t');
+        const num = (cols[1] || '').replace(/\D/g, '');
+        if (/^\d{5}$/.test(num)) {
+          const range = (cols[2] || '').replace(/\D/g, '');
+          return `${newItem}\t${num}\t${range}`;
+        }
+      }
+      return line;
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
 export function TicketAiScannerModal({
   open,
   onClose,
@@ -76,6 +121,8 @@ export function TicketAiScannerModal({
   const [photoTsv, setPhotoTsv] = useState('');
   const [outputTsv, setOutputTsv] = useState('');
   const [sellerName, setSellerName] = useState('');
+  const [bulkItemOverride, setBulkItemOverride] = useState('');
+  const [customItemInput, setCustomItemInput] = useState('');
 
   const uniqueSellerNames = useMemo(() => {
     const seen = new Set<string>();
@@ -100,6 +147,8 @@ export function TicketAiScannerModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photosRef = useRef<QueuedPhoto[]>([]);
   photosRef.current = photos;
+  const bulkItemOverrideRef = useRef('');
+  bulkItemOverrideRef.current = bulkItemOverride;
 
   // Cleanup preview object URLs on unmount
   useEffect(() => {
@@ -119,6 +168,34 @@ export function TicketAiScannerModal({
     });
   }, [open]);
 
+  const computeBaseTsv = useCallback(
+    (textVal: string, photoVal: string) => {
+      const parts: string[] = [];
+      let carryPrefix = `${activePrefixLetter}5`;
+      if (textVal.trim().length > 0) {
+        const textRes = extractTicketsToTsv(textVal, {
+          prefixLetter: activePrefixLetter,
+          initialPrefix: carryPrefix,
+        });
+        if (textRes.tsv) {
+          parts.push(textRes.tsv);
+          carryPrefix = textRes.lastPrefix;
+        }
+      }
+      if (photoVal.trim().length > 0) {
+        const photoRes = extractTicketsToTsv(photoVal, {
+          prefixLetter: activePrefixLetter,
+          initialPrefix: carryPrefix,
+        });
+        if (photoRes.tsv) {
+          parts.push(photoRes.tsv);
+        }
+      }
+      return parts.join('\n');
+    },
+    [activePrefixLetter]
+  );
+
   // Recompute unified output instantaneously whenever text, photoTsv, or prefix changes
   useEffect(() => {
     const hasText = rawTextInput.trim().length > 0;
@@ -131,47 +208,43 @@ export function TicketAiScannerModal({
     }
 
     const t0 = performance.now();
-    const parts: string[] = [];
-    let carryPrefix = `${activePrefixLetter}5`;
-
-    if (hasText) {
-      const textRes = extractTicketsToTsv(rawTextInput, {
-        prefixLetter: activePrefixLetter,
-        initialPrefix: carryPrefix,
-      });
-      if (textRes.tsv) {
-        parts.push(textRes.tsv);
-        carryPrefix = textRes.lastPrefix;
-      }
-    }
-
-    if (hasPhotoTsv) {
-      const photoRes = extractTicketsToTsv(photoTsv, {
-        prefixLetter: activePrefixLetter,
-        initialPrefix: carryPrefix,
-      });
-      if (photoRes.tsv) {
-        parts.push(photoRes.tsv);
-      }
-    }
-
-    setOutputTsv(parts.join('\n'));
+    const baseTsv = computeBaseTsv(rawTextInput, photoTsv);
+    const activeOverride = bulkItemOverrideRef.current;
+    setOutputTsv(activeOverride ? applyBulkItemToTsv(baseTsv, activeOverride) : baseTsv);
     if (hasText && !hasPhotoTsv && !scanning) {
       setElapsedMs(Math.max(1, Math.round(performance.now() - t0)));
     }
-  }, [rawTextInput, photoTsv, activePrefixLetter, scanning]);
+  }, [rawTextInput, photoTsv, computeBaseTsv, scanning]);
 
-  // Parse final editable outputTsv cleanly for live row count & ticket count preview + Sheet Add
+  // Parse final editable outputTsv cleanly for live row count & ticket count preview + Sheet Add.
+  // Preserves exact custom item codes (e.g. E10, E25, M10) when rows are already clean 3-column TSV.
   const parsedOutput = useMemo(() => {
     if (!outputTsv.trim()) {
       return { rows: [], totalQty: 0 };
     }
-    const res = extractTicketsToTsv(outputTsv, {
-      prefixLetter: activePrefixLetter,
-    });
+    const rows: Array<{ prefix: string; number: string; range: string }> = [];
+    const lines = outputTsv.split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const strictMatch = trimmed.match(/^([A-Z]{1,2}\d{1,3})\t(\d{5})\t(\d*)$/i);
+      if (strictMatch) {
+        rows.push({
+          prefix: strictMatch[1].toUpperCase(),
+          number: strictMatch[2],
+          range: strictMatch[3] || '',
+        });
+      } else {
+        const res = extractTicketsToTsv(trimmed, {
+          prefixLetter: activePrefixLetter,
+          initialPrefix: bulkItemOverride || `${activePrefixLetter}5`,
+        });
+        rows.push(...res.rows);
+      }
+    }
     let totalQty = 0;
-    for (let i = 0; i < res.rows.length; i++) {
-      const r = res.rows[i];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
       const calc = computeRowQtyAndRange({
         id: `ai_${i}`,
         name: '',
@@ -183,8 +256,32 @@ export function TicketAiScannerModal({
       });
       totalQty += calc.qty;
     }
-    return { rows: res.rows, totalQty };
-  }, [outputTsv, activePrefixLetter]);
+    return { rows, totalQty };
+  }, [outputTsv, activePrefixLetter, bulkItemOverride]);
+
+  const handleApplyBulkItem = (rawTarget?: string) => {
+    const raw = rawTarget !== undefined ? rawTarget : customItemInput;
+    const resolved = parseCustomItemCommand(raw, activePrefixLetter);
+    if (!resolved) {
+      setErrorMsg(
+        `Sahi item likhein — jaise ${activePrefixLetter}5, ${activePrefixLetter}10, ${activePrefixLetter}15, ya ${activePrefixLetter}20.`
+      );
+      return;
+    }
+    AppSounds.tap();
+    setErrorMsg(null);
+    setBulkItemOverride(resolved);
+    setCustomItemInput(resolved);
+    setOutputTsv((prev) => applyBulkItemToTsv(prev, resolved));
+  };
+
+  const handleResetBulkItem = () => {
+    AppSounds.tap();
+    setBulkItemOverride('');
+    setCustomItemInput('');
+    setErrorMsg(null);
+    setOutputTsv(computeBaseTsv(rawTextInput, photoTsv));
+  };
 
   const runPhotoScan = useCallback(
     async (targetFiles: File[]) => {
@@ -198,6 +295,8 @@ export function TicketAiScannerModal({
 
       setScanning(true);
       setErrorMsg(null);
+      setBulkItemOverride('');
+      setCustomItemInput('');
       setProgress({
         completedPhotos: 0,
         totalPhotos: Math.min(targetFiles.length, MAX_SCANNER_PHOTOS),
@@ -325,6 +424,8 @@ export function TicketAiScannerModal({
     setRawTextInput('');
     setPhotoTsv('');
     setOutputTsv('');
+    setBulkItemOverride('');
+    setCustomItemInput('');
     setProgress(null);
     setElapsedMs(null);
     setErrorMsg(null);
@@ -825,6 +926,68 @@ export function TicketAiScannerModal({
                 </span>
               )}
             </div>
+
+            {outputTsv.trim().length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/80 p-1.5">
+                <span className="text-[10px] font-black uppercase tracking-wide text-slate-500 dark:text-slate-400 px-1 shrink-0">
+                  All Item:
+                </span>
+                {[5, 10, 15, 20].map((m) => {
+                  const code = `${activePrefixLetter}${m}`;
+                  const isActive = bulkItemOverride === code;
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      disabled={scanning}
+                      onClick={() => handleApplyBulkItem(code)}
+                      className={`h-7 px-2 rounded-lg text-[11px] font-black font-mono-tabular transition-colors cursor-pointer disabled:opacity-50 shrink-0 ${
+                        isActive
+                          ? 'bg-indigo-600 dark:bg-teal-500 text-white shadow-xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-teal-950/50'
+                      }`}
+                    >
+                      {code}
+                    </button>
+                  );
+                })}
+                <div className="flex items-center gap-1 flex-1 min-w-[130px]">
+                  <input
+                    type="text"
+                    value={customItemInput}
+                    disabled={scanning}
+                    onChange={(e) => setCustomItemInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleApplyBulkItem();
+                      }
+                    }}
+                    placeholder={`e.g. ${activePrefixLetter}10 karo`}
+                    aria-label="Custom item for all rows"
+                    className="h-7 w-full min-w-[70px] px-2 text-[11px] font-bold font-mono-tabular uppercase rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950 text-slate-900 dark:text-white placeholder:normal-case placeholder:font-medium placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={scanning || !customItemInput.trim()}
+                    onClick={() => handleApplyBulkItem()}
+                    className="h-7 px-2.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[11px] font-extrabold cursor-pointer disabled:opacity-40 shrink-0"
+                  >
+                    Apply
+                  </button>
+                </div>
+                {bulkItemOverride && (
+                  <button
+                    type="button"
+                    disabled={scanning}
+                    onClick={handleResetBulkItem}
+                    className="h-7 px-2 rounded-lg text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+            )}
 
             <textarea
               data-tsv-output="true"
