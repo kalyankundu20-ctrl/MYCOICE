@@ -79,6 +79,52 @@ export function normalizeRangeSuffix(start5: string, rawEnd: string): string {
   return '';
 }
 
+/**
+ * Exact ticket count for a normalized 5-digit start & 2-5 digit range suffix (inclusive).
+ * Example: ('58870', '8879') -> 10, ('94184', '4186') -> 3, ('21198', '1199') -> 2, ('13495', '05') -> 11.
+ */
+function getRangeTicketCount(start5: string, normRange: string): number {
+  const cleanEnd = normRange.replace(/\D/g, '');
+  if (!/^\d{5}$/.test(start5) || cleanEnd.length < 2 || cleanEnd.length > 5) return 1;
+  const startInt = parseInt(start5, 10);
+  if (cleanEnd.length === 5) {
+    const endInt = parseInt(cleanEnd, 10);
+    return endInt > startInt && endInt - startInt <= 999 ? endInt - startInt + 1 : 1;
+  }
+  const prefixPart = start5.slice(0, 5 - cleanEnd.length);
+  const candidateInt = parseInt(prefixPart + cleanEnd, 10);
+  if (candidateInt > startInt && candidateInt - startInt <= 999) {
+    return candidateInt - startInt + 1;
+  }
+  if (cleanEnd.length === 2) {
+    const wrapped = candidateInt + 100;
+    if (wrapped > startInt && wrapped - startInt <= 99) {
+      return wrapped - startInt + 1;
+    }
+  }
+  return 1;
+}
+
+/**
+ * Cross-check a range row's Col1 multiplier against an explicit written total quantity (e.g. =50pich, =30piss, Col4).
+ * When totalQty / ticketCount is an exact integer in {5, 10, 15, 20}, reconcile Col1 to match totalQty.
+ */
+function reconcilePrefixWithRangeTotal(
+  prefixLetter: TicketPrefixLetter,
+  currentRowPrefix: string,
+  start5: string,
+  normRange: string,
+  rawTotal: number
+): string {
+  if (!normRange || !Number.isFinite(rawTotal) || rawTotal <= 0) return currentRowPrefix;
+  const count = getRangeTicketCount(start5, normRange);
+  if (count < 2) return currentRowPrefix;
+  if (rawTotal % count !== 0) return currentRowPrefix;
+  const derivedMult = rawTotal / count;
+  if (!VALID_MULTIPLIERS.has(derivedMult)) return currentRowPrefix;
+  return `${prefixLetter}${derivedMult}`;
+}
+
 function isLikelyQuantityNotRange(
   start5: string,
   token: string,
@@ -192,10 +238,10 @@ function cleanLineForParsing(rawLine: string): string {
   s = s.replace(/^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}[.,\s]*(?:\d{1,2}\s*(?:am|pm))?[.,:\s]*/i, '');
 
   // Remove explicit total/exclusion tokens anywhere on line:
-  //   =50ps, =50piss, =70 pis, =50pcs, /5, /10 (when followed by end/space/non-5-digit), BOX, BOOK
-  s = s.replace(/=\s*\d+\s*(?:piss|pis|ps|pcs|pc|p|box|book|tk|rs)\b\.?/gi, '');
-  s = s.replace(/\b\d+\s*(?:piss|pis|ps|pcs|box|book)\b\.?/gi, '');
-  s = s.replace(/\b(?:box|book|total|piss|pis|pcs|ps)\b/gi, '');
+  //   =50ps, =50piss, =50pich, =70 pis, =50pcs, /5, /10 (when followed by end/space/non-5-digit), BOX, BOOK
+  s = s.replace(/=\s*\d+\s*(?:pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc|p|box|book|tk|rs)\b\.?/gi, '');
+  s = s.replace(/\b\d+\s*(?:pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc|box|book)\b\.?/gi, '');
+  s = s.replace(/\b(?:box|book|total|pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc)\b/gi, '');
 
   return s.trim();
 }
@@ -253,10 +299,17 @@ function parseTicketLine(
           c2 && !isLikelyQuantityNotRange(c1, c2, effectiveMult, '-')
             ? normalizeRangeSuffix(c1, c2)
             : '';
+        // Optional 4th column from AI OCR carrying written total qty on a range line (e.g. "E10\t58870\t8879\t50")
+        const rawTotalCol =
+          cols.length >= 4 ? parseInt((cols[3] || '').replace(/\D/g, ''), 10) || 0 : 0;
+        const finalPrefix =
+          normRange && rawTotalCol > 0
+            ? reconcilePrefixWithRangeTotal(prefixLetter, normPrefix, c1, normRange, rawTotalCol)
+            : normPrefix;
         return {
-          rows: [{ prefix: normPrefix, number: c1, range: normRange }],
-          nextPrefix: normPrefix,
-          hadExplicitPrefix: VALID_MULTIPLIERS.has(mult),
+          rows: [{ prefix: finalPrefix, number: c1, range: normRange }],
+          nextPrefix: finalPrefix,
+          hadExplicitPrefix: VALID_MULTIPLIERS.has(mult) || finalPrefix !== currentPrefix,
         };
       }
       // Also handle blank Col1 with autofill: "\t53680\t89"
@@ -274,6 +327,12 @@ function parseTicketLine(
       }
     }
   }
+
+  // Capture explicit written total qty (e.g. "=50pich", "=30piss", "=20pis") BEFORE cleanLineForParsing strips it
+  const explicitTotalMatch = rawLine.match(
+    /=\s*(\d{1,4})\s*(?:pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc|p)\b/i
+  );
+  const explicitTotalQty = explicitTotalMatch ? parseInt(explicitTotalMatch[1], 10) : 0;
 
   const line = cleanLineForParsing(rawLine);
   if (!line || shouldSkipWholeLine(line)) {
@@ -353,7 +412,8 @@ function parseTicketLine(
     prefixLetter,
     activePrefix,
     activeMult,
-    hasExplicitLeadingPrefix
+    hasExplicitLeadingPrefix,
+    explicitTotalQty
   );
   if (!single) {
     return { rows: [], nextPrefix: currentPrefix, hadExplicitPrefix: false };
@@ -373,7 +433,8 @@ function parseSingleSegment(
   prefixLetter: TicketPrefixLetter,
   activePrefix: string,
   activeMult: number,
-  hasExplicitLeadingPrefix: boolean
+  hasExplicitLeadingPrefix: boolean,
+  explicitTotalQty = 0
 ): ExtractedTicketRow | null {
   let s = segment.trim();
   if (!s) return null;
@@ -419,19 +480,29 @@ function parseSingleSegment(
   }
 
   // Case 1: Explicit "to" / "_to" / ". To." range (e.g. "to 13409. =50", ". To. 86709. =25", "_to_89")
-  const toMatch = afterStart.match(/^[.\s_-]*to[.\s_-]*(\d{1,5})\b/i);
+  const toMatch = afterStart.match(/^[.\s_-]*to[.\s_-]*(\d{1,5})\b(?:[.\s]*=\s*(\d{1,4})\b)?/i);
   if (toMatch) {
     const normRange = normalizeRangeSuffix(start5, toMatch[1]);
-    return { prefix: segPrefix, number: start5, range: normRange };
+    const totalVal = explicitTotalQty || (toMatch[2] ? parseInt(toMatch[2], 10) : 0);
+    const finalPrefix =
+      normRange && totalVal > 0
+        ? reconcilePrefixWithRangeTotal(prefixLetter, segPrefix, start5, normRange, totalVal)
+        : segPrefix;
+    return { prefix: finalPrefix, number: start5, range: normRange };
   }
 
-  // Case 2: Two trailing numbers: "- 19 - 50", "-455=10", "=89=25", "/83=20", "- 09 - 20"
-  // First is range, second is total quantity (excluded).
+  // Case 2: Two trailing numbers: "- 19 - 50", "-455=10", "=89=25", "/83=20", "- 09 - 20", "=8879=50"
+  // First is range, second is total quantity (reconciles Col1 multiplier, excluded from Col3).
   const twoTrailing = afterStart.match(/^[-/_=\s]+(\d{1,5})\s*[=-]\s*(\d{1,5})/);
   if (twoTrailing) {
     const rawRange = twoTrailing[1];
     const normRange = normalizeRangeSuffix(start5, rawRange);
-    return { prefix: segPrefix, number: start5, range: normRange };
+    const totalVal = explicitTotalQty || parseInt(twoTrailing[2], 10) || 0;
+    const finalPrefix =
+      normRange && totalVal > 0
+        ? reconcilePrefixWithRangeTotal(prefixLetter, segPrefix, start5, normRange, totalVal)
+        : segPrefix;
+    return { prefix: finalPrefix, number: start5, range: normRange };
   }
 
   // Case 3: Trailing "=N" (e.g. "53680=10" -> M10, "E5=41484=5" -> qty excluded, "5=65985=89" -> range 89)
@@ -453,7 +524,11 @@ function parseSingleSegment(
     if (!isLikelyQty) {
       const normRange = normalizeRangeSuffix(start5, rawEq);
       if (normRange) {
-        return { prefix: segPrefix, number: start5, range: normRange };
+        const finalPrefix =
+          explicitTotalQty > 0
+            ? reconcilePrefixWithRangeTotal(prefixLetter, segPrefix, start5, normRange, explicitTotalQty)
+            : segPrefix;
+        return { prefix: finalPrefix, number: start5, range: normRange };
       }
     }
     return { prefix: segPrefix, number: start5, range: '' };
@@ -471,7 +546,11 @@ function parseSingleSegment(
       return { prefix: segPrefix, number: start5, range: '' };
     }
     const normRange = normalizeRangeSuffix(start5, rawSl);
-    return { prefix: segPrefix, number: start5, range: normRange };
+    const finalPrefix =
+      normRange && explicitTotalQty > 0
+        ? reconcilePrefixWithRangeTotal(prefixLetter, segPrefix, start5, normRange, explicitTotalQty)
+        : segPrefix;
+    return { prefix: finalPrefix, number: start5, range: normRange };
   }
 
   // Case 5: Single trailing "-N" or "_N" or " N"
@@ -487,7 +566,11 @@ function parseSingleSegment(
       return { prefix: segPrefix, number: start5, range: '' };
     }
     const normRange = normalizeRangeSuffix(start5, candidate);
-    return { prefix: segPrefix, number: start5, range: normRange };
+    const finalPrefix =
+      normRange && explicitTotalQty > 0
+        ? reconcilePrefixWithRangeTotal(prefixLetter, segPrefix, start5, normRange, explicitTotalQty)
+        : segPrefix;
+    return { prefix: finalPrefix, number: start5, range: normRange };
   }
 
   return { prefix: segPrefix, number: start5, range: '' };
