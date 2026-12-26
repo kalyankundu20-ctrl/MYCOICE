@@ -176,6 +176,52 @@ function normalizeAgentRows(rows: TicketEntryRow[]): TicketEntryRow[] {
   return [...nonBlank, trailingBlank];
 }
 
+function computeResolvedNames(rows: TicketEntryRow[]): string[] {
+  let lastValidName = '';
+  return rows.map((row) => {
+    const currName = row.name.trim();
+    if (currName !== '') {
+      lastValidName = currName;
+    }
+    const hasRealData =
+      row.item.trim() !== '' || row.start.trim() !== '' || row.end.trim() !== '';
+    return currName !== '' ? currName : hasRealData ? lastValidName : '';
+  });
+}
+
+function preserveInheritedNamesAndCompact(
+  prevRows: TicketEntryRow[],
+  nextRows: TicketEntryRow[],
+  explicitlyClearedNameIds?: Set<string>
+): TicketEntryRow[] {
+  const prevResolved = computeResolvedNames(prevRows);
+  const prevResolvedById = new Map<string, string>();
+  prevRows.forEach((r, idx) => {
+    prevResolvedById.set(r.id, prevResolved[idx]);
+  });
+
+  let currentDonor = '';
+  const adjusted = nextRows.map((row) => {
+    if (isRowBlank(row)) return row;
+    const currName = row.name.trim();
+    if (currName !== '') {
+      currentDonor = currName;
+      return row;
+    }
+    if (explicitlyClearedNameIds?.has(row.id)) {
+      return row;
+    }
+    const expectedName = prevResolvedById.get(row.id) || '';
+    if (expectedName && currentDonor.toUpperCase() !== expectedName.toUpperCase()) {
+      currentDonor = expectedName;
+      return { ...row, name: expectedName };
+    }
+    return row;
+  });
+
+  return normalizeAgentRows(adjusted);
+}
+
 interface AgentEntryPortalProps {
   uid: string;
   agencyId: string;
@@ -1714,11 +1760,9 @@ export function AgentEntryPortal({
     if (isSessionEditLocked(sessionId)) return;
     const prevRows = latestEntriesRef.current[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
-    commitSessionRows(
-      sessionId,
-      prevRows.filter((r) => r.id !== rowId),
-      true
-    );
+    const filtered = prevRows.filter((r) => r.id !== rowId);
+    const compacted = preserveInheritedNamesAndCompact(prevRows, filtered);
+    commitSessionRows(sessionId, compacted, true);
   };
 
   const handleDeleteSessionRows = (sessionId: SessionId, rowIds: string[]) => {
@@ -1727,11 +1771,9 @@ export function AgentEntryPortal({
     const idSet = new Set(rowIds);
     const prevRows = latestEntriesRef.current[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
-    commitSessionRows(
-      sessionId,
-      prevRows.filter((r) => !idSet.has(r.id)),
-      true
-    );
+    const filtered = prevRows.filter((r) => !idSet.has(r.id));
+    const compacted = preserveInheritedNamesAndCompact(prevRows, filtered);
+    commitSessionRows(sessionId, compacted, true);
   };
 
   const handleClearSessionCells = (
@@ -1744,6 +1786,9 @@ export function AgentEntryPortal({
     if (isSessionEditLocked(sessionId)) return;
     if (targets.length === 0) return;
     const map = new Map(targets.map((t) => [t.rowId, new Set(t.fields)]));
+    const explicitlyClearedNameIds = new Set(
+      targets.filter((t) => t.fields.includes('name')).map((t) => t.rowId)
+    );
     const prevRows = latestEntriesRef.current[sessionId];
     pushUndoSnapshot(sessionId, prevRows);
     const updated = prevRows.map((row) => {
@@ -1761,7 +1806,8 @@ export function AgentEntryPortal({
       }
       return next;
     });
-    commitSessionRows(sessionId, updated, true);
+    const compacted = preserveInheritedNamesAndCompact(prevRows, updated, explicitlyClearedNameIds);
+    commitSessionRows(sessionId, compacted, true);
   };
 
   const handleBatchPatchSessionRows = (
