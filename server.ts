@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import express, { type Request, type Response } from 'express';
+import { GoogleGenAI } from '@google/genai';
 import { WebSocketServer, WebSocket } from 'ws';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -796,7 +797,7 @@ function broadcastToMasterAncestors(
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '2mb' }));
+app.use('/api/relay', express.json({ limit: '2mb' }));
 app.use(
   '/api/relay',
   (err: unknown, _req: Request, res: Response, next: express.NextFunction) => {
@@ -1786,6 +1787,191 @@ app.get('/api/relay/party/stream', async (req: Request, res: Response) => {
     subscribers.delete(sub);
     clearInterval(sse.heartbeat);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Fast Server-Side AI Ticket Photo Extractor (Main Admin & Share Admin ONLY)
+// ---------------------------------------------------------------------------
+const ALLOWED_AI_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_IMAGES_PER_BATCH = 6;
+const MAX_IMAGE_BASE64_CHARS = 3_500_000; // ~2.6MB decoded per compressed image
+
+let cachedGenAiClient: GoogleGenAI | null = null;
+function getGenAiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  if (!cachedGenAiClient) {
+    cachedGenAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedGenAiClient;
+}
+
+function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
+  return [
+    `You are an ultra-fast, zero-error OCR extractor for Indian lottery ticket slips and WhatsApp booking screenshots.`,
+    `Extract EVERY valid 5-digit ticket entry from the provided image(s) strictly in order (Image 1 to last, top to bottom).`,
+    `Output ONLY raw 3-column tab-separated lines (Col1<TAB>Col2<TAB>Col3) with NO markdown fences, NO headings, NO explanations, NO brackets, NO metadata tags.`,
+    ``,
+    `STRICT RULES:`,
+    `1. Column 1 (Prefix): ALWAYS start with letter "${prefixLetter}" followed by multiplier (e.g. ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, ${prefixLetter}20).`,
+    `   - Convert E5/D5/M5/5=/5) to ${prefixLetter}5, E10/10=/10) to ${prefixLetter}10, etc.`,
+    `   - If format is "53680=10" (no leading prefix), prefix becomes ${prefixLetter}10.`,
+    `   - If a line has no prefix written, autofill the exact prefix of the immediately preceding line (default starting prefix: ${initialPrefix}).`,
+    `2. Column 2 (5-Digit Number): The exact 5-digit ticket number after any symbol (-, /, =, ), space, or word like Booking:).`,
+    `3. Column 3 (Range Suffix or Empty):`,
+    `   - If a range is present (e.g. 53680-89 -> 89, 55454-455=10 -> 455, 13400 to 13409 =50 -> 09, 86705 To 86709 =25 -> 09, 95200 - 19 - 50 -> 19, 18706 - 09 - 20 -> 09), output ONLY the trailing suffix (2-3 digits) in Column 3.`,
+    `   - If there is NO range or only a quantity (e.g. 5) 95141 - 5, 5) 18645 - 5, 53680-5, 53680-10, 53680=10, E5=41484), leave Column 3 COMPLETELY EMPTY (still include the tab after Column 2).`,
+    `4. Exclusions: COMPLETELY EXCLUDE total quantities (=50ps, =50, =25, =20, =10 after range, /5, /10), BOX, BOOK, standalone totals (like 185, 105), timestamps, dates, sender names, and session headers (like 8-Pm, Booking:).`,
+    `5. Never skip any ticket row. Double-check every digit carefully (especially handwritten 0/6/8/9, 1/7, 3/5).`,
+  ].join('\n');
+}
+
+function getHttpStatusFromGenAiError(err: unknown): number {
+  if (!err || typeof err !== 'object') return 500;
+  const e = err as { status?: unknown; statusCode?: unknown; code?: unknown; message?: unknown };
+  const numeric = Number(e.status ?? e.statusCode ?? e.code);
+  if (Number.isFinite(numeric) && numeric >= 400 && numeric < 600) {
+    return numeric;
+  }
+  const msg = String(e.message || '');
+  if (/\b429\b|RESOURCE_EXHAUSTED|quota/i.test(msg)) return 429;
+  if (/\b403\b|PERMISSION_DENIED/i.test(msg)) return 403;
+  if (/\b400\b|INVALID_ARGUMENT/i.test(msg)) return 400;
+  return 500;
+}
+
+app.use('/api/ai', express.json({ limit: '16mb' }));
+app.use(
+  '/api/ai',
+  (err: unknown, _req: Request, res: Response, next: express.NextFunction) => {
+    if (err) {
+      res.status(413).json({ error: 'IMAGE_BATCH_TOO_LARGE' });
+      return;
+    }
+    next();
+  }
+);
+
+app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
+  const user = await verifyFirebaseIdToken(extractBearerToken(req));
+  if (!user) {
+    res.status(401).json({ error: 'UNAUTHENTICATED' });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const agencyId = sanitizeId(body.agencyId, DEFAULT_AGENCY_ID);
+  const agentId = sanitizeId(body.agentId, '');
+  const accessKey = sanitizeString(body.accessKey, 64, '');
+  const bucket = getOrCreateBucket(agencyId);
+
+  // Strictly restrict AI Photo Scanner to Main Admin OR active Share Admin only
+  const adminOk = isAuthorizedAdmin(user, bucket);
+  const agentAuth = !adminOk
+    ? authorizeShareAdmin(user, bucket, agentId, accessKey)
+    : null;
+  if (!adminOk && (!agentAuth || !agentAuth.ok)) {
+    res.status(403).json({ error: 'ADMIN_OR_SHARE_ADMIN_ONLY' });
+    return;
+  }
+
+  const rawImages = Array.isArray(body.images) ? body.images : [];
+  if (rawImages.length === 0 || rawImages.length > MAX_IMAGES_PER_BATCH) {
+    res.status(400).json({
+      error: `Provide between 1 and ${MAX_IMAGES_PER_BATCH} images per batch.`,
+    });
+    return;
+  }
+
+  const validatedImages: Array<{ mimeType: string; data: string }> = [];
+  for (let i = 0; i < rawImages.length; i++) {
+    const item = rawImages[i];
+    if (!item || typeof item !== 'object') {
+      res.status(400).json({ error: `Invalid image item at index ${i}.` });
+      return;
+    }
+    const obj = item as Record<string, unknown>;
+    const mimeType = typeof obj.mimeType === 'string' ? obj.mimeType.trim().toLowerCase() : '';
+    const data = typeof obj.data === 'string' ? obj.data.trim() : '';
+    if (!ALLOWED_AI_IMAGE_MIMES.has(mimeType)) {
+      res.status(400).json({ error: `Unsupported image type at index ${i}.` });
+      return;
+    }
+    if (!data || data.length > MAX_IMAGE_BASE64_CHARS || !/^[A-Za-z0-9+/=\s]+$/.test(data)) {
+      res.status(400).json({ error: `Invalid or oversized image payload at index ${i}.` });
+      return;
+    }
+    validatedImages.push({ mimeType, data });
+  }
+
+  const rawPrefixLetter = typeof body.prefixLetter === 'string' ? body.prefixLetter.trim().toUpperCase() : 'M';
+  const prefixLetter: 'M' | 'D' | 'E' =
+    rawPrefixLetter === 'D' || rawPrefixLetter === 'E' ? rawPrefixLetter : 'M';
+  const rawInitPrefix = typeof body.initialPrefix === 'string' ? body.initialPrefix.trim().toUpperCase() : '';
+  const initMultMatch = rawInitPrefix.match(/(\d{1,3})/);
+  const initialPrefix = `${prefixLetter}${initMultMatch ? initMultMatch[1] : '5'}`;
+
+  const ai = getGenAiClient();
+  if (!ai) {
+    res.status(503).json({ error: 'AI_SERVICE_NOT_CONFIGURED' });
+    return;
+  }
+
+  const inputBlocks: Array<
+    { type: 'image'; mime_type: string; data: string } | { type: 'text'; text: string }
+  > = [];
+  for (let i = 0; i < validatedImages.length; i++) {
+    if (validatedImages.length > 1) {
+      inputBlocks.push({ type: 'text', text: `Photo ${i + 1}:` });
+    }
+    inputBlocks.push({
+      type: 'image',
+      mime_type: validatedImages[i].mimeType,
+      data: validatedImages[i].data,
+    });
+  }
+  inputBlocks.push({
+    type: 'text',
+    text: `Extract all valid ticket rows in exact photo sequence as raw 3-column TSV (${prefixLetter}5\\t53680\\t89).`,
+  });
+
+  const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
+  const maxAttempts = 2;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction: systemInstruction,
+        generation_config: {
+          thinking_level: 'minimal',
+        },
+        input: inputBlocks,
+      });
+
+      const text = typeof interaction.output_text === 'string' ? interaction.output_text : '';
+      res.json({ ok: true, text });
+      return;
+    } catch (err: unknown) {
+      const status = getHttpStatusFromGenAiError(err);
+      const isRetryable = status === 429 || status >= 500;
+      if (attempt < maxAttempts && isRetryable) {
+        await new Promise((resolve) => setTimeout(resolve, 650));
+        continue;
+      }
+      const message =
+        err instanceof Error && err.message
+          ? err.message.slice(0, 220)
+          : 'AI photo extraction failed.';
+      console.error(`[KK AI Extract] status=${status} error=${message}`);
+      res.status(status).json({ error: message });
+      return;
+    }
+  }
 });
 
 // ---------------------------------------------------------------------------

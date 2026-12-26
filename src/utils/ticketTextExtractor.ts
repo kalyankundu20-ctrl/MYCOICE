@@ -1,0 +1,468 @@
+/**
+ * Instant deterministic ticket text extractor & AI-output sanitizer.
+ *
+ * Strictly enforces the 3-column tab-separated format (Excel / Google Sheets ready):
+ *   Col 1 (Prefix):  M5 / M10 / M15 / M20 ... (configurable prefix letter, default 'M')
+ *   Col 2 (Number):  5-digit ticket number
+ *   Col 3 (Range):   Trailing range suffix (e.g. 89, 09, 455) OR completely empty
+ *
+ * Zero network calls — runs in < 5ms for instant text extraction and guarantees
+ * clean post-processed output for Gemini Vision photo batches.
+ */
+
+export type TicketPrefixLetter = 'M' | 'D' | 'E';
+
+export interface ExtractedTicketRow {
+  prefix: string; // e.g. 'M5', 'M10'
+  number: string; // 5-digit string e.g. '53680'
+  range: string; // e.g. '89', '09', '455', or ''
+}
+
+export interface TicketExtractionResult {
+  rows: ExtractedTicketRow[];
+  tsv: string;
+  lastPrefix: string;
+  skippedLines: number;
+}
+
+const VALID_MULTIPLIERS = new Set([
+  1, 2, 3, 4, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 75, 80, 100, 120, 150, 200, 250, 300, 500,
+]);
+
+const STANDARD_QTY_TOKENS = new Set([5, 10, 15, 20, 25, 30, 40, 50, 100]);
+
+/**
+ * Compute shortest clean range suffix (at least 2 digits) when given a 5-digit start & full 5-digit end.
+ * Example:
+ *   ('13400', '13409') -> '09'
+ *   ('86705', '86709') -> '09'
+ *   ('55454', '55455') -> '55'
+ *   ('13490', '13505') -> '505'
+ * If rawEnd is already a short suffix (2-4 digits like '89', '09', '455'), preserve it as-is.
+ */
+export function normalizeRangeSuffix(start5: string, rawEnd: string): string {
+  const cleanEnd = rawEnd.replace(/\D/g, '');
+  if (!cleanEnd || !/^\d{5}$/.test(start5)) return '';
+
+  const startInt = parseInt(start5, 10);
+
+  // Full 5-digit end number: e.g. 13400 to 13409 -> '09'
+  if (cleanEnd.length === 5) {
+    const endInt = parseInt(cleanEnd, 10);
+    if (endInt <= startInt || endInt - startInt > 999) return '';
+    // Find first differing digit index
+    let diffIdx = 0;
+    while (diffIdx < 5 && start5[diffIdx] === cleanEnd[diffIdx]) {
+      diffIdx++;
+    }
+    // Keep at least last 2 digits (e.g. '09' instead of '9')
+    const sliceStart = Math.min(diffIdx, 3);
+    return cleanEnd.slice(sliceStart);
+  }
+
+  // 1-4 digit suffix
+  if (cleanEnd.length >= 1 && cleanEnd.length <= 4) {
+    const prefixPart = start5.slice(0, 5 - cleanEnd.length);
+    const candidateStr = prefixPart + cleanEnd;
+    const endInt = parseInt(candidateStr, 10);
+    if (endInt > startInt && endInt - startInt <= 999) {
+      return cleanEnd;
+    }
+    // Handle boundary wrap like 13495-05 -> 13505 (only for 2-3 digit suffixes when small delta)
+    if (cleanEnd.length === 2) {
+      const wrapped = endInt + 100;
+      if (wrapped > startInt && wrapped - startInt <= 99) {
+        return cleanEnd;
+      }
+    }
+    return '';
+  }
+
+  return '';
+}
+
+function isLikelyQuantityNotRange(
+  start5: string,
+  token: string,
+  lineMult: number,
+  separator: string
+): boolean {
+  const clean = token.replace(/\D/g, '');
+  if (!clean) return true;
+
+  // Explicit leading zero like '05' or '09' is always a range suffix (e.g. 18706-09)
+  if (clean.length >= 2 && clean.startsWith('0')) {
+    return false;
+  }
+
+  // '=' or '/' after a 5-digit number is quantity, never a range
+  if (separator === '=' || separator === '/') {
+    return true;
+  }
+
+  const val = parseInt(clean, 10);
+  if (!Number.isFinite(val) || val <= 0) return true;
+
+  // Single-digit '-5' (e.g. "5) 18654 — 5", "53680-5") is quantity, not range
+  if (clean.length === 1) {
+    if (val === lineMult || val === 5) return true;
+    // Any single digit <= last digit of start cannot be a range anyway
+    const lastDigit = parseInt(start5[4], 10);
+    if (val <= lastDigit) return true;
+  }
+
+  // Standard quantity suffix like '-5', '-10', '-15', '-20', '-25', '-50'
+  if (clean.length === 2 && STANDARD_QTY_TOKENS.has(val)) {
+    const startLast2 = parseInt(start5.slice(3), 10);
+    // If suffix <= start's last 2 digits (e.g. 53680-10 where 10 <= 80), it's a quantity!
+    if (val <= startLast2) return true;
+    // If suffix exactly equals the line's multiplier (e.g. M10 53602-10 -> wait: could be 10 qty if large gap? Check if M10 & val===10 when startLast2===0)
+    if (val === lineMult && val <= 25 && startLast2 > 0 && val - startLast2 > 9) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function shouldSkipWholeLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return true;
+
+  // Markdown fences, code block tags, metadata tags
+  if (
+    trimmed.startsWith('```') ||
+    /^(text|tsv|csv|plain|plaintext)$/i.test(trimmed) ||
+    /^\[(?:span|cite)[^\]]*\]$/i.test(trimmed)
+  ) {
+    return true;
+  }
+
+  // Pure WhatsApp timestamp/header line with NO 5-digit number
+  if (/^\[?\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}/.test(trimmed) && !/\b\d{5}\b/.test(trimmed)) {
+    return true;
+  }
+
+  // Pure time / session headers (e.g., "8-Pm", "1 PM", "6pm", "Booking: 25/12/2026. 8 pm")
+  if (
+    !/\b\d{5}\b/.test(trimmed) &&
+    (/^[\d\s:-]*(?:am|pm)\b/i.test(trimmed) ||
+      /\b(?:booking|total|grand|sum|box|book|pcs|ps|page|img|photo|slip|date|morning|day|evening)\b/i.test(
+        trimmed
+      ))
+  ) {
+    return true;
+  }
+
+  // Standalone total lines like "185", "105", "=50ps", "/5", "/10", "TOTAL 250", "BOX 5"
+  if (!/\d{5}/.test(trimmed)) {
+    return true;
+  }
+
+  // Whole-line total markers like "50000 = 50ps TOTAL" or "BOX 12345" (only skip if explicit BOX/BOOK total line without prefix)
+  if (/^\s*(?:total|grand\s*total|sum|box|book)\b/i.test(trimmed) && !/[=:-]\s*\d{5}/.test(trimmed)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Strip leading WhatsApp timestamps, "Booking:", bullet markers, and trailing total/BOX/BOOK annotations.
+ */
+function cleanLineForParsing(rawLine: string): string {
+  let s = rawLine
+    // Strip zero-width & weird unicode spaces
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    // Normalize em-dash / en-dash / unicode minus to ASCII hyphen
+    .replace(/[—–−―]/g, '-')
+    // Remove metadata tags like [span], [cite:1]
+    .replace(/\[(?:span|cite)[^\]]*\]/gi, '')
+    .trim();
+
+  // Strip leading WhatsApp timestamp + sender prefix: "[25/12/26, 7:54:32 PM] Sudeb:" or "25/12/26, 7:54 pm - Sudeb:"
+  s = s.replace(
+    /^\[?\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4},?\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?\]?\s*(?:-\s*)?[^:\n]{0,40}:\s*/i,
+    ''
+  );
+
+  // Strip leading "Booking:" / "Book:" / "Ticket:" labels (keep numbers after it)
+  s = s.replace(/^(?:booking|ticket|no\.?|sl\.?)\s*[:.-]?\s*/i, '');
+
+  // Strip date prefixes like "25/12/2026. 8 pm " if on same line as numbers
+  s = s.replace(/^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}[.,\s]*(?:\d{1,2}\s*(?:am|pm))?[.,:\s]*/i, '');
+
+  // Remove explicit total/exclusion tokens anywhere on line:
+  //   =50ps, = 50 ps, =50pcs, /5, /10 (when followed by end/space/non-5-digit), BOX, BOOK
+  s = s.replace(/=\s*\d+\s*(?:ps|pcs|pc|p|box|book|tk|rs)\b\.?/gi, '');
+  s = s.replace(/\b\d+\s*(?:ps|pcs|box|book)\b\.?/gi, '');
+  s = s.replace(/\b(?:box|book|total|pcs|ps)\b/gi, '');
+
+  return s.trim();
+}
+
+/**
+ * Parse a single cleaned line into 0 or more ExtractedTicketRows.
+ * Supports:
+ * - Already tab-separated rows: "M5\t53680\t89" or "E5\t41484\t"
+ * - Prefix=Number: "E5=41484", "5=23456", "10=13400", "M15-53680"
+ * - Prefix) Number: "5) 95200 - 19 - 50", "5) 95141 - 5", "10) 18706 - 09 - 20"
+ * - Word range: "5=13400 to 13409. =50", "5=86705. To. 86709. =25", "53680_to_89"
+ * - Dash range + total: "E5=55454-455=10", "E5=89696-699=20", "53680-89"
+ * - Trailing multiplier when no prefix: "53680=10" -> M10, 53680, ""
+ * - Multiple comma/space-separated 5-digit numbers on one line: "5= 12345, 23456, 34567"
+ */
+function parseTicketLine(
+  rawLine: string,
+  prefixLetter: TicketPrefixLetter,
+  currentPrefix: string
+): { rows: ExtractedTicketRow[]; nextPrefix: string } {
+  // Fast path: already strict 2- or 3-column TSV (e.g. from AI or Excel)
+  if (rawLine.includes('\t')) {
+    const cols = rawLine.split('\t').map((c) => c.trim());
+    if (cols.length >= 2) {
+      const c0 = cols[0].replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      const c1 = cols[1].replace(/\D/g, '');
+      const c2 = (cols[2] || '').replace(/\D/g, '');
+      const pMatch = c0.match(/^[A-Z]*(\d{1,3})$/);
+      if (pMatch && /^\d{5}$/.test(c1)) {
+        const mult = parseInt(pMatch[1], 10);
+        if (mult > 0 && mult <= 999) {
+          const normPrefix = `${prefixLetter}${mult}`;
+          const normRange = c2 ? normalizeRangeSuffix(c1, c2) : '';
+          return {
+            rows: [{ prefix: normPrefix, number: c1, range: normRange }],
+            nextPrefix: normPrefix,
+          };
+        }
+      }
+      // Also handle blank Col1 with autofill: "\t53680\t89"
+      if (!c0 && /^\d{5}$/.test(c1)) {
+        const normRange = c2 ? normalizeRangeSuffix(c1, c2) : '';
+        return {
+          rows: [{ prefix: currentPrefix, number: c1, range: normRange }],
+          nextPrefix: currentPrefix,
+        };
+      }
+    }
+  }
+
+  const line = cleanLineForParsing(rawLine);
+  if (!line || shouldSkipWholeLine(line)) {
+    return { rows: [], nextPrefix: currentPrefix };
+  }
+
+  let activePrefix = currentPrefix;
+  let hasExplicitLeadingPrefix = false;
+  let rest = line;
+
+  // Normalize "M 5", "E-10", "D(10)", "M:15" at line start
+  rest = rest.replace(/^([A-Za-z]{1,2})\s*[-:(]?\s*(\d{1,3})\)?(?=\s|[=\-/_)]|$)/, '$1$2');
+
+  // Detect explicit leading prefix before a separator or 5-digit number:
+  // Examples: "E5=41484", "M10 53680", "5=23456", "10=13400", "5) 95200", "M5-53680", "5/53680"
+  const leadingPrefixMatch = rest.match(
+    /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:[=)\]:/\\_-]+\s*|\s+)(?=\d{5}\b)/
+  );
+  if (leadingPrefixMatch) {
+    const multStr = leadingPrefixMatch[2] || leadingPrefixMatch[3];
+    const mult = parseInt(multStr, 10);
+    if (mult > 0 && mult <= 999) {
+      activePrefix = `${prefixLetter}${mult}`;
+      hasExplicitLeadingPrefix = true;
+      rest = rest.slice(leadingPrefixMatch[0].length).trim();
+    }
+  }
+
+  const activeMult = parseInt(activePrefix.replace(/\D/g, ''), 10) || 5;
+
+  // Check if rest has multiple independent 5-digit numbers separated by commas/semicolons
+  // (NOT connected by "to", "_", "-", etc.)
+  const commaParts = rest.split(/[,;|]+/).map((p) => p.trim()).filter(Boolean);
+  if (commaParts.length > 1 && commaParts.every((p) => /\d{5}/.test(p))) {
+    const multiRows: ExtractedTicketRow[] = [];
+    for (const part of commaParts) {
+      const sub = parseSingleSegment(
+        part,
+        prefixLetter,
+        activePrefix,
+        activeMult,
+        hasExplicitLeadingPrefix
+      );
+      if (sub) {
+        activePrefix = sub.prefix;
+        multiRows.push(sub);
+      }
+    }
+    return { rows: multiRows, nextPrefix: activePrefix };
+  }
+
+  const single = parseSingleSegment(
+    rest,
+    prefixLetter,
+    activePrefix,
+    activeMult,
+    hasExplicitLeadingPrefix
+  );
+  if (!single) {
+    return { rows: [], nextPrefix: currentPrefix };
+  }
+
+  return { rows: [single], nextPrefix: single.prefix };
+}
+
+function parseSingleSegment(
+  segment: string,
+  prefixLetter: TicketPrefixLetter,
+  activePrefix: string,
+  activeMult: number,
+  hasExplicitLeadingPrefix: boolean
+): ExtractedTicketRow | null {
+  let s = segment.trim();
+  if (!s) return null;
+
+  // Re-check inline prefix on sub-segment (e.g. after comma: "10=54321")
+  let segPrefix = activePrefix;
+  let segMult = activeMult;
+  let segHasLeadingPrefix = hasExplicitLeadingPrefix;
+
+  const inlinePrefix = s.match(
+    /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:[=)\]:/\\_-]+\s*|\s+)(?=\d{5}\b)/
+  );
+  if (inlinePrefix) {
+    const mVal = parseInt(inlinePrefix[2] || inlinePrefix[3], 10);
+    if (mVal > 0 && mVal <= 999) {
+      segPrefix = `${prefixLetter}${mVal}`;
+      segMult = mVal;
+      segHasLeadingPrefix = true;
+      s = s.slice(inlinePrefix[0].length).trim();
+    }
+  }
+
+  // Find the primary 5-digit number
+  const startMatch = s.match(/(\d{5})/);
+  if (!startMatch || startMatch.index === undefined) return null;
+
+  const start5 = startMatch[1];
+  const afterStart = s.slice(startMatch.index + 5).trim();
+
+  if (!afterStart) {
+    return { prefix: segPrefix, number: start5, range: '' };
+  }
+
+  // Case 1: Explicit "to" / "_to" / ". To." range (e.g. "to 13409. =50", ". To. 86709. =25", "_to_89")
+  const toMatch = afterStart.match(/^[.\s_-]*to[.\s_-]*(\d{1,5})\b/i);
+  if (toMatch) {
+    const normRange = normalizeRangeSuffix(start5, toMatch[1]);
+    return { prefix: segPrefix, number: start5, range: normRange };
+  }
+
+  // Case 2: Two trailing numbers: "- 19 - 50" or "-455=10" or "- 09 - 20" or "- 52 = 15"
+  // First is range, second is total quantity (excluded).
+  const twoTrailing = afterStart.match(/^[-/_\s]+(\d{1,5})\s*[=-]\s*(\d{1,5})/);
+  if (twoTrailing) {
+    const rawRange = twoTrailing[1];
+    const normRange = normalizeRangeSuffix(start5, rawRange);
+    return { prefix: segPrefix, number: start5, range: normRange };
+  }
+
+  // Case 3: Trailing "=N" (e.g. "53680=10" or "E5=41484=5")
+  const eqMatch = afterStart.match(/^=\s*(\d{1,4})\b/);
+  if (eqMatch) {
+    const eqVal = parseInt(eqMatch[1], 10);
+    // User rule: "Agar 53680=10 jaisa format ho, toh prefix M10 banega."
+    if (!segHasLeadingPrefix && VALID_MULTIPLIERS.has(eqVal)) {
+      segPrefix = `${prefixLetter}${eqVal}`;
+    }
+    return { prefix: segPrefix, number: start5, range: '' };
+  }
+
+  // Case 4: Trailing "/N" (e.g. "53680/5", "53680/10") — Rule 3 excludes /5, /10 from Col 3
+  const slashMatch = afterStart.match(/^\/\s*(\d{1,5})\b/);
+  if (slashMatch) {
+    const slVal = parseInt(slashMatch[1], 10);
+    if (STANDARD_QTY_TOKENS.has(slVal)) {
+      return { prefix: segPrefix, number: start5, range: '' };
+    }
+    const normRange = normalizeRangeSuffix(start5, slashMatch[1]);
+    return { prefix: segPrefix, number: start5, range: normRange };
+  }
+
+  // Case 5: Single trailing "-N" or "_N" or " N"
+  const dashOrSpaceMatch = afterStart.match(/^([-_\s]+)(\d{1,5})\b/);
+  if (dashOrSpaceMatch) {
+    const sep = dashOrSpaceMatch[1].includes('-') ? '-' : ' ';
+    const candidate = dashOrSpaceMatch[2];
+    if (isLikelyQuantityNotRange(start5, candidate, segMult, sep)) {
+      // If no leading prefix and user wrote e.g. "53680 - 10" where 10 is clearly quantity?
+      // Wait: keep autofill prefix when dash quantity unless '=' was used, and keep Col 3 empty per Rule 1.
+      return { prefix: segPrefix, number: start5, range: '' };
+    }
+    const normRange = normalizeRangeSuffix(start5, candidate);
+    return { prefix: segPrefix, number: start5, range: normRange };
+  }
+
+  return { prefix: segPrefix, number: start5, range: '' };
+}
+
+/**
+ * Extract clean 3-column tab-separated ticket rows from raw text or raw AI OCR output.
+ * Guarantees:
+ * - Strict 3 columns separated by `\t` (`Prefix\t5Digit\tRangeOrEmpty`)
+ * - Prefix autofill from previous row when omitted
+ * - Excludes totals (=50ps, /5, /10, BOX, BOOK), timestamps, headers, metadata tags
+ */
+export function extractTicketsToTsv(
+  rawText: string,
+  options?: {
+    prefixLetter?: TicketPrefixLetter;
+    initialPrefix?: string;
+  }
+): TicketExtractionResult {
+  const prefixLetter: TicketPrefixLetter = options?.prefixLetter || 'M';
+  const initMultMatch = (options?.initialPrefix || '').match(/(\d{1,3})/);
+  let currentPrefix = `${prefixLetter}${initMultMatch ? initMultMatch[1] : '5'}`;
+
+  const rows: ExtractedTicketRow[] = [];
+  let skippedLines = 0;
+
+  // Strip fenced markdown wrappers before line iteration
+  const cleaned = rawText
+    .replace(/\r\n/g, '\n')
+    .replace(/```[a-zA-Z]*\n?/g, '\n')
+    .replace(/```/g, '\n');
+
+  const lines = cleaned.split('\n');
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    // Check for standalone prefix header line like "M10" or "E5:" or "10=" or "5)"
+    const standalonePrefix = trimmed.match(/^(?:([A-Za-z]{1,2})\s*(\d{1,3})|(\d{1,3})\s*[=):])\s*$/);
+    if (standalonePrefix && !/\d{5}/.test(trimmed)) {
+      const mVal = parseInt(standalonePrefix[2] || standalonePrefix[3], 10);
+      if (mVal > 0 && mVal <= 500 && VALID_MULTIPLIERS.has(mVal)) {
+        currentPrefix = `${prefixLetter}${mVal}`;
+        continue;
+      }
+    }
+
+    const parsed = parseTicketLine(trimmed, prefixLetter, currentPrefix);
+    if (parsed.rows.length > 0) {
+      rows.push(...parsed.rows);
+      currentPrefix = parsed.nextPrefix;
+    } else {
+      skippedLines++;
+    }
+  }
+
+  const tsv = rows.map((r) => `${r.prefix}\t${r.number}\t${r.range}`).join('\n');
+
+  return {
+    rows,
+    tsv,
+    lastPrefix: currentPrefix,
+    skippedLines,
+  };
+}

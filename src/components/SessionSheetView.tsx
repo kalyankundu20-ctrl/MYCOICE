@@ -14,6 +14,7 @@ import {
   Redo2,
   Scissors,
   Search,
+  Sparkles,
   Trash2,
   Undo2,
   Users,
@@ -59,6 +60,8 @@ import {
   SentLimitRecord,
 } from '../utils/limitDispatchTracker';
 import { SessionLimitOver20Panel } from './SessionLimitOver20Panel';
+import { TicketAiScannerModal } from './TicketAiScannerModal';
+import type { AiScannerAuthContext } from '../services/aiTicketScanner';
 
 type EditableColKey = 'name' | 'item' | 'start' | 'end' | 'qtyOverride';
 const EDITABLE_COLS: EditableColKey[] = [
@@ -771,6 +774,8 @@ interface SessionSheetViewProps {
   teamExistingRows?: TeamPreviewEntryLike[];
   highlightMasterPortalRows?: boolean;
   agencyWhatsappNumber?: string;
+  enableAiScanner?: boolean;
+  aiScannerAuth?: AiScannerAuthContext;
 }
 
 const SESSION_ACCENT: Record<
@@ -825,9 +830,12 @@ export const SessionSheetView = memo(function SessionSheetView({
   teamExistingRows,
   highlightMasterPortalRows = false,
   agencyWhatsappNumber,
+  enableAiScanner = false,
+  aiScannerAuth,
 }: SessionSheetViewProps) {
   // Fit-to-screen table view so ALL columns stay visible cleanly
   const viewMode = 'table' as 'table' | 'cards';
+  const [aiScannerOpen, setAiScannerOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [searchShowContext, setSearchShowContext] = useState(false);
@@ -4585,6 +4593,21 @@ export const SessionSheetView = memo(function SessionSheetView({
           </>
         )}
 
+        {enableAiScanner && aiScannerAuth && (
+          <button
+            type="button"
+            onClick={() => {
+              AppSounds.tap();
+              setAiScannerOpen(true);
+            }}
+            className="shrink-0 h-8 inline-flex items-center gap-1 px-2.5 text-[11px] font-extrabold rounded-xl border cursor-pointer transition-colors bg-gradient-to-r from-indigo-600 to-teal-600 hover:from-indigo-700 hover:to-teal-700 text-white border-indigo-600/80 shadow-xs"
+            title="Scan up to 50 photos or extract text into 3-column tab format"
+          >
+            <Sparkles className="w-3 h-3" />
+            <span>AI Scan</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => void handleCopySelectionOrSheet()}
@@ -5615,6 +5638,22 @@ export const SessionSheetView = memo(function SessionSheetView({
           </>,
           document.body
         )}
+      {enableAiScanner && aiScannerAuth && (
+        <TicketAiScannerModal
+          open={aiScannerOpen}
+          onClose={() => setAiScannerOpen(false)}
+          sessionId={sessionId}
+          availableNames={availableNames}
+          readOnly={readOnly}
+          authContext={aiScannerAuth}
+          onAddEntriesToSheet={(entries) => {
+            if (readOnly || entries.length === 0) return;
+            const targetId =
+              selectedRowIds.size === 1 ? Array.from(selectedRowIds)[0] : undefined;
+            commitParsedEntriesWithDupGuard(entries, targetId, false);
+          }}
+        />
+      )}
     </div>
   );
 });

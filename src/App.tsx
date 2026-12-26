@@ -11749,6 +11749,10 @@ export default function App() {
             onPreviewMessage={handleOpenPreview}
             highlightMasterPortalRows={true}
             agencyWhatsappNumber={state.config.whatsappNumber}
+            enableAiScanner={true}
+            aiScannerAuth={{
+              agencyId: cloudSession.kind === 'admin' ? cloudSession.agencyId : 'kk-main',
+            }}
           />
         </div>
       )}

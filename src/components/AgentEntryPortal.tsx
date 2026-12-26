@@ -2609,6 +2609,12 @@ export function AgentEntryPortal({
                 teamExistingRows={teamPreviewRows}
                 readOnly={isSessionEditLocked(activeSession)}
                 allowReadOnlyRangeDrag={true}
+                enableAiScanner={true}
+                aiScannerAuth={{
+                  agencyId,
+                  agentId,
+                  accessKey: agent?.accessKey || '',
+                }}
                 lockNotice={(() => {
                   const st = sessionLockMap[activeSession];
                   if (adminPreviewMode) {
