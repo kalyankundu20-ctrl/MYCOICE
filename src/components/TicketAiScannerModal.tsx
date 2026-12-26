@@ -71,7 +71,7 @@ export function TicketAiScannerModal({
 }: TicketAiScannerModalProps) {
   const sessionLetter = getSessionPrefixLetter(sessionId);
 
-  const [prefixMode, setPrefixMode] = useState<'M' | 'SESSION'>('M');
+  const [prefixMode, setPrefixMode] = useState<'M' | 'SESSION'>('SESSION');
   const activePrefixLetter: TicketPrefixLetter =
     prefixMode === 'M' ? 'M' : sessionLetter;
 
@@ -115,13 +115,14 @@ export function TicketAiScannerModal({
     };
   }, []);
 
-  // Pre-warm Firebase ID token as soon as the scanner opens so uploads start in 0ms
+  // Pre-warm Firebase ID token & auto-match session prefix (1PM=M, 6PM=D, 8PM=E) on open / session change
   useEffect(() => {
     if (!open) return;
+    setPrefixMode('SESSION');
     void auth.currentUser?.getIdToken().catch(() => {
       // Ignore silent pre-warm failure
     });
-  }, [open]);
+  }, [open, sessionId]);
 
   // Recompute unified output instantaneously whenever text, photoTsv, or prefix changes
   useEffect(() => {
