@@ -26,6 +26,7 @@ import { computeRowQtyAndRange, formatINR } from '../engine/calculations';
 import {
   MAX_SCANNER_PHOTOS,
   scanPhotosInSequence,
+  warmLocalOcrWorker,
   type AiScannerAuthContext,
   type PhotoBatchProgress,
 } from '../services/aiTicketScanner';
@@ -102,6 +103,13 @@ export function TicketAiScannerModal({
   const abortRef = useRef<AbortController | null>(null);
   const photosRef = useRef<QueuedPhoto[]>([]);
   photosRef.current = photos;
+
+  // Pre-warm local OCR engine as soon as modal opens so photo scans start immediately
+  useEffect(() => {
+    if (open) {
+      warmLocalOcrWorker();
+    }
+  }, [open]);
 
   // Cleanup preview object URLs on unmount
   useEffect(() => {
@@ -449,7 +457,7 @@ export function TicketAiScannerModal({
                 Instant Text &amp; Photo Extractor
               </h3>
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
-                Direct text ya photo paste karein (up to {MAX_SCANNER_PHOTOS} photos) · 3-Col Tab Output
+                100% Free · Direct text ya photo paste karein (up to {MAX_SCANNER_PHOTOS} photos)
               </p>
             </div>
           </div>

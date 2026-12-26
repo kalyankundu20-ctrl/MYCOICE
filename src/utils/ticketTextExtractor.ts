@@ -466,3 +466,45 @@ export function extractTicketsToTsv(
     skippedLines,
   };
 }
+
+/**
+ * Repair common OCR character glitches strictly inside numeric ticket tokens
+ * without corrupting words like "Booking", "to", or prefix letters (M/D/E).
+ */
+export function fixOcrDigitGlitches(rawOcrText: string): string {
+  return rawOcrText
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => {
+      // Fix OCR misreading '=' as '==' or '~' or ':' after short prefix like "E5: 41484" / "5~23456"
+      let s = line
+        .replace(/([A-Za-z]?\d{1,2})\s*[=~]\s*(?=[0-9OlI|SB]{5}\b)/g, '$1=')
+        .replace(/[—–−―~]+/g, '-');
+
+      // Repair 5-char tokens that look like 5-digit ticket numbers with 1-2 OCR letter glitches
+      // (e.g. "4148O" -> "41480", "l3400" -> "13400", "554S4" -> "55454", "86B45" -> "86845")
+      s = s.replace(/(^|[\s=\-/):])([0-9OlI|SB]{5})(?=$|[\s=\-/.,;)])/g, (_m, lead: string, tok: string) => {
+        const digitCount = (tok.match(/\d/g) || []).length;
+        // Only repair if at least 3 of the 5 characters are already genuine digits
+        if (digitCount < 3) return `${lead}${tok}`;
+        const repaired = tok
+          .replace(/[Oo]/g, '0')
+          .replace(/[Il|]/g, '1')
+          .replace(/S/g, '5')
+          .replace(/B/g, '8');
+        return `${lead}${repaired}`;
+      });
+
+      // Repair 2-3 char range suffixes after dash/to when mostly digits (e.g. "-O9" -> "-09", "-8S" -> "-85")
+      s = s.replace(/([-–—]\s*|\bto[.\s]+)([0-9OlI|]{2,3})(?=$|[\s=\-/.,;)])/gi, (_m, sep: string, tok: string) => {
+        const digitCount = (tok.match(/\d/g) || []).length;
+        if (digitCount < 1) return `${sep}${tok}`;
+        const repaired = tok.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1');
+        return `${sep}${repaired}`;
+      });
+
+      return s;
+    })
+    .join('\n');
+}
+

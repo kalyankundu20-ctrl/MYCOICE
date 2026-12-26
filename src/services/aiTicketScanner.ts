@@ -1,6 +1,7 @@
-import { auth } from '../firebase';
+import { createWorker, PSM, type Worker } from 'tesseract.js';
 import {
   extractTicketsToTsv,
+  fixOcrDigitGlitches,
   type ExtractedTicketRow,
   type TicketPrefixLetter,
 } from '../utils/ticketTextExtractor';
@@ -9,13 +10,6 @@ export interface AiScannerAuthContext {
   agencyId: string;
   agentId?: string;
   accessKey?: string;
-}
-
-export interface CompressedPhotoPayload {
-  mimeType: 'image/jpeg';
-  data: string; // base64 without data: prefix
-  width: number;
-  height: number;
 }
 
 export interface PhotoBatchProgress {
@@ -30,15 +24,62 @@ export interface PhotoBatchProgress {
 
 export const MAX_SCANNER_PHOTOS = 50;
 
-/**
- * Compress a photo in-browser using Canvas to keep OCR fast (~80–160KB per photo)
- * while preserving crisp legibility for small 5-digit numbers and handwriting.
- */
-export async function compressPhotoForTicketOcr(file: File): Promise<CompressedPhotoPayload> {
-  const MAX_DIM = 1152;
-  const JPEG_QUALITY = 0.75;
+// Persistent warm OCR worker pool (reused across scans for fast ~0.5–1.5s/photo extraction)
+const workerPool: Worker[] = [];
+const workerInitPromises: Array<Promise<Worker>> = [];
 
-  // Prefer createImageBitmap when available (fast off-main-thread decode)
+function getTargetPoolSize(photoCount: number): number {
+  if (typeof navigator === 'undefined') return 1;
+  const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+  const maxWorkers = isMobile ? 2 : 3;
+  return Math.max(1, Math.min(maxWorkers, photoCount));
+}
+
+async function createConfiguredWorker(): Promise<Worker> {
+  const worker = await createWorker('eng', 1, {
+    // Cache traineddata in IndexedDB automatically for instant repeat loads
+    cacheMethod: 'write',
+  });
+  await worker.setParameters({
+    tessedit_pageseg_mode: PSM.AUTO,
+    preserve_interword_spaces: '1',
+  });
+  return worker;
+}
+
+async function ensureWorkerAtIndex(index: number): Promise<Worker> {
+  if (workerPool[index]) return workerPool[index];
+  if (!workerInitPromises[index]) {
+    workerInitPromises[index] = createConfiguredWorker()
+      .then((w) => {
+        workerPool[index] = w;
+        return w;
+      })
+      .catch((err) => {
+        delete workerInitPromises[index];
+        throw err;
+      });
+  }
+  return workerInitPromises[index];
+}
+
+/**
+ * Pre-warm the first local OCR worker in the background when the modal opens
+ * so the very first photo starts scanning immediately with zero cold-start delay.
+ */
+export function warmLocalOcrWorker(): void {
+  void ensureWorkerAtIndex(0).catch(() => {
+    // Ignore background warm-up errors; real scan will surface any fatal error
+  });
+}
+
+/**
+ * Enhance photo for maximum OCR accuracy:
+ * 1. Scale to optimal OCR resolution (upscale tiny screenshots, downscale huge phone photos).
+ * 2. Auto-detect dark mode screenshots and invert to crisp black-on-white.
+ * 3. Apply adaptive contrast stretch on grayscale so chat bubbles / ruled paper fade cleanly to white.
+ */
+async function preprocessPhotoForLocalOcr(file: File): Promise<HTMLCanvasElement> {
   let source: CanvasImageSource;
   let origW = 0;
   let origH = 0;
@@ -61,7 +102,7 @@ export async function compressPhotoForTicketOcr(file: File): Promise<CompressedP
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error(`Unable to read image: ${file.name}`));
+      el.onerror = () => reject(new Error(`Photo read nahi hua: ${file.name}`));
       el.src = objectUrl;
     });
     source = img;
@@ -71,93 +112,100 @@ export async function compressPhotoForTicketOcr(file: File): Promise<CompressedP
   }
 
   try {
-    const scale = Math.min(1, MAX_DIM / Math.max(origW || 1, origH || 1));
+    const maxDim = Math.max(origW || 1, origH || 1);
+    // Target ~1500px longest side: sharp enough for tiny 5-digit text, compact enough for fast OCR
+    let scale = 1;
+    if (maxDim > 1650) {
+      scale = 1650 / maxDim;
+    } else if (maxDim < 900) {
+      scale = Math.min(2, 1200 / maxDim);
+    }
+
     const targetW = Math.max(1, Math.round(origW * scale));
     const targetH = Math.max(1, Math.round(origH * scale));
 
     const canvas = document.createElement('canvas');
     canvas.width = targetW;
     canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) {
-      throw new Error('Canvas 2D context unavailable');
+      throw new Error('Browser canvas unavailable.');
     }
+
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, targetW, targetH);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(source, 0, 0, targetW, targetH);
 
-    const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
-    const commaIdx = dataUrl.indexOf(',');
-    const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+    // Grayscale + auto-invert dark screenshots + high-contrast stretch
+    const imgData = ctx.getImageData(0, 0, targetW, targetH);
+    const data = imgData.data;
+    const pixelCount = data.length / 4;
 
-    return {
-      mimeType: 'image/jpeg',
-      data: base64,
-      width: targetW,
-      height: targetH,
-    };
+    // First pass: grayscale & average brightness + histogram percentiles
+    let lumSum = 0;
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+      data[i] = lum;
+      lumSum += lum;
+      hist[lum]++;
+    }
+
+    const avgLum = lumSum / Math.max(1, pixelCount);
+    const isDarkTheme = avgLum < 118;
+
+    // Find 2nd and 85th percentile to stretch contrast cleanly without clipping text
+    let lowCut = 25;
+    let highCut = 225;
+    let acc = 0;
+    const lowTarget = pixelCount * 0.02;
+    const highTarget = pixelCount * 0.85;
+    for (let v = 0; v < 256; v++) {
+      acc += hist[v];
+      if (acc >= lowTarget) {
+        lowCut = v;
+        break;
+      }
+    }
+    acc = 0;
+    for (let v = 0; v < 256; v++) {
+      acc += hist[v];
+      if (acc >= highTarget) {
+        highCut = v;
+        break;
+      }
+    }
+    const span = Math.max(30, highCut - lowCut);
+
+    for (let i = 0; i < data.length; i += 4) {
+      let v = data[i];
+      if (isDarkTheme) {
+        v = 255 - v;
+        // For inverted dark theme, simple clean contrast boost
+        v = v < 65 ? 0 : v > 185 ? 255 : Math.round(((v - 65) / 120) * 255);
+      } else {
+        // Stretch grayscale so ink is dark black and background/bubbles are pure white
+        const stretched = Math.round(((v - lowCut) / span) * 255);
+        v = stretched <= 20 ? 0 : stretched >= 210 ? 255 : stretched;
+      }
+      data[i] = v;
+      data[i + 1] = v;
+      data[i + 2] = v;
+      data[i + 3] = 255;
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    return canvas;
   } finally {
     cleanup();
   }
 }
 
-async function getBearerToken(): Promise<string> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Please sign in first to scan photos.');
-  }
-  return user.getIdToken();
-}
-
-async function callExtractBatchEndpoint(params: {
-  images: Array<{ mimeType: string; data: string }>;
-  prefixLetter: TicketPrefixLetter;
-  initialPrefix: string;
-  authContext: AiScannerAuthContext;
-  signal?: AbortSignal;
-}): Promise<string> {
-  const token = await getBearerToken();
-  const res = await fetch('/api/ai/extract-tickets', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      agencyId: params.authContext.agencyId,
-      agentId: params.authContext.agentId || '',
-      accessKey: params.authContext.accessKey || '',
-      prefixLetter: params.prefixLetter,
-      initialPrefix: params.initialPrefix,
-      images: params.images,
-    }),
-    signal: params.signal,
-  });
-
-  const json = (await res.json().catch(() => ({}))) as {
-    ok?: boolean;
-    text?: string;
-    error?: string;
-  };
-
-  if (!res.ok) {
-    if (res.status === 405 && !json.error) {
-      throw new Error(
-        'Photo scan server route deploy nahi hua (HTTP 405). App ko re-deploy karein aur GEMINI_API_KEY set karein.'
-      );
-    }
-    throw new Error(json.error || `Scan failed (HTTP ${res.status})`);
-  }
-
-  return typeof json.text === 'string' ? json.text : '';
-}
-
 /**
- * Process 1 to 50 photos in exact upload sequence using parallel ordered batches
- * for maximum speed (~1-2s for 1-4 photos, fast parallel streaming for 50 photos).
+ * 100% Free, Zero-API-Key, Offline Browser OCR for 1 to 50 photos in exact sequence.
+ * Uses parallel warm Tesseract.js workers + canvas contrast preprocessing + deterministic 3-col TSV cleanup.
  */
 export async function scanPhotosInSequence(params: {
   files: File[];
@@ -179,31 +227,15 @@ export async function scanPhotosInSequence(params: {
   }
 
   const initialPrefix = params.initialPrefix || `${params.prefixLetter}5`;
+  const poolSize = getTargetPoolSize(totalPhotos);
 
-  // Dynamic batch sizing (keeps payloads well below 1MB for fast mobile & Vercel execution):
-  // - 1..4 photos: 1 per batch so first numbers stream immediately
-  // - 5..12 photos: 2 per batch
-  // - 13..50 photos: 3 per batch with 4 parallel workers
-  const batchSize = totalPhotos <= 4 ? 1 : totalPhotos <= 12 ? 2 : 3;
-  const maxConcurrency = 4;
-
-  const batches: Array<{ batchIndex: number; files: File[] }> = [];
-  for (let i = 0; i < totalPhotos; i += batchSize) {
-    batches.push({
-      batchIndex: batches.length,
-      files: limitedFiles.slice(i, i + batchSize),
-    });
-  }
-
-  const totalBatches = batches.length;
-  const batchRawTexts: Array<string | null> = new Array(totalBatches).fill(null);
-  const batchDoneCounts: number[] = new Array(totalBatches).fill(0);
+  const photoTexts: Array<string | null> = new Array(totalPhotos).fill(null);
   const errors: string[] = [];
-  let failedBatches = 0;
-  let completedBatches = 0;
+  let failedPhotos = 0;
+  let completedPhotos = 0;
 
   const rebuildOrderedOutput = () => {
-    const combinedRaw = batchRawTexts
+    const combinedRaw = photoTexts
       .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
       .join('\n');
     return extractTicketsToTsv(combinedRaw, {
@@ -212,64 +244,55 @@ export async function scanPhotosInSequence(params: {
     });
   };
 
-  let nextBatchCursor = 0;
+  let nextPhotoCursor = 0;
 
-  const worker = async () => {
-    while (nextBatchCursor < totalBatches) {
+  const runWorkerLoop = async (workerSlot: number) => {
+    const worker = await ensureWorkerAtIndex(workerSlot);
+
+    while (nextPhotoCursor < totalPhotos) {
       if (params.signal?.aborted) return;
-      const myIdx = nextBatchCursor++;
-      const batch = batches[myIdx];
+      const photoIdx = nextPhotoCursor++;
+      const file = limitedFiles[photoIdx];
 
       try {
-        // Compress this batch's photos in parallel (~30-80ms total)
-        const compressed = await Promise.all(
-          batch.files.map((f) => compressPhotoForTicketOcr(f))
-        );
+        const preprocessedCanvas = await preprocessPhotoForLocalOcr(file);
         if (params.signal?.aborted) return;
 
-        const rawText = await callExtractBatchEndpoint({
-          images: compressed.map((c) => ({ mimeType: c.mimeType, data: c.data })),
-          prefixLetter: params.prefixLetter,
-          initialPrefix,
-          authContext: params.authContext,
-          signal: params.signal,
-        });
+        const { data } = await worker.recognize(preprocessedCanvas);
+        if (params.signal?.aborted) return;
 
-        batchRawTexts[myIdx] = rawText;
+        const repairedText = fixOcrDigitGlitches(data.text || '');
+        photoTexts[photoIdx] = repairedText;
       } catch (err: unknown) {
         if (params.signal?.aborted) return;
-        failedBatches++;
-        const msg = err instanceof Error ? err.message : 'Batch failed';
-        errors.push(`Batch ${myIdx + 1}: ${msg}`);
+        failedPhotos++;
+        const msg = err instanceof Error ? err.message : 'OCR failed';
+        errors.push(`Photo #${photoIdx + 1}: ${msg}`);
       } finally {
-        batchDoneCounts[myIdx] = batch.files.length;
-        completedBatches++;
-
+        completedPhotos++;
         if (!params.signal?.aborted && params.onProgress) {
-          const completedPhotos = batchDoneCounts.reduce((acc, n) => acc + n, 0);
           const merged = rebuildOrderedOutput();
           params.onProgress({
             completedPhotos,
             totalPhotos,
-            completedBatches,
-            totalBatches,
+            completedBatches: completedPhotos,
+            totalBatches: totalPhotos,
             rowsSoFar: merged.rows,
             tsvSoFar: merged.tsv,
-            failedBatches,
+            failedBatches: failedPhotos,
           });
         }
       }
     }
   };
 
-  const workerCount = Math.min(maxConcurrency, totalBatches);
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  await Promise.all(Array.from({ length: poolSize }, (_, idx) => runWorkerLoop(idx)));
 
   const finalResult = rebuildOrderedOutput();
   return {
     rows: finalResult.rows,
     tsv: finalResult.tsv,
-    failedBatches,
+    failedBatches: failedPhotos,
     errors,
   };
 }
