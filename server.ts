@@ -1939,9 +1939,14 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
-  const modelPlan: Array<{ name: 'gemini-3.5-flash-lite' | 'gemini-helium'; timeoutMs: number }> = [
-    { name: 'gemini-3.5-flash-lite', timeoutMs: 18_000 },
-    { name: 'gemini-helium', timeoutMs: 28_000 },
+  const modelPlan: Array<{
+    name: 'gemini-3.5-flash-lite' | 'gemini-helium';
+    stream: boolean;
+    timeoutMs: number;
+  }> = [
+    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 18_000 },
+    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 20_000 },
+    { name: 'gemini-helium', stream: false, timeoutMs: 28_000 },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;
@@ -1961,13 +1966,115 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     }
   };
 
+  const extractDeltaText = (evObj: Record<string, unknown>): string => {
+    const evType = typeof evObj.event_type === 'string' ? evObj.event_type : '';
+    if (evType === 'step.delta' || evType === 'content.delta') {
+      const delta = evObj.delta as Record<string, unknown> | undefined;
+      if (delta && typeof delta === 'object' && delta.type === 'text' && typeof delta.text === 'string') {
+        return delta.text;
+      }
+    }
+    return '';
+  };
+
+  const extractCompletedText = (evObj: Record<string, unknown>): string => {
+    const evType = typeof evObj.event_type === 'string' ? evObj.event_type : '';
+    if (evType !== 'interaction.completed' && evType !== 'interaction.complete') return '';
+    const inter = evObj.interaction as Record<string, unknown> | undefined;
+    if (!inter || typeof inter !== 'object') return '';
+    if (typeof inter.output_text === 'string' && inter.output_text.trim()) {
+      return inter.output_text;
+    }
+    const parts: string[] = [];
+    if (Array.isArray(inter.steps)) {
+      for (const s of inter.steps) {
+        if (!s || typeof s !== 'object') continue;
+        const stepObj = s as Record<string, unknown>;
+        if (stepObj.type === 'model_output' && Array.isArray(stepObj.content)) {
+          for (const c of stepObj.content) {
+            if (c && typeof c === 'object' && (c as Record<string, unknown>).type === 'text') {
+              const t = (c as Record<string, unknown>).text;
+              if (typeof t === 'string') parts.push(t);
+            }
+          }
+        }
+      }
+    }
+    if (parts.length === 0 && Array.isArray(inter.outputs)) {
+      for (const o of inter.outputs) {
+        if (o && typeof o === 'object' && (o as Record<string, unknown>).type === 'text') {
+          const t = (o as Record<string, unknown>).text;
+          if (typeof t === 'string') parts.push(t);
+        }
+      }
+    }
+    return parts.join('');
+  };
+
   for (const plan of modelPlan) {
     try {
-      const stream = await withTimeout(
+      if (plan.stream) {
+        const stream = await withTimeout(
+          ai.interactions.create({
+            model: plan.name,
+            store: false,
+            stream: true,
+            system_instruction: systemInstruction,
+            generation_config:
+              plan.name === 'gemini-helium' ? { thinking_level: 'minimal' } : undefined,
+            input: inputBlocks,
+          }),
+          plan.timeoutMs
+        );
+
+        let emittedChars = 0;
+        let completedFallbackText = '';
+
+        for await (const rawEvent of stream) {
+          if (!rawEvent || typeof rawEvent !== 'object') continue;
+          const evObj = rawEvent as unknown as Record<string, unknown>;
+          if (evObj.event_type === 'error') {
+            const errInfo = evObj.error as { message?: unknown; code?: unknown } | undefined;
+            const streamErr = new Error(
+              typeof errInfo?.message === 'string' ? errInfo.message : 'STREAM_EVENT_ERROR'
+            ) as Error & { code?: unknown };
+            if (errInfo?.code !== undefined) streamErr.code = errInfo.code;
+            throw streamErr;
+          }
+
+          const deltaText = extractDeltaText(evObj);
+          if (deltaText) {
+            if (!streamStarted) {
+              streamStarted = true;
+              res.status(200);
+              res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-cache, no-transform');
+              res.setHeader('X-Accel-Buffering', 'no');
+              res.flushHeaders?.();
+            }
+            res.write(deltaText);
+            emittedChars += deltaText.length;
+          } else if (emittedChars === 0) {
+            const snap = extractCompletedText(evObj);
+            if (snap) completedFallbackText = snap;
+          }
+        }
+
+        if (streamStarted) {
+          res.end();
+          return;
+        }
+        if (completedFallbackText.trim()) {
+          res.json({ ok: true, text: completedFallbackText.trim() });
+          return;
+        }
+        continue;
+      }
+
+      const interaction = await withTimeout(
         ai.interactions.create({
           model: plan.name,
           store: false,
-          stream: true,
           system_instruction: systemInstruction,
           generation_config:
             plan.name === 'gemini-helium' ? { thinking_level: 'minimal' } : undefined,
@@ -1976,28 +2083,9 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
         plan.timeoutMs
       );
 
-      let emittedChars = 0;
-      for await (const event of stream) {
-        if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
-          if (!streamStarted) {
-            streamStarted = true;
-            res.status(200);
-            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-            res.setHeader('Cache-Control', 'no-cache, no-transform');
-            res.setHeader('X-Accel-Buffering', 'no');
-            res.flushHeaders?.();
-          }
-          res.write(event.delta.text);
-          emittedChars += event.delta.text.length;
-        }
-      }
-
-      if (streamStarted) {
-        res.end();
-        return;
-      }
-      if (emittedChars === 0 && plan.name === 'gemini-helium') {
-        res.json({ ok: true, text: '' });
+      const text = typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
+      if (text || plan.name === 'gemini-helium') {
+        res.json({ ok: true, text });
         return;
       }
     } catch (err: unknown) {
