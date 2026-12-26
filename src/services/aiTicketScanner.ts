@@ -237,7 +237,7 @@ async function preprocessPhotoForLocalOcr(file: File): Promise<HTMLCanvasElement
 async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/jpeg'; data: string }> {
   const { source, width: origW, height: origH, cleanup } = await loadImageSource(file);
   try {
-    const MAX_DIM = 1152;
+    const MAX_DIM = 1408;
     const scale = Math.min(1, MAX_DIM / Math.max(origW || 1, origH || 1));
     const fullW = Math.max(1, Math.round(origW * scale));
     const fullH = Math.max(1, Math.round(origH * scale));
@@ -295,7 +295,7 @@ async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/
           })()
         : tempCanvas;
 
-    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.72);
+    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.82);
     const commaIdx = dataUrl.indexOf(',');
     return {
       mimeType: 'image/jpeg',

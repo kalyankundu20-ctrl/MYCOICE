@@ -25,9 +25,7 @@ export interface TicketExtractionResult {
   skippedLines: number;
 }
 
-const VALID_MULTIPLIERS = new Set([
-  1, 2, 3, 4, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 75, 80, 100, 120, 150, 200, 250, 300, 500,
-]);
+const VALID_MULTIPLIERS = new Set([5, 10, 15, 20]);
 
 const STANDARD_QTY_TOKENS = new Set([5, 10, 15, 20, 25, 30, 40, 50, 100]);
 
@@ -229,14 +227,12 @@ function parseTicketLine(
       const sMatch = sItem.match(/^[A-Z]+(\d{1,3})$/);
       if (sMatch && /^\d{5}$/.test(sNum)) {
         const mult = parseInt(sMatch[1], 10);
-        if (mult > 0 && mult <= 999) {
-          const normPrefix = `${prefixLetter}${mult}`;
-          const normRange = sRange ? normalizeRangeSuffix(sNum, sRange) : '';
-          return {
-            rows: [{ prefix: normPrefix, number: sNum, range: normRange }],
-            nextPrefix: normPrefix,
-          };
-        }
+        const normPrefix = VALID_MULTIPLIERS.has(mult) ? `${prefixLetter}${mult}` : currentPrefix;
+        const normRange = sRange ? normalizeRangeSuffix(sNum, sRange) : '';
+        return {
+          rows: [{ prefix: normPrefix, number: sNum, range: normRange }],
+          nextPrefix: normPrefix,
+        };
       }
     }
     if (cols.length >= 2) {
@@ -246,14 +242,12 @@ function parseTicketLine(
       const pMatch = c0.match(/^[A-Z]*(\d{1,3})$/);
       if (pMatch && /^\d{5}$/.test(c1)) {
         const mult = parseInt(pMatch[1], 10);
-        if (mult > 0 && mult <= 999) {
-          const normPrefix = `${prefixLetter}${mult}`;
-          const normRange = c2 ? normalizeRangeSuffix(c1, c2) : '';
-          return {
-            rows: [{ prefix: normPrefix, number: c1, range: normRange }],
-            nextPrefix: normPrefix,
-          };
-        }
+        const normPrefix = VALID_MULTIPLIERS.has(mult) ? `${prefixLetter}${mult}` : currentPrefix;
+        const normRange = c2 ? normalizeRangeSuffix(c1, c2) : '';
+        return {
+          rows: [{ prefix: normPrefix, number: c1, range: normRange }],
+          nextPrefix: normPrefix,
+        };
       }
       // Also handle blank Col1 with autofill: "\t53680\t89"
       if (!c0 && /^\d{5}$/.test(c1)) {
@@ -301,11 +295,12 @@ function parseTicketLine(
   if (leadingPrefixMatch) {
     const multStr = leadingPrefixMatch[2] || leadingPrefixMatch[3];
     const mult = parseInt(multStr, 10);
-    if (mult > 0 && mult <= 999) {
+    if (VALID_MULTIPLIERS.has(mult)) {
       activePrefix = `${prefixLetter}${mult}`;
       hasExplicitLeadingPrefix = true;
-      rest = rest.slice(leadingPrefixMatch[0].length).trim();
     }
+    // Always strip the leading prefix/list token so invalid prefixes like M2/M3/M25 are never emitted
+    rest = rest.slice(leadingPrefixMatch[0].length).trim();
   }
 
   const activeMult = parseInt(activePrefix.replace(/\D/g, ''), 10) || 5;
@@ -365,12 +360,12 @@ function parseSingleSegment(
   );
   if (inlinePrefix) {
     const mVal = parseInt(inlinePrefix[2] || inlinePrefix[3], 10);
-    if (mVal > 0 && mVal <= 999) {
+    if (VALID_MULTIPLIERS.has(mVal)) {
       segPrefix = `${prefixLetter}${mVal}`;
       segMult = mVal;
       segHasLeadingPrefix = true;
-      s = s.slice(inlinePrefix[0].length).trim();
     }
+    s = s.slice(inlinePrefix[0].length).trim();
   }
 
   // Find the primary 5-digit number
@@ -469,7 +464,8 @@ export function extractTicketsToTsv(
 ): TicketExtractionResult {
   const prefixLetter: TicketPrefixLetter = options?.prefixLetter || 'M';
   const initMultMatch = (options?.initialPrefix || '').match(/(\d{1,3})/);
-  let currentPrefix = `${prefixLetter}${initMultMatch ? initMultMatch[1] : '5'}`;
+  const initMultVal = initMultMatch ? parseInt(initMultMatch[1], 10) : 5;
+  let currentPrefix = `${prefixLetter}${VALID_MULTIPLIERS.has(initMultVal) ? initMultVal : 5}`;
 
   const rows: ExtractedTicketRow[] = [];
   let skippedLines = 0;

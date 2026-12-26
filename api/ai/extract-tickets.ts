@@ -264,12 +264,13 @@ async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>
 
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `Extract ALL 5-digit lottery ticket rows in exact top-to-bottom order from EVERY part of the image — including BOTH embedded photo cards/bubbles AND chat text messages in WhatsApp screenshots.`,
+    `Extract ALL valid 5-digit lottery ticket rows from EVERY part of the image (including handwritten slips, embedded photo cards, and chat text messages in WhatsApp screenshots).`,
+    `If a slip has 2 or more vertical columns, read the ENTIRE LEFT column top-to-bottom first, then the ENTIRE RIGHT column top-to-bottom. Skip heavily scribbled or crossed-out entries; if a multiplier is crossed out and rewritten, use the rewritten value.`,
     `Output ONLY raw 3-column TSV lines: Col1<TAB>Col2<TAB>Col3. No markdown, no notes, no headers.`,
-    `Col1: "${prefixLetter}" + multiplier (${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20/${prefixLetter}25/${prefixLetter}50). Convert E5/D5/M5/M/5/5=/5)/5sm/5sem -> ${prefixLetter}5; 10=/10)/10//10.Sm=/10sm=/10sem=/10same=/10m= -> ${prefixLetter}10 (leading number 10 is the multiplier, cursive "Sm"/"sem" means "same", NEVER misread "10.Sm" as 5!). For "53680=10" -> ${prefixLetter}10. If omitted, autofill previous row's prefix (default ${initialPrefix}). Cross-check multiplier against any written range/total (e.g. 33553-59 = 70 pis means 7 tickets * 10 = 70, so prefix MUST be ${prefixLetter}10).`,
-    `Col2: exact 5-digit number after any symbol (-,/,=, ),space).`,
-    `Col3: range end suffix ONLY (53680-89 -> 89, 5=65985=89 -> 89, M10-41960-69=100 -> 69, 10/78282/83=20 -> 83, 55454-455=10 -> 455, 13400 to 13409 =50 -> 09, 95200-19-50 -> 19). Leave Col3 EMPTY for single tickets or quantities (-5,-10,=10).`,
-    `Exclude totals (=50ps,=50,=70pis,=100,Total=110pis,/5,/10,BOX,BOOK,bottom totals like 185/105), dates, times, names, "Forwarded", headers.`,
+    `STRICT Col1 RULE: ONLY "${prefixLetter}5", "${prefixLetter}10", "${prefixLetter}15", or "${prefixLetter}20" are allowed! NEVER output ${prefixLetter}1, ${prefixLetter}2, ${prefixLetter}3, ${prefixLetter}4, ${prefixLetter}25, ${prefixLetter}30, ${prefixLetter}50, ${prefixLetter}100, or any other prefix — even if a stray/unclear number like 2, 3, or 25 appears in the photo or text. Read handwritten multiplier digits carefully: distinguish "20-"/"20=" (${prefixLetter}20) from "10-"/"10=" (${prefixLetter}10), "15-" (${prefixLetter}15), and "5-" (${prefixLetter}5). Shorthand like "M/5", "E5", "5)", "5sm" -> ${prefixLetter}5; "10.Sm=", "10sem=", "10same=", "10m=" -> ${prefixLetter}10 (cursive "Sm"/"sem" means "same", keep leading 10); "20.Sm=", "20m=", "20-" -> ${prefixLetter}20. For trailing multiplier like "53680=10" -> ${prefixLetter}10, "53680=20" -> ${prefixLetter}20. If a row omits its multiplier or has an invalid number, autofill the previous valid row's prefix (default ${initialPrefix}). Cross-check against any written range/total (e.g. 33553-59 = 70 pis means 7 * 10 = 70 -> ${prefixLetter}10).`,
+    `Col2: exact 5-digit ticket number after any symbol (-, /, =, ), space).`,
+    `Col3: range end suffix ONLY (53680-89 -> 89, 5=65985=89 -> 89, M10-41960-69=100 -> 69, 10/78282/83=20 -> 83, 55454-455=10 -> 455, 13400 to 13409 =50 -> 09, 95200-19-50 -> 19). Leave Col3 EMPTY for single tickets or quantities (-5, -10, =10, =20).`,
+    `Exclude totals (=50ps, =50, =70pis, =100, Total=110pis, /5, /10, BOX, BOOK, bottom totals), dates (e.g. 26/12), times (1PM/6PM/8PM), names, "Forwarded", headers.`,
   ].join('\n');
 }
 
@@ -380,7 +381,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   const rawInitPrefix =
     typeof body.initialPrefix === 'string' ? body.initialPrefix.trim().toUpperCase() : '';
   const initMultMatch = rawInitPrefix.match(/(\d{1,3})/);
-  const initialPrefix = `${prefixLetter}${initMultMatch ? initMultMatch[1] : '5'}`;
+  const initMultVal = initMultMatch ? parseInt(initMultMatch[1], 10) : 5;
+  const safeInitMult = initMultVal === 5 || initMultVal === 10 || initMultVal === 15 || initMultVal === 20 ? initMultVal : 5;
+  const initialPrefix = `${prefixLetter}${safeInitMult}`;
 
   const ai = getGenAiClient();
   if (!ai) {
@@ -413,10 +416,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     name: 'gemini-3.5-flash-lite' | 'gemini-helium';
     stream: boolean;
     timeoutMs: number;
+    thinkingLevel?: 'minimal' | 'low';
   }> = [
-    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 18_000 },
-    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 20_000 },
-    { name: 'gemini-helium', stream: false, timeoutMs: 28_000 },
+    { name: 'gemini-helium', stream: true, timeoutMs: 22_000, thinkingLevel: 'minimal' },
+    { name: 'gemini-helium', stream: false, timeoutMs: 24_000, thinkingLevel: 'low' },
+    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 14_000 },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;
@@ -476,8 +480,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             store: false,
             stream: true,
             system_instruction: systemInstruction,
-            generation_config:
-              plan.name === 'gemini-helium' ? { thinking_level: 'minimal' } : undefined,
+            generation_config: plan.thinkingLevel
+              ? { thinking_level: plan.thinkingLevel }
+              : undefined,
             input: inputBlocks,
           }),
           plan.timeoutMs
@@ -532,15 +537,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           model: plan.name,
           store: false,
           system_instruction: systemInstruction,
-          generation_config:
-            plan.name === 'gemini-helium' ? { thinking_level: 'minimal' } : undefined,
+          generation_config: plan.thinkingLevel
+            ? { thinking_level: plan.thinkingLevel }
+            : undefined,
           input: inputBlocks,
         }),
         plan.timeoutMs
       );
 
       const text = typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
-      if (text || plan.name === 'gemini-helium') {
+      if (text || plan.name === 'gemini-3.5-flash-lite') {
         sendJson(res, 200, { ok: true, text });
         return;
       }
