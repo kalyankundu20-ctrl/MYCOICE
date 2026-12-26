@@ -5648,11 +5648,16 @@ export const SessionSheetView = memo(function SessionSheetView({
           availableNames={availableNames}
           readOnly={readOnly}
           authContext={aiScannerAuth}
+          existingSheetRows={computation.rows}
           onAddEntriesToSheet={(entries) => {
             if (readOnly || entries.length === 0) return;
             const targetId =
               selectedRowIds.size === 1 ? Array.from(selectedRowIds)[0] : undefined;
             commitParsedEntriesWithDupGuard(entries, targetId, false);
+          }}
+          onDeleteRowsFromSheet={(rowIds) => {
+            if (readOnly || rowIds.length === 0) return;
+            onDeleteRows(rowIds);
           }}
         />
       )}
