@@ -1927,7 +1927,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   }
   inputBlocks.push({
     type: 'text',
-    text: `Extract all valid ticket rows in exact photo sequence as raw 3-column TSV (${prefixLetter}5\\t53680\\t89).`,
+    text: `Extract ONLY dark, normal left-to-right front-side ticket rows as raw TSV (${prefixLetter}5\\t53680\\t89). IGNORE faint, gray, or backwards mirror-reversed bleed-through ink from the back of the paper, and skip crossed-out lines. Append <TAB>TotalQty on range lines showing a total.`,
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
@@ -2005,95 +2005,121 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   };
 
   for (const plan of modelPlan) {
-    try {
-      if (plan.stream) {
-        const stream = await withTimeout(
+    let useDeterministic = true;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const generationConfig = useDeterministic
+        ? {
+            temperature: 0,
+            seed: 42,
+            ...(plan.thinkingLevel ? { thinking_level: plan.thinkingLevel } : {}),
+          }
+        : plan.thinkingLevel
+          ? { thinking_level: plan.thinkingLevel }
+          : undefined;
+      try {
+        if (plan.stream) {
+          const stream = await withTimeout(
+            ai.interactions.create({
+              model: plan.name,
+              store: false,
+              stream: true,
+              system_instruction: systemInstruction,
+              generation_config: generationConfig,
+              input: inputBlocks,
+            }),
+            plan.timeoutMs
+          );
+
+          let emittedChars = 0;
+          let completedFallbackText = '';
+
+          for await (const rawEvent of stream) {
+            if (!rawEvent || typeof rawEvent !== 'object') continue;
+            const evObj = rawEvent as unknown as Record<string, unknown>;
+            if (evObj.event_type === 'error') {
+              const errInfo = evObj.error as { message?: unknown; code?: unknown } | undefined;
+              const streamErr = new Error(
+                typeof errInfo?.message === 'string' ? errInfo.message : 'STREAM_EVENT_ERROR'
+              ) as Error & { code?: unknown };
+              if (errInfo?.code !== undefined) streamErr.code = errInfo.code;
+              throw streamErr;
+            }
+
+            const deltaText = extractDeltaText(evObj);
+            if (deltaText) {
+              if (!streamStarted) {
+                streamStarted = true;
+                res.status(200);
+                res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                res.setHeader('Cache-Control', 'no-cache, no-transform');
+                res.setHeader('X-Accel-Buffering', 'no');
+                res.flushHeaders?.();
+              }
+              res.write(deltaText);
+              emittedChars += deltaText.length;
+            } else if (emittedChars === 0) {
+              const snap = extractCompletedText(evObj);
+              if (snap) completedFallbackText = snap;
+            }
+          }
+
+          if (streamStarted) {
+            res.end();
+            return;
+          }
+          if (completedFallbackText.trim()) {
+            res.json({ ok: true, text: completedFallbackText.trim() });
+            return;
+          }
+          break;
+        }
+
+        const interaction = await withTimeout(
           ai.interactions.create({
             model: plan.name,
             store: false,
-            stream: true,
             system_instruction: systemInstruction,
-            generation_config: plan.thinkingLevel
-              ? { thinking_level: plan.thinkingLevel }
-              : undefined,
+            generation_config: generationConfig,
             input: inputBlocks,
           }),
           plan.timeoutMs
         );
 
-        let emittedChars = 0;
-        let completedFallbackText = '';
-
-        for await (const rawEvent of stream) {
-          if (!rawEvent || typeof rawEvent !== 'object') continue;
-          const evObj = rawEvent as unknown as Record<string, unknown>;
-          if (evObj.event_type === 'error') {
-            const errInfo = evObj.error as { message?: unknown; code?: unknown } | undefined;
-            const streamErr = new Error(
-              typeof errInfo?.message === 'string' ? errInfo.message : 'STREAM_EVENT_ERROR'
-            ) as Error & { code?: unknown };
-            if (errInfo?.code !== undefined) streamErr.code = errInfo.code;
-            throw streamErr;
-          }
-
-          const deltaText = extractDeltaText(evObj);
-          if (deltaText) {
-            if (!streamStarted) {
-              streamStarted = true;
-              res.status(200);
-              res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-              res.setHeader('Cache-Control', 'no-cache, no-transform');
-              res.setHeader('X-Accel-Buffering', 'no');
-              res.flushHeaders?.();
-            }
-            res.write(deltaText);
-            emittedChars += deltaText.length;
-          } else if (emittedChars === 0) {
-            const snap = extractCompletedText(evObj);
-            if (snap) completedFallbackText = snap;
-          }
+        const text = typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
+        if (text || plan.name === 'gemini-helium') {
+          res.json({ ok: true, text });
+          return;
         }
-
+        break;
+      } catch (err: unknown) {
         if (streamStarted) {
           res.end();
           return;
         }
-        if (completedFallbackText.trim()) {
-          res.json({ ok: true, text: completedFallbackText.trim() });
-          return;
+        lastError = err;
+        const errMsg = err instanceof Error ? err.message : '';
+        const errBody =
+          typeof (err as { body?: unknown } | null)?.body === 'string'
+            ? (err as { body: string }).body
+            : '';
+        lastStatus = /MODEL_TIMEOUT/i.test(errMsg) ? 504 : getHttpStatusFromGenAiError(err);
+        if (
+          useDeterministic &&
+          attempt === 0 &&
+          lastStatus === 400 &&
+          /temperature|seed/i.test(errMsg + ' ' + errBody)
+        ) {
+          useDeterministic = false;
+          continue;
         }
-        continue;
-      }
-
-      const interaction = await withTimeout(
-        ai.interactions.create({
-          model: plan.name,
-          store: false,
-          system_instruction: systemInstruction,
-          generation_config: plan.thinkingLevel
-            ? { thinking_level: plan.thinkingLevel }
-            : undefined,
-          input: inputBlocks,
-        }),
-        plan.timeoutMs
-      );
-
-      const text = typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
-      if (text || plan.name === 'gemini-helium') {
-        res.json({ ok: true, text });
-        return;
-      }
-    } catch (err: unknown) {
-      if (streamStarted) {
-        res.end();
-        return;
-      }
-      lastError = err;
-      const errMsg = err instanceof Error ? err.message : '';
-      lastStatus = /MODEL_TIMEOUT/i.test(errMsg) ? 504 : getHttpStatusFromGenAiError(err);
-      if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
+        if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
+          break;
+        }
         break;
       }
+    }
+    if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
+      break;
     }
   }
 
