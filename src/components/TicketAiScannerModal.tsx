@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  Camera,
   Check,
   ChevronDown,
   ClipboardPaste,
@@ -18,6 +19,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ChangeEvent,
   type ClipboardEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -98,6 +100,7 @@ export function TicketAiScannerModal({
   const [copied, setCopied] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photosRef = useRef<QueuedPhoto[]>([]);
   photosRef.current = photos;
 
@@ -279,6 +282,17 @@ export function TicketAiScannerModal({
     },
     [runPhotoScan]
   );
+
+  const handleGalleryFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const selected = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (selected.length === 0) return;
+    AppSounds.tap();
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    enqueuePhotoFiles(selected, true);
+  };
 
   const handleRemovePhoto = (photoId: string) => {
     AppSounds.tap();
@@ -584,17 +598,42 @@ export function TicketAiScannerModal({
             )}
           </div>
 
-          {/* Unified Instant Text + Copied Photos Paste Box */}
-          <textarea
-            value={rawTextInput}
-            onChange={(e) => {
-              setRawTextInput(e.target.value);
-              if (errorMsg && !photos.length) setErrorMsg(null);
-            }}
-            rows={4}
-            placeholder={'Photos/Gallery se Copy Photos karke ya WhatsApp text copy karke yahan direct Paste karein (up to 50 photos)...'}
-            className="w-full px-3 py-2 text-xs font-mono-tabular rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          />
+          {/* Unified Instant Text + Copied Photos Paste Box + Direct Gallery Camera Icon */}
+          <div className="relative">
+            <input
+              ref={fileInputRef}
+              id="kk-ai-scanner-gallery-input"
+              type="file"
+              accept="image/*"
+              multiple
+              disabled={scanning}
+              onChange={handleGalleryFileChange}
+              className="hidden"
+            />
+            <textarea
+              value={rawTextInput}
+              onChange={(e) => {
+                setRawTextInput(e.target.value);
+                if (errorMsg && !photos.length) setErrorMsg(null);
+              }}
+              rows={4}
+              placeholder={'WhatsApp text ya copied photos yahan Paste karein — ya camera icon se direct Gallery se 1–50 photos add karein...'}
+              className="w-full pl-3 pr-12 py-2 text-xs font-mono-tabular rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+            <label
+              htmlFor="kk-ai-scanner-gallery-input"
+              onClick={() => AppSounds.tap()}
+              title="Gallery se 1–50 photos direct add karein"
+              aria-label="Add photos from gallery"
+              className={`absolute right-2.5 bottom-2.5 w-8 h-8 rounded-xl border flex items-center justify-center shadow-xs transition-colors ${
+                scanning
+                  ? 'pointer-events-none opacity-40 bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-400'
+                  : 'cursor-pointer bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-teal-950/50 border-slate-200 dark:border-slate-600 text-indigo-600 dark:text-teal-300'
+              }`}
+            >
+              <Camera className="w-4 h-4" />
+            </label>
+          </div>
 
           {/* Attached Photos Strip (Sequence #1..#50) */}
           {photos.length > 0 && (
