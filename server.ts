@@ -2143,6 +2143,298 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   res.status(lastStatus).json({ error: message });
 });
 
+function buildWinningResultSystemInstruction(): string {
+  return [
+    `You are an exact, zero-hallucination OCR engine extracting OFFICIAL winning numbers (1st, 2nd, 3rd, 4th, and 5th Prize) from lottery result chart photo(s).`,
+    `ZERO GUESSING RULE: ONLY transcribe digits that are clearly visible in the image(s). NEVER invent, guess, extrapolate, or fill in numbers from memory. Do NOT skip any row or column. Every single digit matters for financial payouts.`,
+    `If 2 zoomed images are provided from a single chart: the FIRST image is the zoomed TOP half (1st, 2nd, 3rd, 4th prizes) and the SECOND image is the zoomed BOTTOM half (5th prize 10x10 table). Read each rank from its sharpest zoomed crop and ignore duplicate overlap in the middle.`,
+    `CRITICAL OUTPUT FORMAT — Output ONLY plain vertical text with ZERO blank lines, NO markdown fences (\`\`\`), NO explanations, NO extra text, NO brackets, NO [span]/[cite] tags:`,
+    `1st`,
+    `<exact 5-digit main winning number ONLY — STRIP series/prefix letters like 56E>`,
+    `2nd`,
+    `<exact 10 five-digit numbers, one per line, preserve leading zeros>`,
+    `3rd`,
+    `<exact 10 four-digit numbers, one per line, preserve leading zeros>`,
+    `4th`,
+    `<exact 10 four-digit numbers, one per line, preserve leading zeros>`,
+    `5th`,
+    `<exact 100 four-digit numbers from the bottom 5th Prize table, one per line, preserve leading zeros>`,
+    `STRICT DIGIT-ACCURACY RULES:`,
+    `- 1st Prize: ONLY the main 5-digit number (e.g. "56E 42401" -> "42401"). STRIP series letters, never duplicate the Consolation Prize line.`,
+    `- 2nd, 3rd, 4th Prize: Read row-by-row left-to-right (standard chart has 10 numbers each: 2 rows x 5 columns). Preserve leading zeros (e.g. 05172, 0662).`,
+    `- 5th Prize: Read ALL 100 four-digit numbers from the 10-column x 10-row grid carefully, COLUMN-BY-COLUMN from left to right (top-to-bottom within each column: col 1 rows 1–10, col 2 rows 1–10, ..., col 10 rows 1–10). Count 10 numbers per column so nothing is skipped or duplicated.`,
+    `- Check every tricky printed digit carefully: 0 vs 8 vs 6 vs 9 vs 3 vs 5, and 1 vs 7, and 4 vs 9. Remember official Dear Lottery 2nd/3rd/4th/5th lists are printed in strictly ascending numeric order — if a digit you read breaks ascending order, re-examine that exact pixel in the image before writing it.`,
+    `- IGNORE ALL middle promotional ads, previous winner banners (e.g. "DEAR CROREPATIS", old draw dates, seller photos, old ticket numbers like "42K 84075"), draw dates, draw numbers, MRP, GST, seller names, and prize rupee amounts.`,
+    `- Put ZERO blank lines between headings or numbers.`,
+  ].join('\n');
+}
+
+app.post('/api/ai/extract-winning', async (req: Request, res: Response) => {
+  const user = await verifyFirebaseIdToken(extractBearerToken(req));
+  if (!user) {
+    res.status(401).json({ error: 'UNAUTHENTICATED' });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const agencyId = sanitizeId(body.agencyId, DEFAULT_AGENCY_ID);
+  const bucket = getOrCreateBucket(agencyId);
+  if (!isAuthorizedAdmin(user, bucket)) {
+    res.status(403).json({ error: 'ADMIN_ONLY' });
+    return;
+  }
+
+  const rawImages = Array.isArray(body.images) ? body.images : [];
+  if (rawImages.length === 0 || rawImages.length > 4) {
+    res.status(400).json({ error: 'Provide between 1 and 4 result chart photos.' });
+    return;
+  }
+
+  const validatedImages: Array<{ mimeType: string; data: string }> = [];
+  for (let i = 0; i < rawImages.length; i++) {
+    const item = rawImages[i];
+    if (!item || typeof item !== 'object') {
+      res.status(400).json({ error: `Invalid image item at index ${i}.` });
+      return;
+    }
+    const obj = item as Record<string, unknown>;
+    const mimeType = typeof obj.mimeType === 'string' ? obj.mimeType.trim().toLowerCase() : '';
+    const data = typeof obj.data === 'string' ? obj.data.trim() : '';
+    if (!ALLOWED_AI_IMAGE_MIMES.has(mimeType)) {
+      res.status(400).json({ error: `Unsupported image type at index ${i}.` });
+      return;
+    }
+    if (!data || data.length > 4_000_000 || !/^[A-Za-z0-9+/=\s]+$/.test(data)) {
+      res.status(400).json({ error: `Invalid or oversized image payload at index ${i}.` });
+      return;
+    }
+    validatedImages.push({ mimeType, data });
+  }
+
+  const ai = getGenAiClient();
+  if (!ai) {
+    res.status(503).json({ error: 'AI_SERVICE_NOT_CONFIGURED' });
+    return;
+  }
+
+  const inputBlocks: Array<
+    { type: 'image'; mime_type: string; data: string } | { type: 'text'; text: string }
+  > = validatedImages.map((img) => ({
+    type: 'image',
+    mime_type: img.mimeType,
+    data: img.data,
+  }));
+  inputBlocks.push({
+    type: 'text',
+    text: 'Transcribe ONLY exact clearly visible winning numbers — ZERO guessing or invented numbers. 1st (main 5-digit number ONLY, no series letters), 2nd (10 five-digit numbers), 3rd (10 four-digit numbers), 4th (10 four-digit numbers), and 5th (ALL 100 four-digit numbers read column-by-column left to right, 10 per column). Re-check any digit that breaks ascending order (0/8/6/9/3/5). Ignore middle promotional ads/previous winners. Output ONLY headings 1st/2nd/3rd/4th/5th and numbers, one per line, zero blank lines, no markdown or brackets.',
+  });
+
+  const systemInstruction = buildWinningResultSystemInstruction();
+  const modelPlan: Array<{
+    name: 'gemini-3.5-flash-lite' | 'gemini-helium';
+    stream: boolean;
+    timeoutMs: number;
+    thinkingLevel?: 'minimal' | 'low';
+  }> = [
+    { name: 'gemini-helium', stream: true, timeoutMs: 28_000, thinkingLevel: 'low' },
+    { name: 'gemini-helium', stream: false, timeoutMs: 24_000, thinkingLevel: 'minimal' },
+    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 14_000 },
+  ];
+
+  let lastStatus = 500;
+  let lastError: unknown = null;
+  let streamStarted = false;
+
+  const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`MODEL_TIMEOUT_${timeoutMs}`)), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  const extractDeltaText = (evObj: Record<string, unknown>): string => {
+    const evType = typeof evObj.event_type === 'string' ? evObj.event_type : '';
+    if (evType === 'step.delta' || evType === 'content.delta') {
+      const delta = evObj.delta as Record<string, unknown> | undefined;
+      if (delta && typeof delta === 'object' && delta.type === 'text' && typeof delta.text === 'string') {
+        return delta.text;
+      }
+    }
+    return '';
+  };
+
+  const extractCompletedText = (evObj: Record<string, unknown>): string => {
+    const evType = typeof evObj.event_type === 'string' ? evObj.event_type : '';
+    if (evType !== 'interaction.completed' && evType !== 'interaction.complete') return '';
+    const inter = evObj.interaction as Record<string, unknown> | undefined;
+    if (!inter || typeof inter !== 'object') return '';
+    if (typeof inter.output_text === 'string' && inter.output_text.trim()) {
+      return inter.output_text;
+    }
+    const parts: string[] = [];
+    if (Array.isArray(inter.steps)) {
+      for (const s of inter.steps) {
+        if (!s || typeof s !== 'object') continue;
+        const stepObj = s as Record<string, unknown>;
+        if (stepObj.type === 'model_output' && Array.isArray(stepObj.content)) {
+          for (const c of stepObj.content) {
+            if (c && typeof c === 'object' && (c as Record<string, unknown>).type === 'text') {
+              const t = (c as Record<string, unknown>).text;
+              if (typeof t === 'string') parts.push(t);
+            }
+          }
+        }
+      }
+    }
+    return parts.join('');
+  };
+
+  for (const plan of modelPlan) {
+    let useDeterministic = true;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const generationConfig = useDeterministic
+        ? {
+            temperature: 0,
+            seed: 42,
+            ...(plan.thinkingLevel ? { thinking_level: plan.thinkingLevel } : {}),
+          }
+        : plan.thinkingLevel
+          ? { thinking_level: plan.thinkingLevel }
+          : undefined;
+      try {
+        if (plan.stream) {
+          const stream = await withTimeout(
+            ai.interactions.create({
+              model: plan.name,
+              store: false,
+              stream: true,
+              system_instruction: systemInstruction,
+              generation_config: generationConfig,
+              input: inputBlocks,
+            }),
+            plan.timeoutMs
+          );
+
+          let emittedChars = 0;
+          let completedFallbackText = '';
+
+          for await (const rawEvent of stream) {
+            if (!rawEvent || typeof rawEvent !== 'object') continue;
+            const evObj = rawEvent as unknown as Record<string, unknown>;
+            if (evObj.event_type === 'error') {
+              const errInfo = evObj.error as { message?: unknown; code?: unknown } | undefined;
+              const streamErr = new Error(
+                typeof errInfo?.message === 'string' ? errInfo.message : 'STREAM_EVENT_ERROR'
+              ) as Error & { code?: unknown };
+              if (errInfo?.code !== undefined) streamErr.code = errInfo.code;
+              throw streamErr;
+            }
+
+            const deltaText = extractDeltaText(evObj);
+            if (deltaText) {
+              if (!streamStarted) {
+                streamStarted = true;
+                res.status(200);
+                res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                res.setHeader('Cache-Control', 'no-cache, no-transform');
+                res.setHeader('X-Accel-Buffering', 'no');
+                res.flushHeaders?.();
+              }
+              res.write(deltaText);
+              emittedChars += deltaText.length;
+            } else if (emittedChars === 0) {
+              const snap = extractCompletedText(evObj);
+              if (snap) completedFallbackText = snap;
+            }
+          }
+
+          if (streamStarted) {
+            res.end();
+            return;
+          }
+          if (completedFallbackText.trim()) {
+            res.json({ ok: true, text: completedFallbackText.trim() });
+            return;
+          }
+          break;
+        }
+
+        const interaction = await withTimeout(
+          ai.interactions.create({
+            model: plan.name,
+            store: false,
+            system_instruction: systemInstruction,
+            generation_config: generationConfig,
+            input: inputBlocks,
+          }),
+          plan.timeoutMs
+        );
+
+        const text = typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
+        if (text || plan.name === 'gemini-helium') {
+          res.json({ ok: true, text });
+          return;
+        }
+        break;
+      } catch (err: unknown) {
+        if (streamStarted) {
+          res.end();
+          return;
+        }
+        lastError = err;
+        const errMsg = err instanceof Error ? err.message : '';
+        const errBody =
+          typeof (err as { body?: unknown } | null)?.body === 'string'
+            ? (err as { body: string }).body
+            : '';
+        lastStatus = /MODEL_TIMEOUT/i.test(errMsg) ? 504 : getHttpStatusFromGenAiError(err);
+        if (
+          useDeterministic &&
+          attempt === 0 &&
+          lastStatus === 400 &&
+          /temperature|seed/i.test(errMsg + ' ' + errBody)
+        ) {
+          useDeterministic = false;
+          continue;
+        }
+        if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
+          break;
+        }
+        break;
+      }
+    }
+    if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
+      break;
+    }
+  }
+
+  const errObj = lastError as { body?: unknown; message?: unknown } | null;
+  const bodyStr = typeof errObj?.body === 'string' ? errObj.body : '';
+  let message =
+    lastError instanceof Error && lastError.message
+      ? lastError.message.slice(0, 220)
+      : 'AI winning result extraction failed.';
+  if (lastStatus === 402 || /prepayment credits|billing/i.test(bodyStr + message)) {
+    message =
+      'GEMINI_API_KEY wale project par prepaid credits khatam hain (402). aistudio.google.com/apikey se bina billing wala Free Tier API key set karein.';
+  } else if (
+    lastStatus === 401 ||
+    /ACCOUNT_STATE_INVALID|API_KEY_INVALID|UNAUTHENTICATED/i.test(bodyStr + message)
+  ) {
+    message =
+      'GEMINI_API_KEY invalid ya disabled hai (401). aistudio.google.com/apikey se nayi Free Tier API key set karein.';
+  }
+  console.error(`[KK AI Winning Extract] status=${lastStatus} error=${message}`);
+  res.status(lastStatus).json({ error: message });
+});
+
 // ---------------------------------------------------------------------------
 // HTTP + WebSocket Server Bootstrap (Vite dev middleware or Production dist)
 // ---------------------------------------------------------------------------

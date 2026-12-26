@@ -11766,6 +11766,9 @@ export default function App() {
           onChangeWinningRaw={handleChangeWinningRaw}
           onClearAllWinning={handleClearAllWinning}
           onOpenPrizeList={() => setActiveTab('Prize List')}
+          aiScannerAuth={{
+            agencyId: cloudSession.kind === 'admin' ? cloudSession.agencyId : 'kk-main',
+          }}
         />
       )}
 

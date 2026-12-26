@@ -7,6 +7,7 @@ import {
   Hash,
   Layers,
   Plus,
+  Sparkles,
   Trash2,
   Trophy,
   X,
@@ -16,6 +17,8 @@ import { useRef, useState } from 'react';
 import { formatINR, SESSIONS } from '../engine/calculations';
 import { ParsedWinningNumber, SessionId, WinningRawBySession } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
+import { formatWinningResultCleanBlock } from '../utils/winningResultFormatter';
+import { WinningResultAiModal } from './WinningResultAiModal';
 
 interface WinningNumberViewProps {
   winningRaw: WinningRawBySession;
@@ -25,6 +28,7 @@ interface WinningNumberViewProps {
   onChangeWinningRaw: (sessionId: SessionId, value: string) => void;
   onClearAllWinning: () => void;
   onOpenPrizeList: () => void;
+  aiScannerAuth?: { agencyId: string };
 }
 
 const RANK_ORDER = ['1st', '2nd', '3rd', '4th', '5th'] as const;
@@ -136,6 +140,7 @@ interface SessionCardProps {
   rawValue: string;
   parsedList: ParsedWinningNumber[];
   onChangeRaw: (value: string) => void;
+  onOpenAiScanner: (sessionId: SessionId) => void;
 }
 
 function SessionResultCard({
@@ -143,6 +148,7 @@ function SessionResultCard({
   rawValue,
   parsedList,
   onChangeRaw,
+  onOpenAiScanner,
 }: SessionCardProps) {
   const [rankInputs, setRankInputs] = useState<Record<RankKey, string>>({
     '1st': '',
@@ -171,7 +177,8 @@ function SessionResultCard({
     try {
       const text = await navigator.clipboard.readText();
       if (text && text.trim()) {
-        onChangeRaw(text.trim());
+        const cleaned = formatWinningResultCleanBlock(text.trim()).cleanBlock;
+        onChangeRaw(cleaned || text.trim());
         AppSounds.success();
         triggerPastedFeedback();
         return;
@@ -246,6 +253,18 @@ function SessionResultCard({
         </div>
 
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              AppSounds.tap();
+              onOpenAiScanner(sessionId);
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-xl text-white bg-gradient-to-r from-indigo-600 to-teal-600 hover:from-indigo-700 hover:to-teal-700 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Sparkles className="w-3 h-3" />
+            <span>Photo / AI</span>
+          </button>
+
           <button
             type="button"
             onClick={() => void handleClipboardPaste()}
@@ -493,9 +512,11 @@ export function WinningNumberView({
   onChangeWinningRaw,
   onClearAllWinning,
   onOpenPrizeList,
+  aiScannerAuth = { agencyId: 'kk-main' },
 }: WinningNumberViewProps) {
   const [activeMobileSession, setActiveMobileSession] = useState<SessionId>('1PM');
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [aiModalSession, setAiModalSession] = useState<SessionId | null>(null);
 
   const totalNumbersEntered = SESSIONS.reduce(
     (sum, s) => sum + (parsedWinning[s]?.length || 0),
@@ -628,6 +649,7 @@ export function WinningNumberView({
           rawValue={winningRaw[activeMobileSession]}
           parsedList={parsedWinning[activeMobileSession] || []}
           onChangeRaw={(val) => onChangeWinningRaw(activeMobileSession, val)}
+          onOpenAiScanner={(sid) => setAiModalSession(sid)}
         />
       </div>
 
@@ -640,9 +662,21 @@ export function WinningNumberView({
             rawValue={winningRaw[sessionId]}
             parsedList={parsedWinning[sessionId] || []}
             onChangeRaw={(val) => onChangeWinningRaw(sessionId, val)}
+            onOpenAiScanner={(sid) => setAiModalSession(sid)}
           />
         ))}
       </div>
+
+      {aiModalSession && (
+        <WinningResultAiModal
+          open={true}
+          onClose={() => setAiModalSession(null)}
+          sessionId={aiModalSession}
+          authContext={aiScannerAuth}
+          initialBlock={winningRaw[aiModalSession] || ''}
+          onApplyResult={(cleanBlock) => onChangeWinningRaw(aiModalSession, cleanBlock)}
+        />
+      )}
     </div>
   );
 }
