@@ -332,14 +332,59 @@ export function TicketAiScannerModal({
 
   const handlePasteFromClipboardButton = async () => {
     AppSounds.tap();
+    setErrorMsg(null);
     try {
+      if (typeof navigator.clipboard?.read === 'function') {
+        const clipboardItems = await navigator.clipboard.read();
+        const pastedImages: File[] = [];
+        const textChunks: string[] = [];
+
+        for (const item of clipboardItems) {
+          const imageType = item.types.find((t) => t.startsWith('image/'));
+          if (imageType) {
+            const blob = await item.getType(imageType);
+            const ext = imageType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+            pastedImages.push(
+              new File([blob], `pasted_${Date.now()}_${pastedImages.length + 1}.${ext}`, {
+                type: imageType,
+              })
+            );
+          } else if (item.types.includes('text/plain')) {
+            const blob = await item.getType('text/plain');
+            const txt = await blob.text();
+            if (txt.trim()) textChunks.push(txt);
+          }
+        }
+
+        if (pastedImages.length > 0) {
+          enqueuePhotoFiles(pastedImages, true);
+        }
+        if (textChunks.length > 0) {
+          const joined = textChunks.join('\n');
+          setRawTextInput((prev) => (prev.trim() ? `${prev}\n${joined}` : joined));
+        }
+        if (pastedImages.length > 0 || textChunks.length > 0) {
+          return;
+        }
+      }
+
       const clipText = await navigator.clipboard.readText();
       if (clipText) {
         setRawTextInput((prev) => (prev.trim() ? `${prev}\n${clipText}` : clipText));
-        setErrorMsg(null);
+        return;
       }
+      setErrorMsg('Clipboard khali hai — pehle text ya photo copy karein.');
     } catch {
-      setErrorMsg('Clipboard read blocked — text box me direct paste karein.');
+      try {
+        const clipText = await navigator.clipboard.readText();
+        if (clipText) {
+          setRawTextInput((prev) => (prev.trim() ? `${prev}\n${clipText}` : clipText));
+          return;
+        }
+      } catch {
+        // Ignore fallback failure
+      }
+      setErrorMsg('Box me tap karke Paste dabayein — text aur photo dono direct paste ho jayenge.');
     }
   };
 
@@ -404,7 +449,7 @@ export function TicketAiScannerModal({
                 Instant Text &amp; Photo Extractor
               </h3>
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
-                Paste text ya 1–{MAX_SCANNER_PHOTOS} photos add karein · 3-Col Tab Output
+                Direct text ya photo paste karein (up to {MAX_SCANNER_PHOTOS} photos) · 3-Col Tab Output
               </p>
             </div>
           </div>
@@ -450,7 +495,7 @@ export function TicketAiScannerModal({
           </div>
         </div>
 
-        {/* Hidden multi-photo picker */}
+        {/* Hidden multi-photo gallery picker (triggered via corner camera icon inside text box) */}
         <input
           ref={fileInputRef}
           type="file"
@@ -466,35 +511,19 @@ export function TicketAiScannerModal({
           }}
         />
 
-        {/* Scrollable Body — Single Unified Instant Text + Photo Area */}
+        {/* Scrollable Body — Unified Paste Text / Photo Area */}
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-          {/* Unified Toolbar: Add Photos + Paste Text + Re-Scan + Clear */}
+          {/* Clean Toolbar: Direct Paste (Text + Photo) + Re-Scan + Clear */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                disabled={scanning || photos.length >= MAX_SCANNER_PHOTOS}
-                onClick={() => {
-                  AppSounds.tap();
-                  fileInputRef.current?.click();
-                }}
+                disabled={scanning}
+                onClick={() => void handlePasteFromClipboardButton()}
                 className="h-8 inline-flex items-center gap-1.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 dark:bg-teal-500 dark:hover:bg-teal-600 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shadow-xs"
               >
-                <Camera className="w-3.5 h-3.5" />
-                <span>
-                  {photos.length === 0
-                    ? `Add Photo (0/${MAX_SCANNER_PHOTOS})`
-                    : `Add Photo (${photos.length}/${MAX_SCANNER_PHOTOS})`}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handlePasteFromClipboardButton()}
-                className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-indigo-50 dark:bg-sky-500/15 hover:bg-indigo-100 dark:hover:bg-sky-500/25 text-indigo-700 dark:text-sky-200 border border-indigo-200 dark:border-sky-400/30 text-xs font-bold cursor-pointer"
-              >
                 <ClipboardPaste className="w-3.5 h-3.5" />
-                <span>Paste Text</span>
+                <span>Paste Text / Photo</span>
               </button>
 
               {photos.length > 0 && !scanning && (
@@ -507,7 +536,7 @@ export function TicketAiScannerModal({
                   className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  <span>Re-Scan</span>
+                  <span>Re-Scan ({photos.length})</span>
                 </button>
               )}
 
@@ -539,17 +568,32 @@ export function TicketAiScannerModal({
             )}
           </div>
 
-          {/* Unified Instant Text Input (also accepts Ctrl+V image paste) */}
-          <textarea
-            value={rawTextInput}
-            onChange={(e) => {
-              setRawTextInput(e.target.value);
-              if (errorMsg && !photos.length) setErrorMsg(null);
-            }}
-            rows={4}
-            placeholder={'Yahan WhatsApp text paste karein (instant < 0.1s) ya upar "Add Photo" se 1–50 photos select karein...\nExample:\nE5=41484\nE5=55454-455=10\nBooking: 5=13400 to 13409. =50'}
-            className="w-full px-3 py-2 text-xs font-mono-tabular rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          />
+          {/* Unified Instant Text + Photo Paste Box (with subtle corner gallery icon for 1–50 photos) */}
+          <div className="relative">
+            <textarea
+              value={rawTextInput}
+              onChange={(e) => {
+                setRawTextInput(e.target.value);
+                if (errorMsg && !photos.length) setErrorMsg(null);
+              }}
+              rows={4}
+              placeholder={'Yahan WhatsApp text ya copied photo direct paste karein...\n(Multiple 1–50 photos ke liye neeche camera icon tap karein)'}
+              className="w-full px-3 py-2 pr-11 text-xs font-mono-tabular rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+            <button
+              type="button"
+              disabled={scanning || photos.length >= MAX_SCANNER_PHOTOS}
+              onClick={() => {
+                AppSounds.tap();
+                fileInputRef.current?.click();
+              }}
+              title={`Select up to ${MAX_SCANNER_PHOTOS} photos from gallery`}
+              aria-label="Select photos from gallery"
+              className="absolute right-2 bottom-2.5 w-8 h-8 rounded-xl bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-indigo-600 dark:text-teal-300 flex items-center justify-center shadow-xs cursor-pointer disabled:opacity-40"
+            >
+              <Camera className="w-4 h-4" />
+            </button>
+          </div>
 
           {/* Attached Photos Strip (Sequence #1..#50) */}
           {photos.length > 0 && (

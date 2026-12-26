@@ -1963,10 +1963,19 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
         await new Promise((resolve) => setTimeout(resolve, 650));
         continue;
       }
-      const message =
+      const errObj = err as { body?: unknown; message?: unknown } | null;
+      const bodyStr = typeof errObj?.body === 'string' ? errObj.body : '';
+      let message =
         err instanceof Error && err.message
           ? err.message.slice(0, 220)
           : 'AI photo extraction failed.';
+      if (
+        status === 401 ||
+        /ACCOUNT_STATE_INVALID|API_KEY_INVALID|UNAUTHENTICATED/i.test(bodyStr + message)
+      ) {
+        message =
+          'Gemini API key invalid ya disabled hai (401). Google AI Studio (aistudio.google.com/apikey) se nayi active GEMINI_API_KEY banakar Settings/Vercel Environment Variables me set karein.';
+      }
       console.error(`[KK AI Extract] status=${status} error=${message}`);
       res.status(status).json({ error: message });
       return;
