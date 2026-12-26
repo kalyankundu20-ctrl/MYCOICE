@@ -492,14 +492,13 @@ async function scanPhotosWithAiVision(params: {
 }
 
 /**
- * Scan 1 to 50 photos in exact sequence using either 100% Free Local OCR (default)
- * or AI Vision (for handwritten paper slips when a Free Tier / active GEMINI_API_KEY is configured).
+ * Scan 1 to 50 photos in exact sequence using Gemini Vision (same model as Gemini Helium)
+ * with automatic silent local OCR fallback for typed screenshots if the API key is missing/unconfigured.
  */
 export async function scanPhotosInSequence(params: {
   files: File[];
   prefixLetter: TicketPrefixLetter;
   initialPrefix?: string;
-  engine?: PhotoScanEngine;
   authContext: AiScannerAuthContext;
   signal?: AbortSignal;
   onProgress?: (progress: PhotoBatchProgress) => void;
@@ -514,21 +513,38 @@ export async function scanPhotosInSequence(params: {
     return { rows: [], tsv: '', failedBatches: 0, errors: [] };
   }
   const initialPrefix = params.initialPrefix || `${params.prefixLetter}5`;
-  if (params.engine === 'ai') {
-    return scanPhotosWithAiVision({
-      files: limitedFiles,
-      prefixLetter: params.prefixLetter,
-      initialPrefix,
-      authContext: params.authContext,
-      signal: params.signal,
-      onProgress: params.onProgress,
-    });
-  }
-  return scanPhotosWithLocalOcr({
+
+  // Primary: Fast Gemini Vision AI (handles handwritten slips & typed screenshots identically to Gemini Helium)
+  const aiResult = await scanPhotosWithAiVision({
     files: limitedFiles,
     prefixLetter: params.prefixLetter,
     initialPrefix,
+    authContext: params.authContext,
     signal: params.signal,
     onProgress: params.onProgress,
   });
+
+  if (params.signal?.aborted) return aiResult;
+
+  // If AI succeeded or extracted rows, return immediately
+  if (aiResult.rows.length > 0 || aiResult.errors.length === 0) {
+    return aiResult;
+  }
+
+  // If AI failed due to missing/unconfigured/depleted key, silently try local OCR for typed screenshots
+  const firstErr = aiResult.errors[0] || '';
+  if (/401|402|405|503|NOT_CONFIGURED|billing|credits|API key/i.test(firstErr)) {
+    const localResult = await scanPhotosWithLocalOcr({
+      files: limitedFiles,
+      prefixLetter: params.prefixLetter,
+      initialPrefix,
+      signal: params.signal,
+      onProgress: params.onProgress,
+    });
+    if (localResult.rows.length > 0) {
+      return localResult;
+    }
+  }
+
+  return aiResult;
 }

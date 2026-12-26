@@ -5,7 +5,6 @@ import {
   ChevronDown,
   ClipboardPaste,
   Copy,
-  ExternalLink,
   Loader2,
   Plus,
   RefreshCw,
@@ -27,10 +26,8 @@ import { computeRowQtyAndRange, formatINR } from '../engine/calculations';
 import {
   MAX_SCANNER_PHOTOS,
   scanPhotosInSequence,
-  warmLocalOcrWorker,
   type AiScannerAuthContext,
   type PhotoBatchProgress,
-  type PhotoScanEngine,
 } from '../services/aiTicketScanner';
 import type { SessionId, TicketEntryRow } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
@@ -61,26 +58,6 @@ function getSessionPrefixLetter(sessionId: SessionId): TicketPrefixLetter {
   return 'M';
 }
 
-function buildGeminiRulesPrompt(prefixLetter: TicketPrefixLetter): string {
-  return [
-    '1. Column Structure (3 Columns + Tab Separation)',
-    'Data hamesha 3 columns mein hoga aur columns ke beech mein Tab (Space nahi) ka use hoga taaki Excel/Google Sheets mein direct paste ho sake:',
-    `Column 1 (Prefix): Hamesha ${prefixLetter} format mein hoga (jaise ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, ${prefixLetter}20). Agar 53680=10 jaisa format ho, toh prefix ${prefixLetter}10 banega.`,
-    'Column 2 (5-Digit Number): Kisi bhi symbol (-, /, =, _to ya space) ke baad wala poora 5-digit number yahan aayega.',
-    'Column 3 (Valid Range / Empty): Agar dash ke baad range di ho (jaise 53680-89), toh aakhri hissa (89) yahan aayega. Agar sirf quantity ho (jaise -5 ya -10) ya koi range na ho, toh yeh column bilkul khali rahega.',
-    '2. Autofill & Line Logic',
-    'Agar kisi line par naya prefix alag se likha hai, toh wahi maana jayega.',
-    'Agar koi prefix nahi likha hai, toh theek upar wale item ka prefix autofill ho jayega.',
-    '3. Exclusions (Kya nahi chahiye)',
-    '=50ps jaisi total quantity, ya /5, /10, BOX, BOOK jaisi total lines ko bilkul exclude kar dena hai.',
-    '4. Sequence & Verification',
-    'Images ko pehli se aakhri photo tak ke sequence mein process karein taaki order maintain rahe aur koi line na chute.',
-    '5. Clean Code Block Format',
-    'Pura output sirf ek single code block (```text) ke andar hona chahiye.',
-    'Code block ke andar koi bhi extra text, explanation, metadata tags ([span], [cite]), ya brackets nahi hone chahiye.',
-  ].join('\n');
-}
-
 export function TicketAiScannerModal({
   open,
   onClose,
@@ -93,7 +70,6 @@ export function TicketAiScannerModal({
   const sessionLetter = getSessionPrefixLetter(sessionId);
 
   const [prefixMode, setPrefixMode] = useState<'M' | 'SESSION'>('M');
-  const [scanEngine, setScanEngine] = useState<PhotoScanEngine>('local');
   const activePrefixLetter: TicketPrefixLetter =
     prefixMode === 'M' ? 'M' : sessionLetter;
 
@@ -121,19 +97,11 @@ export function TicketAiScannerModal({
   const [elapsedMs, setElapsedMs] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [promptCopied, setPromptCopied] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const photosRef = useRef<QueuedPhoto[]>([]);
   photosRef.current = photos;
-
-  // Pre-warm local OCR engine as soon as modal opens so photo scans start immediately
-  useEffect(() => {
-    if (open) {
-      warmLocalOcrWorker();
-    }
-  }, [open]);
 
   // Cleanup preview object URLs on unmount
   useEffect(() => {
@@ -213,12 +181,11 @@ export function TicketAiScannerModal({
   }, [outputTsv, activePrefixLetter]);
 
   const runPhotoScan = useCallback(
-    async (targetFiles: File[], overrideEngine?: PhotoScanEngine) => {
+    async (targetFiles: File[]) => {
       if (targetFiles.length === 0) {
         setPhotoTsv('');
         return;
       }
-      const engineToUse = overrideEngine || scanEngine;
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -241,7 +208,6 @@ export function TicketAiScannerModal({
           files: targetFiles,
           prefixLetter: activePrefixLetter,
           initialPrefix: `${activePrefixLetter}5`,
-          engine: engineToUse,
           authContext,
           signal: controller.signal,
           onProgress: (prog) => {
@@ -264,11 +230,7 @@ export function TicketAiScannerModal({
               : result.errors[0]
           );
         } else if (result.rows.length === 0) {
-          setErrorMsg(
-            engineToUse === 'local'
-              ? 'Free Local OCR sirf typed/WhatsApp screenshots padhta hai — handwritten paper slip ke liye upar "AI (Handwriting)" mode chunein.'
-              : 'Photo me koi 5-digit ticket number nahi mila.'
-          );
+          setErrorMsg('Photo me koi 5-digit ticket number nahi mila.');
         } else {
           AppSounds.success();
         }
@@ -282,7 +244,7 @@ export function TicketAiScannerModal({
         }
       }
     },
-    [activePrefixLetter, authContext, scanEngine]
+    [activePrefixLetter, authContext]
   );
 
   const enqueuePhotoFiles = useCallback(
@@ -446,25 +408,6 @@ export function TicketAiScannerModal({
     window.setTimeout(() => setCopied(false), 1800);
   };
 
-  const handleCopyGeminiPrompt = async () => {
-    const promptText = buildGeminiRulesPrompt(activePrefixLetter);
-    try {
-      await navigator.clipboard.writeText(promptText);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = promptText;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
-    AppSounds.success();
-    setPromptCopied(true);
-    window.setTimeout(() => setPromptCopied(false), 2200);
-  };
-
   const handleAddToSheet = () => {
     if (readOnly || parsedOutput.rows.length === 0) return;
     const cleanSeller = sellerName.trim().toUpperCase();
@@ -506,7 +449,7 @@ export function TicketAiScannerModal({
                 Instant Text &amp; Photo Extractor
               </h3>
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
-                100% Free · Direct text ya photo paste karein (up to {MAX_SCANNER_PHOTOS} photos)
+                Direct text ya 1–{MAX_SCANNER_PHOTOS} photos paste karein · 3-Col Tab Output
               </p>
             </div>
           </div>
@@ -552,7 +495,7 @@ export function TicketAiScannerModal({
           </div>
         </div>
 
-        {/* Hidden multi-photo gallery picker (triggered via corner camera icon inside text box) */}
+        {/* Hidden multi-photo gallery picker */}
         <input
           ref={fileInputRef}
           type="file"
@@ -568,45 +511,9 @@ export function TicketAiScannerModal({
           }}
         />
 
-        {/* Scrollable Body — Unified Paste Text / Photo Area */}
+        {/* Scrollable Body — Clean Single Paste Text / Photo Workflow */}
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-          {/* 100% Free Gemini App 1-Tap Prompt Bar (Zero Billing — Handwriting + 50 Photos) */}
-          <div className="rounded-2xl bg-gradient-to-r from-indigo-50 via-sky-50/80 to-teal-50/80 dark:from-indigo-950/50 dark:via-slate-800/80 dark:to-teal-950/40 border border-indigo-200/80 dark:border-teal-500/30 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-[11px] font-black text-indigo-950 dark:text-teal-200">
-                Free Gemini App (Bina Billing · Handwriting + 50 Photos)
-              </div>
-              <div className="text-[10px] font-semibold text-slate-600 dark:text-slate-300">
-                1. Prompt copy karke Gemini me photo bhejein → 2. Reply copy karke neeche Paste karein
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => void handleCopyGeminiPrompt()}
-                className={`h-7 inline-flex items-center gap-1 px-2.5 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
-                  promptCopied
-                    ? 'bg-emerald-600 text-white border-emerald-600'
-                    : 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-teal-200 border-indigo-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-slate-800'
-                }`}
-              >
-                {promptCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                <span>{promptCopied ? 'Prompt Copied!' : 'Copy Prompt'}</span>
-              </button>
-              <a
-                href="https://gemini.google.com/app"
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => void handleCopyGeminiPrompt()}
-                className="h-7 inline-flex items-center gap-1 px-2.5 rounded-lg text-[11px] font-extrabold text-white bg-indigo-600 hover:bg-indigo-700 dark:bg-teal-500 dark:hover:bg-teal-600 shadow-xs"
-              >
-                <span>Open Gemini</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
-            </div>
-          </div>
-
-          {/* Clean Toolbar: Direct Paste (Text + Photo) + Engine Mode + Re-Scan + Clear */}
+          {/* Minimal Toolbar: Paste Text / Photo + Re-Scan / Stop / Clear */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -618,51 +525,6 @@ export function TicketAiScannerModal({
                 <ClipboardPaste className="w-3.5 h-3.5" />
                 <span>Paste Text / Photo</span>
               </button>
-
-              <div className="inline-flex p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                <button
-                  type="button"
-                  disabled={scanning}
-                  onClick={() => {
-                    AppSounds.tap();
-                    setScanEngine('local');
-                    if (photos.length > 0) {
-                      void runPhotoScan(
-                        photos.map((p) => p.file),
-                        'local'
-                      );
-                    }
-                  }}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
-                    scanEngine === 'local'
-                      ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  Free OCR
-                </button>
-                <button
-                  type="button"
-                  disabled={scanning}
-                  onClick={() => {
-                    AppSounds.tap();
-                    setScanEngine('ai');
-                    if (photos.length > 0) {
-                      void runPhotoScan(
-                        photos.map((p) => p.file),
-                        'ai'
-                      );
-                    }
-                  }}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
-                    scanEngine === 'ai'
-                      ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-teal-300 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  AI (Handwriting)
-                </button>
-              </div>
 
               {photos.length > 0 && !scanning && (
                 <button
@@ -706,7 +568,7 @@ export function TicketAiScannerModal({
             )}
           </div>
 
-          {/* Unified Instant Text + Photo Paste Box (with subtle corner gallery icon for 1–50 photos) */}
+          {/* Unified Instant Text + Photo Paste Box */}
           <div className="relative">
             <textarea
               value={rawTextInput}
@@ -715,7 +577,7 @@ export function TicketAiScannerModal({
                 if (errorMsg && !photos.length) setErrorMsg(null);
               }}
               rows={4}
-              placeholder={'Yahan WhatsApp text ya copied photo direct paste karein...\n(Multiple 1–50 photos ke liye neeche camera icon tap karein)'}
+              placeholder={'Yahan WhatsApp text ya copied photo direct paste karein...\n(1–50 photos ek sath select karne ke liye camera icon tap karein)'}
               className="w-full px-3 py-2 pr-11 text-xs font-mono-tabular rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
             <button
@@ -725,8 +587,8 @@ export function TicketAiScannerModal({
                 AppSounds.tap();
                 fileInputRef.current?.click();
               }}
-              title={`Select up to ${MAX_SCANNER_PHOTOS} photos from gallery`}
-              aria-label="Select photos from gallery"
+              title={`Select up to ${MAX_SCANNER_PHOTOS} photos`}
+              aria-label="Select photos"
               className="absolute right-2 bottom-2.5 w-8 h-8 rounded-xl bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-indigo-600 dark:text-teal-300 flex items-center justify-center shadow-xs cursor-pointer disabled:opacity-40"
             >
               <Camera className="w-4 h-4" />
@@ -804,7 +666,7 @@ export function TicketAiScannerModal({
             </div>
           )}
 
-          {/* Clean 3-Column Tab-Separated Code Output */}
+          {/* Clean 3-Column Tab-Separated Plaintext Output */}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-2">

@@ -448,13 +448,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       : 'AI photo extraction failed.';
   if (lastStatus === 402 || /prepayment credits|billing/i.test(bodyStr + message)) {
     message =
-      'API key ke project me billing credits khatam hain (402). Bina billing ke handwriting scan ke liye upar "Open Gemini" (100% Free) use karein.';
+      'Vercel GEMINI_API_KEY wale project par prepaid credits khatam hain (402). aistudio.google.com/apikey se bina billing wala Free Tier API key lagakar Redeploy karein.';
   } else if (
     lastStatus === 401 ||
     /ACCOUNT_STATE_INVALID|API_KEY_INVALID|UNAUTHENTICATED/i.test(bodyStr + message)
   ) {
     message =
-      'Gemini API key invalid/disabled hai (401). Bina billing ke handwriting scan ke liye upar "Open Gemini" (100% Free) use karein.';
+      'Vercel GEMINI_API_KEY invalid ya disabled hai (401). aistudio.google.com/apikey se nayi Free Tier API key lagakar Redeploy karein.';
   }
   sendJson(res, lastStatus, { error: message });
 }
