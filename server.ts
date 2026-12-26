@@ -1811,13 +1811,11 @@ function getGenAiClient(): GoogleGenAI | null {
 
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `Extract ALL valid 5-digit lottery ticket rows from EVERY part of the image (including handwritten slips, embedded photo cards, and chat text messages in WhatsApp screenshots).`,
-    `If a slip has 2 or more vertical columns, read the ENTIRE LEFT column top-to-bottom first, then the ENTIRE RIGHT column top-to-bottom. Skip heavily scribbled or crossed-out entries; if a multiplier is crossed out and rewritten, use the rewritten value.`,
-    `Output ONLY raw 3-column TSV lines: Col1<TAB>Col2<TAB>Col3. No markdown, no notes, no headers.`,
-    `STRICT Col1 RULE: ONLY "${prefixLetter}5", "${prefixLetter}10", "${prefixLetter}15", or "${prefixLetter}20" are allowed! NEVER output ${prefixLetter}1, ${prefixLetter}2, ${prefixLetter}3, ${prefixLetter}4, ${prefixLetter}25, ${prefixLetter}30, ${prefixLetter}50, ${prefixLetter}100, or any other prefix — even if a stray/unclear number like 2, 3, or 25 appears in the photo or text. Read handwritten multiplier digits carefully: distinguish "20-"/"20=" (${prefixLetter}20) from "10-"/"10=" (${prefixLetter}10), "15-" (${prefixLetter}15), and "5-" (${prefixLetter}5). Shorthand like "M/5", "E5", "5)", "5sm" -> ${prefixLetter}5; "10.Sm=", "10sem=", "10same=", "10m=" -> ${prefixLetter}10 (cursive "Sm"/"sem" means "same", keep leading 10); "20.Sm=", "20m=", "20-" -> ${prefixLetter}20. For trailing multiplier like "53680=10" -> ${prefixLetter}10, "53680=20" -> ${prefixLetter}20. If a row omits its multiplier or has an invalid number, autofill the previous valid row's prefix (default ${initialPrefix}). Cross-check against any written range/total (e.g. 33553-59 = 70 pis means 7 * 10 = 70 -> ${prefixLetter}10).`,
-    `Col2: exact 5-digit ticket number after any symbol (-, /, =, ), space).`,
-    `Col3: range end suffix ONLY (53680-89 -> 89, 5=65985=89 -> 89, M10-41960-69=100 -> 69, 10/78282/83=20 -> 83, 55454-455=10 -> 455, 13400 to 13409 =50 -> 09, 95200-19-50 -> 19). Leave Col3 EMPTY for single tickets or quantities (-5, -10, =10, =20).`,
-    `Exclude totals (=50ps, =50, =70pis, =100, Total=110pis, /5, /10, BOX, BOOK, bottom totals), dates (e.g. 26/12), times (1PM/6PM/8PM), names, "Forwarded", headers.`,
+    `Extract ALL valid 5-digit lottery ticket rows (handwritten slips, photo cards, AND WhatsApp chat text). For 2-column slips, read entire LEFT column top-to-bottom first, then RIGHT column. Skip crossed-out/scribbled rows; use rewritten value if corrected.`,
+    `Output ONLY raw TSV: Col1<TAB>Col2<TAB>Col3. No markdown, notes, or headers.`,
+    `Col1 ONLY ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, or ${prefixLetter}20 — NEVER output ${prefixLetter}1/${prefixLetter}2/${prefixLetter}3/${prefixLetter}4/${prefixLetter}25/${prefixLetter}30/${prefixLetter}50/${prefixLetter}100 even if seen. Distinguish handwritten "20-"/"20=" (${prefixLetter}20) vs "10-"/"10=" (${prefixLetter}10) vs "15-" (${prefixLetter}15) vs "5-" (${prefixLetter}5). "M/5","E5","5)","5sm"->${prefixLetter}5; "10.Sm=","10sem=","10same=","10m="->${prefixLetter}10 (Sm/sem=same, keep 10); "20.Sm=","20m=","20-"->${prefixLetter}20. Trailing "53680=10"->${prefixLetter}10, "=20"->${prefixLetter}20. If missing/invalid, autofill previous valid row (default ${initialPrefix}). Cross-check range totals (e.g. 33553-59 = 70 pis -> 7*10 -> ${prefixLetter}10).`,
+    `Col2: exact 5-digit number. Col3: range suffix ONLY (53680-89->89, 5=65985=89->89, 10/78282/83=20->83, 55454-455=10->455, 13400 to 13409->09, 95200-19-50->19); empty for single/qty (-5,-10,=10,=20).`,
+    `Exclude totals (=50ps,=70pis,=100,Total=110pis,/5,/10,BOX,BOOK), dates, times, names, headers.`,
   ].join('\n');
 }
 
@@ -1939,9 +1937,9 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     timeoutMs: number;
     thinkingLevel?: 'minimal' | 'low';
   }> = [
-    { name: 'gemini-helium', stream: true, timeoutMs: 22_000, thinkingLevel: 'minimal' },
-    { name: 'gemini-helium', stream: false, timeoutMs: 24_000, thinkingLevel: 'low' },
-    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 14_000 },
+    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 8_500 },
+    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 9_500 },
+    { name: 'gemini-helium', stream: true, timeoutMs: 14_000, thinkingLevel: 'minimal' },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;
@@ -2081,7 +2079,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
       );
 
       const text = typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
-      if (text || plan.name === 'gemini-3.5-flash-lite') {
+      if (text || plan.name === 'gemini-helium') {
         res.json({ ok: true, text });
         return;
       }

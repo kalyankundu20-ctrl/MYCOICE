@@ -24,6 +24,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { computeRowQtyAndRange, formatINR } from '../engine/calculations';
+import { auth } from '../firebase';
 import {
   MAX_SCANNER_PHOTOS,
   scanPhotosInSequence,
@@ -113,6 +114,14 @@ export function TicketAiScannerModal({
       }
     };
   }, []);
+
+  // Pre-warm Firebase ID token as soon as the scanner opens so uploads start in 0ms
+  useEffect(() => {
+    if (!open) return;
+    void auth.currentUser?.getIdToken().catch(() => {
+      // Ignore silent pre-warm failure
+    });
+  }, [open]);
 
   // Recompute unified output instantaneously whenever text, photoTsv, or prefix changes
   useEffect(() => {
