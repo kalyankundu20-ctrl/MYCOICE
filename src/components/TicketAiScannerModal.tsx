@@ -334,16 +334,29 @@ export function TicketAiScannerModal({
 
   const handlePasteEvent = (e: ClipboardEvent<HTMLDivElement>) => {
     const pastedImages: File[] = [];
+    const textItemPromises: Array<Promise<string>> = [];
     const items = e.clipboardData?.items;
+
     if (items && items.length > 0) {
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
         if (it.kind === 'file' && it.type.startsWith('image/')) {
           const file = it.getAsFile();
           if (file) pastedImages.push(file);
+        } else if (it.kind === 'string' && it.type === 'text/plain') {
+          textItemPromises.push(
+            new Promise<string>((resolve) => {
+              try {
+                it.getAsString((str) => resolve(str || ''));
+              } catch {
+                resolve('');
+              }
+            })
+          );
         }
       }
     }
+
     if (pastedImages.length === 0 && e.clipboardData?.files && e.clipboardData.files.length > 0) {
       for (let i = 0; i < e.clipboardData.files.length; i++) {
         const f = e.clipboardData.files[i];
@@ -352,17 +365,37 @@ export function TicketAiScannerModal({
         }
       }
     }
-    if (pastedImages.length > 0) {
+
+    // Intercept whenever images OR multiple separate text/plain pasteboard items are pasted (e.g. iOS WhatsApp multi-select)
+    if (pastedImages.length > 0 || textItemPromises.length > 1) {
       e.preventDefault();
-      // Also preserve any accompanying text pasted alongside the image(s)
-      const pastedText = (e.clipboardData?.getData('text/plain') || '').trim();
-      if (pastedText && !isOnlyImageFilename(pastedText)) {
-        setRawTextInput((prev) => (prev.trim() ? `${prev}\n${pastedText}` : pastedText));
+      const fallbackPlain = (e.clipboardData?.getData('text/plain') || '').trim();
+
+      if (textItemPromises.length > 0) {
+        void Promise.all(textItemPromises).then((chunks) => {
+          const validChunks = chunks
+            .map((c) => c.trim())
+            .filter((c) => c.length > 0 && !(pastedImages.length > 0 && isOnlyImageFilename(c)));
+          const combinedText =
+            validChunks.length > 0
+              ? validChunks.join('\n')
+              : fallbackPlain && !(pastedImages.length > 0 && isOnlyImageFilename(fallbackPlain))
+                ? fallbackPlain
+                : '';
+          if (combinedText) {
+            setRawTextInput((prev) => (prev.trim() ? `${prev}\n${combinedText}` : combinedText));
+          }
+        });
+      } else if (fallbackPlain && !isOnlyImageFilename(fallbackPlain)) {
+        setRawTextInput((prev) => (prev.trim() ? `${prev}\n${fallbackPlain}` : fallbackPlain));
       }
-      if (document.activeElement instanceof HTMLElement) {
-        document.activeElement.blur();
+
+      if (pastedImages.length > 0) {
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+        enqueuePhotoFiles(pastedImages, true);
       }
-      enqueuePhotoFiles(pastedImages, true);
     }
   };
 
