@@ -4575,21 +4575,23 @@ export const SessionSheetView = memo(function SessionSheetView({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                AppSounds.tap();
-                setPastePanelOpen((v) => !v);
-              }}
-              className={`shrink-0 h-8 inline-flex items-center gap-1 px-2.5 text-[11px] font-bold rounded-xl border cursor-pointer transition-colors ${
-                pastePanelOpen
-                  ? 'bg-[var(--kk-brand)] text-white border-[var(--kk-brand)] dark:bg-teal-500/30 dark:text-teal-100 dark:border-teal-400/60'
-                  : 'bg-indigo-50 dark:bg-sky-500/18 hover:bg-indigo-100 dark:hover:bg-sky-500/28 text-[var(--kk-brand)] dark:text-sky-200 border-indigo-200 dark:border-sky-400/40'
-              }`}
-            >
-              <ClipboardPaste className="w-3 h-3" />
-              <span>Paste</span>
-            </button>
+            {!(enableAiScanner && aiScannerAuth) && (
+              <button
+                type="button"
+                onClick={() => {
+                  AppSounds.tap();
+                  setPastePanelOpen((v) => !v);
+                }}
+                className={`shrink-0 h-8 inline-flex items-center gap-1 px-2.5 text-[11px] font-bold rounded-xl border cursor-pointer transition-colors ${
+                  pastePanelOpen
+                    ? 'bg-[var(--kk-brand)] text-white border-[var(--kk-brand)] dark:bg-teal-500/30 dark:text-teal-100 dark:border-teal-400/60'
+                    : 'bg-indigo-50 dark:bg-sky-500/18 hover:bg-indigo-100 dark:hover:bg-sky-500/28 text-[var(--kk-brand)] dark:text-sky-200 border-indigo-200 dark:border-sky-400/40'
+                }`}
+              >
+                <ClipboardPaste className="w-3 h-3" />
+                <span>Paste</span>
+              </button>
+            )}
           </>
         )}
 
@@ -4600,11 +4602,11 @@ export const SessionSheetView = memo(function SessionSheetView({
               AppSounds.tap();
               setAiScannerOpen(true);
             }}
-            className="shrink-0 h-8 inline-flex items-center gap-1 px-2.5 text-[11px] font-extrabold rounded-xl border cursor-pointer transition-colors bg-gradient-to-r from-indigo-600 to-teal-600 hover:from-indigo-700 hover:to-teal-700 text-white border-indigo-600/80 shadow-xs"
-            title="Scan up to 50 photos or extract text into 3-column tab format"
+            className="shrink-0 h-8 inline-flex items-center gap-1.5 px-3 text-[11px] font-extrabold rounded-xl border cursor-pointer transition-colors bg-gradient-to-r from-indigo-600 to-teal-600 hover:from-indigo-700 hover:to-teal-700 text-white border-indigo-600/80 shadow-xs"
+            title="Paste text, sheet rows, or up to 50 photos into 3-column tab format"
           >
             <Sparkles className="w-3 h-3" />
-            <span>AI Scan</span>
+            <span>Paste / AI Scan</span>
           </button>
         )}
 

@@ -218,9 +218,27 @@ function parseTicketLine(
   prefixLetter: TicketPrefixLetter,
   currentPrefix: string
 ): { rows: ExtractedTicketRow[]; nextPrefix: string } {
-  // Fast path: already strict 2- or 3-column TSV (e.g. from AI or Excel)
+  // Fast path: already strict 2-, 3-, or 4-column TSV (e.g. from AI, Excel, or KK Sheet Copy)
   if (rawLine.includes('\t')) {
     const cols = rawLine.split('\t').map((c) => c.trim());
+    // 4-column copied sheet row: "SONU\tM5\t39960\t65" or "\tM5\t39960\t"
+    if (cols.length >= 3) {
+      const sItem = cols[1].replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      const sNum = cols[2].replace(/\D/g, '');
+      const sRange = (cols[3] || '').replace(/\D/g, '');
+      const sMatch = sItem.match(/^[A-Z]+(\d{1,3})$/);
+      if (sMatch && /^\d{5}$/.test(sNum)) {
+        const mult = parseInt(sMatch[1], 10);
+        if (mult > 0 && mult <= 999) {
+          const normPrefix = `${prefixLetter}${mult}`;
+          const normRange = sRange ? normalizeRangeSuffix(sNum, sRange) : '';
+          return {
+            rows: [{ prefix: normPrefix, number: sNum, range: normRange }],
+            nextPrefix: normPrefix,
+          };
+        }
+      }
+    }
     if (cols.length >= 2) {
       const c0 = cols[0].replace(/[^A-Za-z0-9]/g, '').toUpperCase();
       const c1 = cols[1].replace(/\D/g, '');
@@ -259,6 +277,12 @@ function parseTicketLine(
 
   // Normalize "M 5", "E-10", "D(10)", "M:15" at line start
   rest = rest.replace(/^([A-Za-z]{1,2})\s*[-:(]?\s*(\d{1,3})\)?(?=\s|[=\-/_)]|$)/, '$1$2');
+
+  // Split compact glued codes like "E1062213" -> "E10 62213" or "M2060054-59" -> "M20 60054-59"
+  rest = rest.replace(/^([A-Za-z]{1,2})(\d{1,3})(\d{5})(?=$|\s|[-=/_])/, (full, l: string, mult: string, num: string) => {
+    const mv = parseInt(mult, 10);
+    return VALID_MULTIPLIERS.has(mv) ? `${l}${mult} ${num}` : full;
+  });
 
   // Detect explicit leading prefix before a separator or 5-digit number:
   // Examples: "E5=41484", "M10 53680", "5=23456", "10=13400", "5) 95200", "M5-53680", "5/53680"
