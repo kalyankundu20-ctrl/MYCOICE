@@ -228,7 +228,11 @@ function parseTicketLine(
       if (sMatch && /^\d{5}$/.test(sNum)) {
         const mult = parseInt(sMatch[1], 10);
         const normPrefix = VALID_MULTIPLIERS.has(mult) ? `${prefixLetter}${mult}` : currentPrefix;
-        const normRange = sRange ? normalizeRangeSuffix(sNum, sRange) : '';
+        const effectiveMult = parseInt(normPrefix.replace(/\D/g, ''), 10) || 5;
+        const normRange =
+          sRange && !isLikelyQuantityNotRange(sNum, sRange, effectiveMult, '-')
+            ? normalizeRangeSuffix(sNum, sRange)
+            : '';
         return {
           rows: [{ prefix: normPrefix, number: sNum, range: normRange }],
           nextPrefix: normPrefix,
@@ -244,7 +248,11 @@ function parseTicketLine(
       if (pMatch && /^\d{5}$/.test(c1)) {
         const mult = parseInt(pMatch[1], 10);
         const normPrefix = VALID_MULTIPLIERS.has(mult) ? `${prefixLetter}${mult}` : currentPrefix;
-        const normRange = c2 ? normalizeRangeSuffix(c1, c2) : '';
+        const effectiveMult = parseInt(normPrefix.replace(/\D/g, ''), 10) || 5;
+        const normRange =
+          c2 && !isLikelyQuantityNotRange(c1, c2, effectiveMult, '-')
+            ? normalizeRangeSuffix(c1, c2)
+            : '';
         return {
           rows: [{ prefix: normPrefix, number: c1, range: normRange }],
           nextPrefix: normPrefix,
@@ -253,7 +261,11 @@ function parseTicketLine(
       }
       // Also handle blank Col1 with autofill: "\t53680\t89"
       if (!c0 && /^\d{5}$/.test(c1)) {
-        const normRange = c2 ? normalizeRangeSuffix(c1, c2) : '';
+        const effectiveMult = parseInt(currentPrefix.replace(/\D/g, ''), 10) || 5;
+        const normRange =
+          c2 && !isLikelyQuantityNotRange(c1, c2, effectiveMult, '-')
+            ? normalizeRangeSuffix(c1, c2)
+            : '';
         return {
           rows: [{ prefix: currentPrefix, number: c1, range: normRange }],
           nextPrefix: currentPrefix,
@@ -272,7 +284,10 @@ function parseTicketLine(
   let hasExplicitLeadingPrefix = false;
   let rest = line;
 
-  // Normalize "M 5", "M/5", "E-10", "D(10)", "M:15" at line start
+  // Normalize "(E) (10)", "(10)", "M 5", "M/5", "E-10", "D(10)", "M:15" at line start
+  rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*\((\d{1,3})\)(?=\s|[=\-/_]|$)/, '$1$2');
+  rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*(\d{1,3})\)?(?=\s|[=\-/_)]|$)/, '$1$2');
+  rest = rest.replace(/^\((\d{1,3})\)(?=\s|[=\-/_]|$)/, '$1');
   rest = rest.replace(/^([A-Za-z]{1,2})\s*[-:(/]?\s*(\d{1,3})\)?(?=\s|[=\-/_)]|$)/, '$1$2');
 
   // Normalize number-first Indian lottery shorthand: "10.Sm=15953", "10 sem=15953", "10 same 15953", "10m=15953", "10.5m=15953"
