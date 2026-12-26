@@ -69,11 +69,7 @@ export function TicketAiScannerModal({
   authContext,
   onAddEntriesToSheet,
 }: TicketAiScannerModalProps) {
-  const sessionLetter = getSessionPrefixLetter(sessionId);
-
-  const [prefixMode, setPrefixMode] = useState<'M' | 'SESSION'>('SESSION');
-  const activePrefixLetter: TicketPrefixLetter =
-    prefixMode === 'M' ? 'M' : sessionLetter;
+  const activePrefixLetter: TicketPrefixLetter = getSessionPrefixLetter(sessionId);
 
   const [rawTextInput, setRawTextInput] = useState('');
   const [photos, setPhotos] = useState<QueuedPhoto[]>([]);
@@ -115,14 +111,13 @@ export function TicketAiScannerModal({
     };
   }, []);
 
-  // Pre-warm Firebase ID token & auto-match session prefix (1PM=M, 6PM=D, 8PM=E) on open / session change
+  // Pre-warm Firebase ID token as soon as the scanner opens so uploads start in 0ms
   useEffect(() => {
     if (!open) return;
-    setPrefixMode('SESSION');
     void auth.currentUser?.getIdToken().catch(() => {
       // Ignore silent pre-warm failure
     });
-  }, [open, sessionId]);
+  }, [open]);
 
   // Recompute unified output instantaneously whenever text, photoTsv, or prefix changes
   useEffect(() => {
@@ -634,36 +629,9 @@ export function TicketAiScannerModal({
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                AppSounds.tap();
-                setPrefixMode('M');
-              }}
-              className={`px-2 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
-                prefixMode === 'M'
-                  ? 'bg-indigo-600 text-white border-indigo-600 dark:bg-teal-500 dark:border-teal-500'
-                  : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-              }`}
-            >
-              M Format
-            </button>
-            {sessionLetter !== 'M' && (
-              <button
-                type="button"
-                onClick={() => {
-                  AppSounds.tap();
-                  setPrefixMode('SESSION');
-                }}
-                className={`px-2 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
-                  prefixMode === 'SESSION'
-                    ? 'bg-indigo-600 text-white border-indigo-600 dark:bg-teal-500 dark:border-teal-500'
-                    : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                }`}
-              >
-                {sessionId} ({sessionLetter})
-              </button>
-            )}
+            <span className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-indigo-600 text-white dark:bg-teal-500 whitespace-nowrap">
+              {sessionId} ({activePrefixLetter})
+            </span>
             <button
               type="button"
               onClick={handleClose}
