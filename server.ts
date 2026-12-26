@@ -1940,11 +1940,12 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
   const modelPlan: Array<{ name: 'gemini-3.5-flash-lite' | 'gemini-helium'; timeoutMs: number }> = [
-    { name: 'gemini-3.5-flash-lite', timeoutMs: 20_000 },
+    { name: 'gemini-3.5-flash-lite', timeoutMs: 18_000 },
     { name: 'gemini-helium', timeoutMs: 28_000 },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;
+  let streamStarted = false;
 
   const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -1962,10 +1963,11 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
 
   for (const plan of modelPlan) {
     try {
-      const interaction = await withTimeout(
+      const stream = await withTimeout(
         ai.interactions.create({
           model: plan.name,
           store: false,
+          stream: true,
           system_instruction: systemInstruction,
           generation_config:
             plan.name === 'gemini-helium' ? { thinking_level: 'minimal' } : undefined,
@@ -1974,12 +1976,35 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
         plan.timeoutMs
       );
 
-      const text = typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
-      if (text || plan.name === 'gemini-helium') {
-        res.json({ ok: true, text });
+      let emittedChars = 0;
+      for await (const event of stream) {
+        if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+          if (!streamStarted) {
+            streamStarted = true;
+            res.status(200);
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-transform');
+            res.setHeader('X-Accel-Buffering', 'no');
+            res.flushHeaders?.();
+          }
+          res.write(event.delta.text);
+          emittedChars += event.delta.text.length;
+        }
+      }
+
+      if (streamStarted) {
+        res.end();
+        return;
+      }
+      if (emittedChars === 0 && plan.name === 'gemini-helium') {
+        res.json({ ok: true, text: '' });
         return;
       }
     } catch (err: unknown) {
+      if (streamStarted) {
+        res.end();
+        return;
+      }
       lastError = err;
       const errMsg = err instanceof Error ? err.message : '';
       lastStatus = /MODEL_TIMEOUT/i.test(errMsg) ? 504 : getHttpStatusFromGenAiError(err);

@@ -333,6 +333,9 @@ export function TicketAiScannerModal({
     }
     if (pastedImages.length > 0) {
       e.preventDefault();
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
       enqueuePhotoFiles(pastedImages, true);
     }
   };

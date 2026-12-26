@@ -264,21 +264,12 @@ async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>
 
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `You are an ultra-fast, zero-error OCR extractor for Indian lottery ticket slips and WhatsApp booking screenshots.`,
-    `Extract EVERY valid 5-digit ticket entry from the provided image(s) strictly in order (Image 1 to last, top to bottom).`,
-    `Output ONLY raw 3-column tab-separated lines (Col1<TAB>Col2<TAB>Col3) with NO markdown fences, NO headings, NO explanations, NO brackets, NO metadata tags.`,
-    ``,
-    `STRICT RULES:`,
-    `1. Column 1 (Prefix): ALWAYS start with letter "${prefixLetter}" followed by multiplier (e.g. ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, ${prefixLetter}20).`,
-    `   - Convert E5/D5/M5/5=/5) to ${prefixLetter}5, E10/10=/10) to ${prefixLetter}10, etc.`,
-    `   - If format is "53680=10" (no leading prefix), prefix becomes ${prefixLetter}10.`,
-    `   - If a line has no prefix written, autofill the exact prefix of the immediately preceding line (default starting prefix: ${initialPrefix}).`,
-    `2. Column 2 (5-Digit Number): The exact 5-digit ticket number after any symbol (-, /, =, ), space, or word like Booking:).`,
-    `3. Column 3 (Range Suffix or Empty):`,
-    `   - If a range is present (e.g. 53680-89 -> 89, 55454-455=10 -> 455, 13400 to 13409 =50 -> 09, 86705 To 86709 =25 -> 09, 95200 - 19 - 50 -> 19, 18706 - 09 - 20 -> 09), output ONLY the trailing suffix (2-3 digits) in Column 3.`,
-    `   - If there is NO range or only a quantity (e.g. 5) 95141 - 5, 5) 18645 - 5, 53680-5, 53680-10, 53680=10, E5=41484), leave Column 3 COMPLETELY EMPTY (still include the tab after Column 2).`,
-    `4. Exclusions: COMPLETELY EXCLUDE total quantities (=50ps, =50, =25, =20, =10 after range, /5, /10), BOX, BOOK, standalone totals (like 185, 105), timestamps, dates, sender names, and session headers (like 8-Pm, Booking:).`,
-    `5. Never skip any ticket row. Double-check every digit carefully (especially handwritten 0/6/8/9, 1/7, 3/5).`,
+    `Extract all 5-digit lottery ticket rows in exact image order (top to bottom).`,
+    `Output ONLY raw 3-column TSV lines: Col1<TAB>Col2<TAB>Col3. No markdown, no notes, no headers.`,
+    `Col1: "${prefixLetter}" + multiplier (${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20). Convert E5/D5/M5/5=/5) -> ${prefixLetter}5. For "53680=10" -> ${prefixLetter}10. If omitted, autofill previous row's prefix (default ${initialPrefix}).`,
+    `Col2: exact 5-digit number after any symbol (-,/,=, ),space).`,
+    `Col3: range end suffix ONLY (53680-89 -> 89, 55454-455=10 -> 455, 13400 to 13409 =50 -> 09, 95200-19-50 -> 19). Leave Col3 EMPTY for single tickets or quantities (-5,-10,=10).`,
+    `Exclude totals (=50ps,/5,/10,BOX,BOOK,bottom totals like 185/105), dates, times, names, headers.`,
   ].join('\n');
 }
 
@@ -419,18 +410,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
   const modelPlan: Array<{ name: 'gemini-3.5-flash-lite' | 'gemini-helium'; timeoutMs: number }> = [
-    { name: 'gemini-3.5-flash-lite', timeoutMs: 20_000 },
+    { name: 'gemini-3.5-flash-lite', timeoutMs: 18_000 },
     { name: 'gemini-helium', timeoutMs: 28_000 },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;
+  let streamStarted = false;
 
   for (const plan of modelPlan) {
     try {
-      const interaction = await withTimeout(
+      const stream = await withTimeout(
         ai.interactions.create({
           model: plan.name,
           store: false,
+          stream: true,
           system_instruction: systemInstruction,
           generation_config:
             plan.name === 'gemini-helium' ? { thinking_level: 'minimal' } : undefined,
@@ -439,13 +432,35 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         plan.timeoutMs
       );
 
-      const text = typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
-      if (text || plan.name === 'gemini-helium') {
-        sendJson(res, 200, { ok: true, text });
+      let emittedChars = 0;
+      for await (const event of stream) {
+        if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+          if (!streamStarted) {
+            streamStarted = true;
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-transform');
+            res.setHeader('X-Accel-Buffering', 'no');
+          }
+          res.write(event.delta.text);
+          emittedChars += event.delta.text.length;
+        }
+      }
+
+      if (streamStarted) {
+        res.end();
         return;
       }
-      // If primary returned empty, try fallback model
+      if (emittedChars === 0 && plan.name === 'gemini-helium') {
+        sendJson(res, 200, { ok: true, text: '' });
+        return;
+      }
+      // If primary yielded empty text without starting stream, try fallback model
     } catch (err: unknown) {
+      if (streamStarted) {
+        res.end();
+        return;
+      }
       lastError = err;
       lastStatus = getHttpStatusFromGenAiError(err);
       // Auth/billing failures won't be fixed by switching models — fail fast
