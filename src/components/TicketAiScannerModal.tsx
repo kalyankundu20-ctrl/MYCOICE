@@ -1,6 +1,5 @@
 import {
   AlertCircle,
-  Camera,
   Check,
   ChevronDown,
   ClipboardPaste,
@@ -98,7 +97,6 @@ export function TicketAiScannerModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const photosRef = useRef<QueuedPhoto[]>([]);
   photosRef.current = photos;
@@ -314,14 +312,23 @@ export function TicketAiScannerModal({
   };
 
   const handlePasteEvent = (e: ClipboardEvent<HTMLDivElement>) => {
-    const items = e.clipboardData?.items;
-    if (!items) return;
     const pastedImages: File[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      if (it.kind === 'file' && it.type.startsWith('image/')) {
-        const file = it.getAsFile();
-        if (file) pastedImages.push(file);
+    const items = e.clipboardData?.items;
+    if (items && items.length > 0) {
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (it.kind === 'file' && it.type.startsWith('image/')) {
+          const file = it.getAsFile();
+          if (file) pastedImages.push(file);
+        }
+      }
+    }
+    if (pastedImages.length === 0 && e.clipboardData?.files && e.clipboardData.files.length > 0) {
+      for (let i = 0; i < e.clipboardData.files.length; i++) {
+        const f = e.clipboardData.files[i];
+        if (f && (f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name))) {
+          pastedImages.push(f);
+        }
       }
     }
     if (pastedImages.length > 0) {
@@ -340,13 +347,19 @@ export function TicketAiScannerModal({
         const textChunks: string[] = [];
 
         for (const item of clipboardItems) {
-          const imageType = item.types.find((t) => t.startsWith('image/'));
-          if (imageType) {
-            const blob = await item.getType(imageType);
-            const ext = imageType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+          const imageTypes = item.types.filter((t) => t.startsWith('image/'));
+          const preferredImageType =
+            imageTypes.find((t) => t === 'image/jpeg') ||
+            imageTypes.find((t) => t === 'image/png') ||
+            imageTypes.find((t) => t === 'image/webp') ||
+            imageTypes[0];
+
+          if (preferredImageType) {
+            const blob = await item.getType(preferredImageType);
+            const ext = preferredImageType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
             pastedImages.push(
               new File([blob], `pasted_${Date.now()}_${pastedImages.length + 1}.${ext}`, {
-                type: imageType,
+                type: preferredImageType,
               })
             );
           } else if (item.types.includes('text/plain')) {
@@ -384,7 +397,7 @@ export function TicketAiScannerModal({
       } catch {
         // Ignore fallback failure
       }
-      setErrorMsg('Box me tap karke Paste dabayein — text aur photo dono direct paste ho jayenge.');
+      setErrorMsg('Box me tap karke Paste dabayein — copied text aur photos dono direct paste ho jayenge.');
     }
   };
 
@@ -495,22 +508,6 @@ export function TicketAiScannerModal({
           </div>
         </div>
 
-        {/* Hidden multi-photo gallery picker */}
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            const files = e.target.files ? Array.from(e.target.files) : [];
-            e.target.value = '';
-            if (files.length > 0) {
-              enqueuePhotoFiles(files, true);
-            }
-          }}
-        />
-
         {/* Scrollable Body — Clean Single Paste Text / Photo Workflow */}
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
           {/* Minimal Toolbar: Paste Text / Photo + Re-Scan / Stop / Clear */}
@@ -568,32 +565,17 @@ export function TicketAiScannerModal({
             )}
           </div>
 
-          {/* Unified Instant Text + Photo Paste Box */}
-          <div className="relative">
-            <textarea
-              value={rawTextInput}
-              onChange={(e) => {
-                setRawTextInput(e.target.value);
-                if (errorMsg && !photos.length) setErrorMsg(null);
-              }}
-              rows={4}
-              placeholder={'Yahan WhatsApp text ya copied photo direct paste karein...\n(1–50 photos ek sath select karne ke liye camera icon tap karein)'}
-              className="w-full px-3 py-2 pr-11 text-xs font-mono-tabular rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
-            <button
-              type="button"
-              disabled={scanning || photos.length >= MAX_SCANNER_PHOTOS}
-              onClick={() => {
-                AppSounds.tap();
-                fileInputRef.current?.click();
-              }}
-              title={`Select up to ${MAX_SCANNER_PHOTOS} photos`}
-              aria-label="Select photos"
-              className="absolute right-2 bottom-2.5 w-8 h-8 rounded-xl bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-indigo-600 dark:text-teal-300 flex items-center justify-center shadow-xs cursor-pointer disabled:opacity-40"
-            >
-              <Camera className="w-4 h-4" />
-            </button>
-          </div>
+          {/* Unified Instant Text + Copied Photos Paste Box */}
+          <textarea
+            value={rawTextInput}
+            onChange={(e) => {
+              setRawTextInput(e.target.value);
+              if (errorMsg && !photos.length) setErrorMsg(null);
+            }}
+            rows={4}
+            placeholder={'Photos/Gallery se Copy Photos karke ya WhatsApp text copy karke yahan direct Paste karein (up to 50 photos)...'}
+            className="w-full px-3 py-2 text-xs font-mono-tabular rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
 
           {/* Attached Photos Strip (Sequence #1..#50) */}
           {photos.length > 0 && (
