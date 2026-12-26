@@ -311,6 +311,13 @@ export function TicketAiScannerModal({
     setErrorMsg(null);
   };
 
+  const isOnlyImageFilename = (text: string): boolean => {
+    const t = text.trim();
+    if (!t) return true;
+    // Ignore bare image filenames/URLs that iOS/macOS sometimes attach alongside copied photos
+    return /^[^\n]{1,120}\.(?:jpe?g|png|webp|heic|heif|gif)$/i.test(t) && !/\d{5}/.test(t);
+  };
+
   const handlePasteEvent = (e: ClipboardEvent<HTMLDivElement>) => {
     const pastedImages: File[] = [];
     const items = e.clipboardData?.items;
@@ -333,6 +340,11 @@ export function TicketAiScannerModal({
     }
     if (pastedImages.length > 0) {
       e.preventDefault();
+      // Also preserve any accompanying text pasted alongside the image(s)
+      const pastedText = (e.clipboardData?.getData('text/plain') || '').trim();
+      if (pastedText && !isOnlyImageFilename(pastedText)) {
+        setRawTextInput((prev) => (prev.trim() ? `${prev}\n${pastedText}` : pastedText));
+      }
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
@@ -365,19 +377,23 @@ export function TicketAiScannerModal({
                 type: preferredImageType,
               })
             );
-          } else if (item.types.includes('text/plain')) {
+          }
+
+          if (item.types.includes('text/plain')) {
             const blob = await item.getType('text/plain');
-            const txt = await blob.text();
-            if (txt.trim()) textChunks.push(txt);
+            const txt = (await blob.text()).trim();
+            if (txt && !(preferredImageType && isOnlyImageFilename(txt))) {
+              textChunks.push(txt);
+            }
           }
         }
 
-        if (pastedImages.length > 0) {
-          enqueuePhotoFiles(pastedImages, true);
-        }
         if (textChunks.length > 0) {
           const joined = textChunks.join('\n');
           setRawTextInput((prev) => (prev.trim() ? `${prev}\n${joined}` : joined));
+        }
+        if (pastedImages.length > 0) {
+          enqueuePhotoFiles(pastedImages, true);
         }
         if (pastedImages.length > 0 || textChunks.length > 0) {
           return;

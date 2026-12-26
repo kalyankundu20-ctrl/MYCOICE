@@ -275,8 +275,8 @@ function parseTicketLine(
   let hasExplicitLeadingPrefix = false;
   let rest = line;
 
-  // Normalize "M 5", "E-10", "D(10)", "M:15" at line start
-  rest = rest.replace(/^([A-Za-z]{1,2})\s*[-:(]?\s*(\d{1,3})\)?(?=\s|[=\-/_)]|$)/, '$1$2');
+  // Normalize "M 5", "M/5", "E-10", "D(10)", "M:15" at line start
+  rest = rest.replace(/^([A-Za-z]{1,2})\s*[-:(/]?\s*(\d{1,3})\)?(?=\s|[=\-/_)]|$)/, '$1$2');
 
   // Split compact glued codes like "E1062213" -> "E10 62213" or "M2060054-59" -> "M20 60054-59"
   rest = rest.replace(/^([A-Za-z]{1,2})(\d{1,3})(\d{5})(?=$|\s|[-=/_])/, (full, l: string, mult: string, num: string) => {
