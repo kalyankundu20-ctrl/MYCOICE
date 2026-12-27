@@ -125,6 +125,7 @@ export function TicketAiScannerModal({
   }, [availableNames]);
 
   const [scanning, setScanning] = useState(false);
+  const [liveScanSec, setLiveScanSec] = useState(0);
   const [progress, setProgress] = useState<PhotoBatchProgress | null>(null);
   const [elapsedMs, setElapsedMs] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -169,6 +170,20 @@ export function TicketAiScannerModal({
     });
     warmAiTicketScanner(authContext);
   }, [open, authContext]);
+
+  // Live elapsed timer during photo scan so user sees instant second-by-second feedback
+  useEffect(() => {
+    if (!scanning) {
+      setLiveScanSec(0);
+      return;
+    }
+    const startMs = Date.now();
+    setLiveScanSec(0);
+    const id = window.setInterval(() => {
+      setLiveScanSec(Math.floor((Date.now() - startMs) / 1000));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [scanning]);
 
   const computeBaseTsv = useCallback(
     (textVal: string, photoVal: string) => {
@@ -1362,6 +1377,7 @@ export function TicketAiScannerModal({
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>
                     Scanning {progress.completedPhotos}/{progress.totalPhotos} photos
+                    {liveScanSec > 0 ? ` · ${liveScanSec}s` : ''}
                   </span>
                 </span>
                 <span className="font-mono-tabular">

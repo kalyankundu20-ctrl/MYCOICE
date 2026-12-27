@@ -459,52 +459,30 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
   const modelPlan: Array<{
     name: 'gemini-3.5-flash-lite' | 'gemini-helium';
-    stream: boolean;
     timeoutMs: number;
-    firstTokenTimeoutMs?: number;
-    thinkingLevel?: 'minimal' | 'low';
+    thinkingLevel?: 'minimal';
   }> = [
     {
+      // Omit thinking_level & max_output_tokens on gemini-3.5-flash-lite (minimal thinking is default)
       name: 'gemini-3.5-flash-lite',
-      stream: true,
-      timeoutMs: isMulti ? 22_000 : 10_000,
-      firstTokenTimeoutMs: isMulti ? 15_000 : 7_000,
-      thinkingLevel: 'minimal',
+      timeoutMs: isMulti ? 11_000 : 7_500,
     },
     {
       name: 'gemini-helium',
-      stream: true,
-      timeoutMs: isMulti ? 22_000 : 12_000,
-      firstTokenTimeoutMs: isMulti ? 15_000 : 8_000,
+      timeoutMs: isMulti ? 14_000 : 9_500,
       thinkingLevel: 'minimal',
     },
   ];
-  let lastStatus = 500;
-  let lastError: unknown = null;
-  let streamStarted = false;
 
-  const extractDeltaText = (evObj: Record<string, unknown>): string => {
-    const evType = typeof evObj.event_type === 'string' ? evObj.event_type : '';
-    if (evType === 'step.delta' || evType === 'content.delta') {
-      const delta = evObj.delta as Record<string, unknown> | undefined;
-      if (delta && typeof delta === 'object' && delta.type === 'text' && typeof delta.text === 'string') {
-        return delta.text;
-      }
-    }
-    return '';
-  };
-
-  const extractCompletedText = (evObj: Record<string, unknown>): string => {
-    const evType = typeof evObj.event_type === 'string' ? evObj.event_type : '';
-    if (evType !== 'interaction.completed' && evType !== 'interaction.complete') return '';
-    const inter = evObj.interaction as Record<string, unknown> | undefined;
+  const extractInteractionText = (inter: unknown): string => {
     if (!inter || typeof inter !== 'object') return '';
-    if (typeof inter.output_text === 'string' && inter.output_text.trim()) {
-      return inter.output_text;
+    const obj = inter as Record<string, unknown>;
+    if (typeof obj.output_text === 'string' && obj.output_text.trim()) {
+      return obj.output_text.trim();
     }
     const parts: string[] = [];
-    if (Array.isArray(inter.steps)) {
-      for (const s of inter.steps) {
+    if (Array.isArray(obj.steps)) {
+      for (const s of obj.steps) {
         if (!s || typeof s !== 'object') continue;
         const stepObj = s as Record<string, unknown>;
         if (stepObj.type === 'model_output' && Array.isArray(stepObj.content)) {
@@ -517,130 +495,57 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         }
       }
     }
-    if (parts.length === 0 && Array.isArray(inter.outputs)) {
-      for (const o of inter.outputs) {
+    if (parts.length === 0 && Array.isArray(obj.outputs)) {
+      for (const o of obj.outputs) {
         if (o && typeof o === 'object' && (o as Record<string, unknown>).type === 'text') {
           const t = (o as Record<string, unknown>).text;
           if (typeof t === 'string') parts.push(t);
         }
       }
     }
-    return parts.join('');
+    return parts.join('').trim();
   };
 
+  let lastStatus = 500;
+  let lastError: unknown = null;
+  const attemptNotes: string[] = [];
+  const startedAt = Date.now();
+
   for (const plan of modelPlan) {
-    const generationConfig = {
-      max_output_tokens: isMulti ? 4096 : 1024,
-      ...(plan.thinkingLevel ? { thinking_level: plan.thinkingLevel } : {}),
-    };
-    {
-      try {
-        if (plan.stream) {
-          const stream = await withTimeout(
-            ai.interactions.create({
-              model: plan.name,
-              store: false,
-              stream: true,
-              system_instruction: systemInstruction,
-              generation_config: generationConfig,
-              input: inputBlocks,
-            }),
-            plan.timeoutMs
-          );
+    try {
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: plan.name,
+          store: false,
+          system_instruction: systemInstruction,
+          ...(plan.thinkingLevel
+            ? { generation_config: { thinking_level: plan.thinkingLevel } }
+            : {}),
+          input: inputBlocks,
+        }),
+        plan.timeoutMs
+      );
 
-          let emittedChars = 0;
-          let completedFallbackText = '';
-          const firstTokenDeadline =
-            Date.now() + (plan.firstTokenTimeoutMs ?? plan.timeoutMs);
-          const iterator = stream[Symbol.asyncIterator]();
-
-          try {
-            while (true) {
-              const msLeft = firstTokenDeadline - Date.now();
-              if (!streamStarted && msLeft <= 0) {
-                throw new Error('MODEL_TIMEOUT');
-              }
-              const remainingMs = streamStarted ? 12_000 : msLeft;
-              const step = await withTimeout(iterator.next(), remainingMs);
-              if (step.done) break;
-              const rawEvent = step.value;
-              if (!rawEvent || typeof rawEvent !== 'object') continue;
-              const evObj = rawEvent as unknown as Record<string, unknown>;
-              if (evObj.event_type === 'error') {
-                const errInfo = evObj.error as { message?: unknown; code?: unknown } | undefined;
-                const streamErr = new Error(
-                  typeof errInfo?.message === 'string' ? errInfo.message : 'STREAM_EVENT_ERROR'
-                ) as Error & { code?: unknown };
-                if (errInfo?.code !== undefined) streamErr.code = errInfo.code;
-                throw streamErr;
-              }
-
-              const deltaText = extractDeltaText(evObj);
-              if (deltaText) {
-                if (!streamStarted) {
-                  streamStarted = true;
-                  res.statusCode = 200;
-                  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-                  res.setHeader('Cache-Control', 'no-cache, no-transform');
-                  res.setHeader('X-Accel-Buffering', 'no');
-                  (res as ServerResponse & { flushHeaders?: () => void }).flushHeaders?.();
-                }
-                res.write(deltaText);
-                emittedChars += deltaText.length;
-              } else if (emittedChars === 0) {
-                const snap = extractCompletedText(evObj);
-                if (snap) completedFallbackText = snap;
-              }
-            }
-          } catch (streamLoopErr) {
-            void iterator.return?.().catch(() => undefined);
-            throw streamLoopErr;
-          }
-
-          if (streamStarted) {
-            res.end();
-            return;
-          }
-          if (completedFallbackText.trim()) {
-            sendJson(res, 200, { ok: true, text: completedFallbackText.trim() });
-            return;
-          }
-          // Stream yielded 0 chars — fall through to next fast model
-          continue;
-        }
-
-        const interaction = await withTimeout(
-          ai.interactions.create({
-            model: plan.name,
-            store: false,
-            system_instruction: systemInstruction,
-            generation_config: generationConfig,
-            input: inputBlocks,
-          }),
-          plan.timeoutMs
-        );
-
-        const text = typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
-        if (text || plan === modelPlan[modelPlan.length - 1]) {
-          sendJson(res, 200, { ok: true, text });
-          return;
-        }
-        continue;
-      } catch (err: unknown) {
-        if (streamStarted) {
-          res.end();
-          return;
-        }
-        lastError = err;
-        const errMsg = err instanceof Error ? err.message : '';
-        lastStatus = /MODEL_TIMEOUT/i.test(errMsg) ? 504 : getHttpStatusFromGenAiError(err);
-        // Auth/billing/quota failures won't be fixed by switching models — fail fast
-        if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403 || lastStatus === 429) {
-          break;
-        }
-        // Otherwise (timeout, 404, 429, 500, stream issue) immediately try next step
-        continue;
+      const text = extractInteractionText(interaction);
+      if (text || plan === modelPlan[modelPlan.length - 1]) {
+        res.setHeader('X-Ai-Model', plan.name);
+        res.setHeader('X-Ai-Ms', String(Date.now() - startedAt));
+        sendJson(res, 200, { ok: true, text, model: plan.name });
+        return;
       }
+      attemptNotes.push(`${plan.name}:empty`);
+      continue;
+    } catch (err: unknown) {
+      lastError = err;
+      const errMsg = err instanceof Error ? err.message : '';
+      lastStatus = /MODEL_TIMEOUT/i.test(errMsg) ? 504 : getHttpStatusFromGenAiError(err);
+      attemptNotes.push(`${plan.name}:${lastStatus}`);
+      // Auth/billing/permission failures won't be fixed by switching models — fail fast
+      if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
+        break;
+      }
+      // On timeout, 429 (separate model quota bucket), 404, 500 -> immediately try fallback model
+      continue;
     }
   }
 
@@ -648,7 +553,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   const bodyStr = typeof errObj?.body === 'string' ? errObj.body : '';
   let message =
     lastError instanceof Error && lastError.message
-      ? lastError.message.slice(0, 220)
+      ? lastError.message.slice(0, 200)
       : 'AI photo extraction failed.';
   if (lastStatus === 402 || /prepayment credits|billing/i.test(bodyStr + message)) {
     message =
@@ -659,6 +564,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   ) {
     message =
       'Vercel GEMINI_API_KEY invalid ya disabled hai (401). aistudio.google.com/apikey se nayi Free Tier API key lagakar Redeploy karein.';
+  } else if (attemptNotes.length > 0) {
+    message = `${message} [${attemptNotes.join(' -> ')}]`;
   }
   sendJson(res, lastStatus, { error: message });
 }
