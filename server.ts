@@ -1949,7 +1949,7 @@ app.get('/api/relay/party/stream', async (req: Request, res: Response) => {
 // Fast Server-Side AI Ticket Photo Extractor (Main Admin & Share Admin ONLY)
 // ---------------------------------------------------------------------------
 const ALLOWED_AI_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const MAX_IMAGES_PER_BATCH = 6;
+const MAX_IMAGES_PER_BATCH = 12;
 const MAX_IMAGE_BASE64_CHARS = 3_500_000; // ~2.6MB decoded per compressed image
 
 let cachedGenAiClient: GoogleGenAI | null = null;
@@ -2097,7 +2097,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   inputBlocks.push({
     type: 'text',
     text: isMulti
-      ? `Extract ALL rows from each Photo 1..${validatedImages.length} in order as raw 3-col TSV (${prefixLetter}5\t53680\t89). Start each photo with ===PHOTO N===. Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (15, 10).`
+      ? `Extract ALL rows from Photo 1 to Photo ${validatedImages.length} in exact sequence as raw 3-col TSV (${prefixLetter}5\t53680\t89). Put ===PHOTO N=== before each photo's rows. Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (15, 10).`
       : `Extract ALL rows top-to-bottom as raw 3-col TSV (${prefixLetter}5\t53680\t89). Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (15, 10).`,
   });
 
@@ -2109,8 +2109,20 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     firstTokenTimeoutMs?: number;
     thinkingLevel?: 'minimal' | 'low';
   }> = [
-    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: isMulti ? 12_000 : 8_500, firstTokenTimeoutMs: isMulti ? 7_000 : 5_000, thinkingLevel: 'minimal' },
-    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 6_500, thinkingLevel: 'minimal' },
+    {
+      name: 'gemini-3.5-flash-lite',
+      stream: true,
+      timeoutMs: isMulti ? 22_000 : 10_000,
+      firstTokenTimeoutMs: isMulti ? 15_000 : 7_000,
+      thinkingLevel: 'minimal',
+    },
+    {
+      name: 'gemini-helium',
+      stream: true,
+      timeoutMs: isMulti ? 22_000 : 12_000,
+      firstTokenTimeoutMs: isMulti ? 15_000 : 8_000,
+      thinkingLevel: 'minimal',
+    },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;
@@ -2177,7 +2189,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
 
   for (const plan of modelPlan) {
     const generationConfig = {
-      max_output_tokens: isMulti ? 2048 : 1024,
+      max_output_tokens: isMulti ? 4096 : 1024,
       ...(plan.thinkingLevel ? { thinking_level: plan.thinkingLevel } : {}),
     };
     {
@@ -2207,7 +2219,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
               if (!streamStarted && msLeft <= 0) {
                 throw new Error('MODEL_TIMEOUT');
               }
-              const remainingMs = streamStarted ? 8_000 : msLeft;
+              const remainingMs = streamStarted ? 12_000 : msLeft;
               const step = await withTimeout(iterator.next(), remainingMs);
               if (step.done) break;
               const rawEvent = step.value;

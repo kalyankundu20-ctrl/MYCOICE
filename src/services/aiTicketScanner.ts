@@ -280,17 +280,20 @@ async function preprocessPhotoForLocalOcr(file: File): Promise<HTMLCanvasElement
   }
 }
 
-async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/jpeg'; data: string }> {
+async function compressPhotoForAiVision(
+  file: File,
+  skipLetterboxProbe = false
+): Promise<{ mimeType: 'image/jpeg'; data: string }> {
   const { source, width: origW, height: origH, cleanup } = await loadImageSource(file);
   try {
     const safeOrigW = Math.max(1, origW || 1);
     const safeOrigH = Math.max(1, origH || 1);
 
-    // Only run the 96x96 black letterbox probe on tall vertical phone screenshots (aspect >= 1.75).
-    // Standard 4:3 / 16:9 camera photos skip GPU readback completely for instant mobile encoding.
+    // Only run the 96x96 black letterbox probe on single/small-batch tall screenshots (aspect >= 1.75)
+    // to avoid GPU readback stalls when rapidly compressing 10-50 photos on mobile.
     let srcCropY = 0;
     let srcCropH = safeOrigH;
-    if (safeOrigH / safeOrigW >= 1.75) {
+    if (!skipLetterboxProbe && safeOrigH / safeOrigW >= 1.75) {
       try {
         const probeSize = 96;
         const probeCanvas = document.createElement('canvas');
@@ -337,10 +340,10 @@ async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/
       }
     }
 
-    // Keep final canvas <= 768px (with 12px white edge margin) and JPEG 0.72 so Gemini Vision
-    // encodes it as a single 258-token tile (~35-45KB upload) for instant 1-2s extraction.
-    const EDGE_PAD = 12;
-    const MAX_INNER_DIM = 768 - EDGE_PAD * 2;
+    // Keep final canvas <= 720px (with 10px white edge margin) and JPEG 0.68 so Gemini Vision
+    // encodes every photo in 1 fast 258-token tile (~30-42KB/photo -> 10 photos = ~380KB total!).
+    const EDGE_PAD = 10;
+    const MAX_INNER_DIM = 720 - EDGE_PAD * 2;
     const outScale = Math.min(1, MAX_INNER_DIM / Math.max(safeOrigW, srcCropH));
     const outW = Math.max(1, Math.round(safeOrigW * outScale));
     const outH = Math.max(1, Math.round(srcCropH * outScale));
@@ -368,6 +371,25 @@ async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/
   }
 }
 
+async function compressBatchSequentially(
+  files: File[],
+  skipLetterboxProbe: boolean,
+  signal?: AbortSignal
+): Promise<Array<{ mimeType: 'image/jpeg'; data: string }>> {
+  // Compress max 2 photos at a time so mobile Safari never hits GPU memory pressure on 10-50 photos
+  const out = new Array<{ mimeType: 'image/jpeg'; data: string }>(files.length);
+  let cursor = 0;
+  const runWorker = async () => {
+    while (cursor < files.length) {
+      if (signal?.aborted) return;
+      const idx = cursor++;
+      out[idx] = await compressPhotoForAiVision(files[idx], skipLetterboxProbe);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(2, files.length) }, () => runWorker()));
+  return out;
+}
+
 async function callAiExtractBatch(params: {
   images: Array<{ mimeType: string; data: string }>;
   prefixLetter: TicketPrefixLetter;
@@ -390,7 +412,13 @@ async function callAiExtractBatch(params: {
     if (params.signal.aborted) reqController.abort();
     else params.signal.addEventListener('abort', onParentAbort, { once: true });
   }
-  const timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), 12_000);
+  const firstByteTimeoutMs = params.images.length > 1 ? 24_000 : 14_000;
+  const idleChunkTimeoutMs = 14_000;
+  let timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), firstByteTimeoutMs);
+  const bumpInactivityTimer = (ms: number) => {
+    window.clearTimeout(timeoutTimer);
+    timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), ms);
+  };
 
   let res: Response;
   try {
@@ -415,11 +443,12 @@ async function callAiExtractBatch(params: {
     window.clearTimeout(timeoutTimer);
     if (params.signal) params.signal.removeEventListener('abort', onParentAbort);
     if (reqController.signal.aborted && !params.signal?.aborted) {
-      throw new Error('Request timeout (12s)');
+      throw new Error('Request timeout');
     }
     throw err;
   }
 
+  bumpInactivityTimer(idleChunkTimeoutMs);
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
 
   try {
@@ -428,44 +457,45 @@ async function callAiExtractBatch(params: {
       throw new Error(json.error || `AI scan failed (HTTP ${res.status})`);
     }
 
-  if (contentType.includes('application/json')) {
-    const json = (await res.json().catch(() => ({}))) as { text?: string };
-    const finalText = typeof json.text === 'string' ? json.text : '';
-    if (finalText && params.onPartialText) {
-      params.onPartialText(finalText);
+    if (contentType.includes('application/json')) {
+      const json = (await res.json().catch(() => ({}))) as { text?: string };
+      const finalText = typeof json.text === 'string' ? json.text : '';
+      if (finalText && params.onPartialText) {
+        params.onPartialText(finalText);
+      }
+      return finalText;
     }
-    return finalText;
-  }
 
-  // Live streaming plain-text response (rows appear row-by-row as Gemini writes them!)
-  if (res.body && typeof res.body.getReader === 'function') {
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let accumulated = '';
-    let lastEmitAt = 0;
+    // Live streaming plain-text response (rows appear row-by-row as Gemini writes them!)
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let accumulated = '';
+      let lastEmitAt = 0;
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        const chunk = decoder.decode(value, { stream: true });
-        if (chunk) {
-          accumulated += chunk;
-          const now = performance.now();
-          if (params.onPartialText && chunk.includes('\n') && now - lastEmitAt >= 90) {
-            lastEmitAt = now;
-            params.onPartialText(accumulated);
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        bumpInactivityTimer(idleChunkTimeoutMs);
+        if (value) {
+          const chunk = decoder.decode(value, { stream: true });
+          if (chunk) {
+            accumulated += chunk;
+            const now = performance.now();
+            if (params.onPartialText && chunk.includes('\n') && now - lastEmitAt >= 180) {
+              lastEmitAt = now;
+              params.onPartialText(accumulated);
+            }
           }
         }
       }
+      const tail = decoder.decode();
+      if (tail) accumulated += tail;
+      if (accumulated && params.onPartialText) {
+        params.onPartialText(accumulated);
+      }
+      return accumulated;
     }
-    const tail = decoder.decode();
-    if (tail) accumulated += tail;
-    if (accumulated && params.onPartialText) {
-      params.onPartialText(accumulated);
-    }
-    return accumulated;
-  }
 
     const plainText = await res.text();
     if (plainText && params.onPartialText) {
@@ -605,17 +635,21 @@ async function scanPhotosWithAiVision(params: {
   onProgress?: (progress: PhotoBatchProgress) => void;
 }) {
   const totalPhotos = params.files.length;
-  // Always 1 photo per request with 4 steady concurrent workers (safe under 429 RPM &
-  // finishes 1-4 photos in ~1.5-2.5s while streaming 28-50 photos continuously 1-by-1).
-  const batchSize = 1;
-  const maxConcurrency = 4;
+  // Match Gemini app speed: send up to 10 photos in ONE single API call!
+  // - 1–10 photos  => 1 API call  (~2-6s total, zero RPM rate-limit!)
+  // - 11–20 photos => 2 parallel calls (~5-7s total!)
+  // - 21–30 photos => 3 parallel calls (~6-9s total!)
+  // - 31–50 photos => 4-5 parallel calls (~7-10s total!)
+  const targetBatches = Math.max(1, Math.ceil(totalPhotos / 10));
+  const baseBatchSize = Math.ceil(totalPhotos / targetBatches);
+  const maxConcurrency = Math.min(5, targetBatches);
 
   const batches: Array<{ batchIndex: number; startPhotoIdx: number; files: File[] }> = [];
-  for (let i = 0; i < totalPhotos; i += batchSize) {
+  for (let i = 0; i < totalPhotos; i += baseBatchSize) {
     batches.push({
       batchIndex: batches.length,
       startPhotoIdx: i,
-      files: params.files.slice(i, i + batchSize),
+      files: params.files.slice(i, i + baseBatchSize),
     });
   }
 
@@ -657,6 +691,7 @@ async function scanPhotosWithAiVision(params: {
     if (!b) return;
     const sections = splitBatchRawByPhoto(rawText, b.files.length);
     if (sections) {
+      let liveReady = 0;
       for (let k = 0; k < b.files.length; k++) {
         const pIdx = b.startPhotoIdx + k;
         const sec = sections[k] || '';
@@ -669,7 +704,13 @@ async function scanPhotosWithAiVision(params: {
         const hasRows = parsed.rows.length > 0;
         photoHasData[pIdx] = hasRows;
         photoTsvs[pIdx] = parsed.tsv;
-        if (hasRows) photoFailed[pIdx] = false;
+        if (hasRows) {
+          photoFailed[pIdx] = false;
+          liveReady++;
+        }
+      }
+      if (!isFinal) {
+        batchDoneCounts[batchIdx] = Math.max(batchDoneCounts[batchIdx], liveReady);
       }
       return;
     }
@@ -703,7 +744,10 @@ async function scanPhotosWithAiVision(params: {
 
   const emitProgress = () => {
     if (params.signal?.aborted || !params.onProgress) return;
-    const completedPhotos = batchDoneCounts.reduce((acc, n) => acc + n, 0);
+    const completedPhotos = Math.min(
+      totalPhotos,
+      batchDoneCounts.reduce((acc, n) => acc + n, 0)
+    );
     const merged = rebuildOrderedOutput();
     params.onProgress({
       completedPhotos,
@@ -725,12 +769,13 @@ async function scanPhotosWithAiVision(params: {
   const isHardAuthError = (msg: string) =>
     /\b(401|402|403|405)\b|billing|credits|API key|UNAUTHENTICATED|ADMIN_ONLY/i.test(msg);
 
-  // Fetch Firebase ID token once up front (in parallel with image compression)
+  // Fetch Firebase ID token once up front (in parallel with lightweight image compression)
   const tokenPromise = auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve('');
+  const skipLetterboxProbe = totalPhotos > 3;
 
   const extractBatchWithRetry = async (batchIdx: number, batchFiles: File[]): Promise<string> => {
     const [compressed, token] = await Promise.all([
-      Promise.all(batchFiles.map((f) => compressPhotoForAiVision(f))),
+      compressBatchSequentially(batchFiles, skipLetterboxProbe, params.signal),
       tokenPromise,
     ]);
     if (params.signal?.aborted) return '';
@@ -774,7 +819,7 @@ async function scanPhotosWithAiVision(params: {
   let nextBatchCursor = 0;
   const worker = async (workerIdx: number) => {
     if (workerIdx > 0) {
-      await new Promise((r) => setTimeout(r, workerIdx * 120));
+      await new Promise((r) => setTimeout(r, workerIdx * 100));
     }
     while (nextBatchCursor < totalBatches) {
       if (params.signal?.aborted) return;

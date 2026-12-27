@@ -794,14 +794,16 @@ export function TicketAiScannerModal({
         });
       }
       if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        const maxDim = Math.max(img.naturalWidth, img.naturalHeight);
+        const scale = Math.min(1, 1024 / maxDim);
         const canvas = document.createElement('canvas');
-        canvas.width = img.naturalWidth;
-        canvas.height = img.naturalHeight;
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
         const ctx = canvas.getContext('2d');
         if (ctx) {
-          ctx.drawImage(img, 0, 0);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
           const blob = await new Promise<Blob | null>((resolve) =>
-            canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.92)
+            canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.8)
           );
           if (blob && blob.size > 0) {
             return new File([blob], `pasted_canvas_${Date.now()}_${index}.jpg`, {
