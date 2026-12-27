@@ -1845,6 +1845,11 @@ app.use(
   }
 );
 
+app.get('/api/ai/extract-tickets', (_req: Request, res: Response) => {
+  getGenAiClient();
+  res.json({ ok: true, warm: true });
+});
+
 app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   const user = await verifyFirebaseIdToken(extractBearerToken(req));
   if (!user) {
@@ -1865,6 +1870,12 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     : null;
   if (!adminOk && (!agentAuth || !agentAuth.ok)) {
     res.status(403).json({ error: 'ADMIN_OR_SHARE_ADMIN_ONLY' });
+    return;
+  }
+
+  if (body.warmup === true) {
+    getGenAiClient();
+    res.json({ ok: true, warm: true });
     return;
   }
 
@@ -1927,7 +1938,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   }
   inputBlocks.push({
     type: 'text',
-    text: `Extract ONLY dark, normal left-to-right front-side ticket rows as raw TSV (${prefixLetter}5\\t53680\\t89). IGNORE faint, gray, or backwards mirror-reversed bleed-through ink from the back of the paper, and skip crossed-out lines. Append <TAB>TotalQty on range lines showing a total.`,
+    text: `Extract ONLY dark front-side ticket rows as raw TSV (${prefixLetter}5\t53680\t89). Ignore bleed-through ink & crossed-out lines. Add <TAB>TotalQty on range lines with total.`,
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
@@ -1938,9 +1949,9 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     firstTokenTimeoutMs?: number;
     thinkingLevel?: 'minimal' | 'low';
   }> = [
-    { name: 'gemini-helium', stream: true, timeoutMs: 5_000, firstTokenTimeoutMs: 4_200, thinkingLevel: 'minimal' },
-    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 5_500, firstTokenTimeoutMs: 4_500 },
-    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 7_000 },
+    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 4_500, firstTokenTimeoutMs: 2_400 },
+    { name: 'gemini-helium', stream: true, timeoutMs: 5_500, firstTokenTimeoutMs: 4_000, thinkingLevel: 'minimal' },
+    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 6_500 },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;

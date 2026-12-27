@@ -192,6 +192,26 @@ function readFsStringArray(fields: FirestoreDocFields, key: string): string[] {
     .filter(Boolean);
 }
 
+const AUTH_CACHE_TTL_MS = 60_000;
+const cachedAuthDecisions = new Map<string, number>();
+
+function getCachedAuthValid(cacheKey: string): boolean {
+  const exp = cachedAuthDecisions.get(cacheKey);
+  if (!exp) return false;
+  if (Date.now() > exp) {
+    cachedAuthDecisions.delete(cacheKey);
+    return false;
+  }
+  return true;
+}
+
+function setCachedAuthValid(cacheKey: string): void {
+  if (cachedAuthDecisions.size > 200) {
+    cachedAuthDecisions.clear();
+  }
+  cachedAuthDecisions.set(cacheKey, Date.now() + AUTH_CACHE_TTL_MS);
+}
+
 async function isAuthorizedAdminOrShareAdmin(params: {
   user: VerifiedFirebaseToken;
   token: string;
@@ -206,33 +226,42 @@ async function isAuthorizedAdminOrShareAdmin(params: {
     return true;
   }
 
-  // Check Main Admin via Firestore agency doc (enforced by Firestore rules using user's Bearer token)
-  const agencyFields = await fetchFirestoreDoc(`agencies/${encodeURIComponent(agencyId)}`, token);
+  const cacheKey = `${user.uid}|${agencyId}|${agentId}|${accessKey ? crypto.createHash('sha256').update(accessKey).digest('hex').slice(0, 16) : ''}`;
+  if (getCachedAuthValid(cacheKey)) {
+    return true;
+  }
+
+  // Run Main Admin & Share Admin Firestore doc checks in parallel to eliminate sequential RTT
+  const [agencyFields, agentFields] = await Promise.all([
+    fetchFirestoreDoc(`agencies/${encodeURIComponent(agencyId)}`, token),
+    agentId
+      ? fetchFirestoreDoc(
+          `agencies/${encodeURIComponent(agencyId)}/agents/${encodeURIComponent(agentId)}`,
+          token
+        )
+      : Promise.resolve(null),
+  ]);
+
   if (agencyFields) {
     const ownerUid = agencyFields.ownerUid?.stringValue || '';
     const adminUids = readFsStringArray(agencyFields, 'adminUids');
     if (user.emailVerified && (ownerUid === user.uid || adminUids.includes(user.uid))) {
+      setCachedAuthValid(cacheKey);
       return true;
     }
   }
 
-  // Check active Share Admin via Firestore agent doc
-  if (agentId) {
-    const agentFields = await fetchFirestoreDoc(
-      `agencies/${encodeURIComponent(agencyId)}/agents/${encodeURIComponent(agentId)}`,
-      token
-    );
-    if (agentFields && agentFields.active?.booleanValue !== false) {
-      const assignedUid = agentFields.assignedUid?.stringValue || '';
-      const assignedUids = readFsStringArray(agentFields, 'assignedUids');
-      const storedKey = agentFields.accessKey?.stringValue || '';
-      if (
-        assignedUid === user.uid ||
-        assignedUids.includes(user.uid) ||
-        Boolean(accessKey && storedKey && safeEqualStrings(storedKey, accessKey))
-      ) {
-        return true;
-      }
+  if (agentFields && agentFields.active?.booleanValue !== false) {
+    const assignedUid = agentFields.assignedUid?.stringValue || '';
+    const assignedUids = readFsStringArray(agentFields, 'assignedUids');
+    const storedKey = agentFields.accessKey?.stringValue || '';
+    if (
+      assignedUid === user.uid ||
+      assignedUids.includes(user.uid) ||
+      Boolean(accessKey && storedKey && safeEqualStrings(storedKey, accessKey))
+    ) {
+      setCachedAuthValid(cacheKey);
+      return true;
     }
   }
 
@@ -302,6 +331,14 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
+  if (req.method === 'GET') {
+    // Lightweight warm-up ping to pre-warm Vercel lambda, Google JWKS certs & Gemini SDK client
+    getGenAiClient();
+    await getGooglePublicCerts(false).catch(() => undefined);
+    sendJson(res, 200, { ok: true, warm: true });
+    return;
+  }
+
   if (req.method !== 'POST') {
     sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
     return;
@@ -340,6 +377,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   });
   if (!authorized) {
     sendJson(res, 403, { error: 'ADMIN_OR_SHARE_ADMIN_ONLY' });
+    return;
+  }
+
+  if (body.warmup === true) {
+    getGenAiClient();
+    sendJson(res, 200, { ok: true, warm: true });
     return;
   }
 
@@ -406,7 +449,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   }
   inputBlocks.push({
     type: 'text',
-    text: `Extract ONLY dark, normal left-to-right front-side ticket rows as raw TSV (${prefixLetter}5\\t53680\\t89). IGNORE faint, gray, or backwards mirror-reversed bleed-through ink from the back of the paper, and skip crossed-out lines. Append <TAB>TotalQty on range lines showing a total.`,
+    text: `Extract ONLY dark front-side ticket rows as raw TSV (${prefixLetter}5\t53680\t89). Ignore bleed-through ink & crossed-out lines. Add <TAB>TotalQty on range lines with total.`,
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
@@ -417,9 +460,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     firstTokenTimeoutMs?: number;
     thinkingLevel?: 'minimal' | 'low';
   }> = [
-    { name: 'gemini-helium', stream: true, timeoutMs: 5_000, firstTokenTimeoutMs: 4_200, thinkingLevel: 'minimal' },
-    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 5_500, firstTokenTimeoutMs: 4_500 },
-    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 7_000 },
+    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 4_500, firstTokenTimeoutMs: 2_400 },
+    { name: 'gemini-helium', stream: true, timeoutMs: 5_500, firstTokenTimeoutMs: 4_000, thinkingLevel: 'minimal' },
+    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 6_500 },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;

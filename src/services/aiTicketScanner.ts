@@ -23,9 +23,49 @@ export interface PhotoBatchProgress {
   rowsSoFar: ExtractedTicketRow[];
   tsvSoFar: string;
   failedBatches: number;
+  photoHasData?: boolean[];
 }
 
 export const MAX_SCANNER_PHOTOS = 50;
+
+let lastAiWarmupAt = 0;
+
+/**
+ * Pre-warm the AI serverless endpoint, Google JWKS certs, Gemini SDK client & auth cache
+ * as soon as the scanner opens so photo extraction runs with zero cold-start delay.
+ */
+export function warmAiTicketScanner(authContext: AiScannerAuthContext): void {
+  const now = Date.now();
+  if (now - lastAiWarmupAt < 20_000) return;
+  lastAiWarmupAt = now;
+
+  void (async () => {
+    try {
+      const user = auth.currentUser;
+      if (user) {
+        const token = await user.getIdToken();
+        await fetch('/api/ai/extract-tickets', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            warmup: true,
+            agencyId: authContext.agencyId,
+            agentId: authContext.agentId || '',
+            accessKey: authContext.accessKey || '',
+          }),
+        });
+      } else {
+        await fetch('/api/ai/extract-tickets', { method: 'GET', credentials: 'same-origin' });
+      }
+    } catch {
+      // Silent background warmup
+    }
+  })();
+}
 
 // Persistent warm OCR worker pool (reused across scans for fast ~0.5–1.5s/photo extraction)
 const workerPool: Worker[] = [];
@@ -293,8 +333,8 @@ async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/
       srcCropH = safeOrigH;
     }
 
-    // Single direct drawImage from full-res cropped paper region to sharp 1024px JPEG (fast upload & fast AI tokenization)
-    const MAX_OUT_DIM = 1024;
+    // Single direct drawImage from full-res cropped paper region to crisp 896px JPEG (ultra-fast upload & AI tokenization)
+    const MAX_OUT_DIM = 896;
     const outScale = Math.min(1, MAX_OUT_DIM / Math.max(safeOrigW, srcCropH));
     const outW = Math.max(1, Math.round(safeOrigW * outScale));
     const outH = Math.max(1, Math.round(srcCropH * outScale));
@@ -311,7 +351,7 @@ async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/
     outCtx.imageSmoothingQuality = 'high';
     outCtx.drawImage(source, 0, srcCropY, safeOrigW, srcCropH, 0, 0, outW, outH);
 
-    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.78);
+    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.72);
     const commaIdx = dataUrl.indexOf(',');
     return {
       mimeType: 'image/jpeg',
@@ -388,7 +428,7 @@ async function callAiExtractBatch(params: {
           accumulated += chunk;
           if (
             params.onPartialText &&
-            (chunk.includes('\n') || accumulated.length - lastEmitLen >= 10)
+            (chunk.includes('\n') || accumulated.length - lastEmitLen >= 4)
           ) {
             lastEmitLen = accumulated.length;
             params.onPartialText(accumulated);
@@ -421,6 +461,7 @@ async function scanPhotosWithLocalOcr(params: {
   const totalPhotos = params.files.length;
   const poolSize = getTargetPoolSize(totalPhotos);
   const photoTexts: Array<string | null> = new Array(totalPhotos).fill(null);
+  const photoHasData: boolean[] = new Array(totalPhotos).fill(false);
   const errors: string[] = [];
   let failedPhotos = 0;
   let completedPhotos = 0;
@@ -459,8 +500,10 @@ async function scanPhotosWithLocalOcr(params: {
           initialPrefix: params.initialPrefix,
         });
 
+        let foundRows = check1.rows.length;
+
         // Second-pass fallback with SINGLE_BLOCK if AUTO missed rows
-        if (check1.rows.length === 0) {
+        if (foundRows === 0) {
           await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK });
           const pass2 = await worker.recognize(preprocessedCanvas);
           if (params.signal?.aborted) return;
@@ -471,13 +514,16 @@ async function scanPhotosWithLocalOcr(params: {
           });
           if (check2.rows.length > 0) {
             repairedText = repaired2;
+            foundRows = check2.rows.length;
           }
         }
 
         photoTexts[photoIdx] = repairedText;
+        photoHasData[photoIdx] = foundRows > 0;
       } catch (err: unknown) {
         if (params.signal?.aborted) return;
         failedPhotos++;
+        photoHasData[photoIdx] = false;
         const msg = err instanceof Error ? err.message : 'OCR failed';
         errors.push(`Photo #${photoIdx + 1}: ${msg}`);
       } finally {
@@ -492,6 +538,7 @@ async function scanPhotosWithLocalOcr(params: {
             rowsSoFar: merged.rows,
             tsvSoFar: merged.tsv,
             failedBatches: failedPhotos,
+            photoHasData: [...photoHasData],
           });
         }
       }
@@ -506,6 +553,7 @@ async function scanPhotosWithLocalOcr(params: {
     tsv: finalResult.tsv,
     failedBatches: failedPhotos,
     errors,
+    photoHasData,
   };
 }
 
@@ -519,19 +567,38 @@ async function scanPhotosWithAiVision(params: {
 }) {
   const totalPhotos = params.files.length;
   const batchSize = totalPhotos <= 6 ? 1 : totalPhotos <= 18 ? 2 : 3;
-  const maxConcurrency = 4;
+  const maxConcurrency = 6;
 
-  const batches: Array<{ batchIndex: number; files: File[] }> = [];
+  const batches: Array<{ batchIndex: number; startPhotoIdx: number; files: File[] }> = [];
   for (let i = 0; i < totalPhotos; i += batchSize) {
-    batches.push({ batchIndex: batches.length, files: params.files.slice(i, i + batchSize) });
+    batches.push({
+      batchIndex: batches.length,
+      startPhotoIdx: i,
+      files: params.files.slice(i, i + batchSize),
+    });
   }
 
   const totalBatches = batches.length;
   const batchRawTexts: Array<string | null> = new Array(totalBatches).fill(null);
   const batchDoneCounts: number[] = new Array(totalBatches).fill(0);
+  const photoHasData: boolean[] = new Array(totalPhotos).fill(false);
   const errors: string[] = [];
   let failedBatches = 0;
   let completedBatches = 0;
+
+  const markBatchPhotoHasData = (batchIdx: number, rawText: string) => {
+    const b = batches[batchIdx];
+    if (!b) return;
+    const hasRows =
+      rawText.trim().length > 0 &&
+      extractTicketsToTsv(rawText, {
+        prefixLetter: params.prefixLetter,
+        initialPrefix: params.initialPrefix,
+      }).rows.length > 0;
+    for (let k = 0; k < b.files.length; k++) {
+      photoHasData[b.startPhotoIdx + k] = hasRows;
+    }
+  };
 
   const rebuildOrderedOutput = () => {
     const combinedRaw = batchRawTexts
@@ -555,6 +622,7 @@ async function scanPhotosWithAiVision(params: {
       rowsSoFar: merged.rows,
       tsvSoFar: merged.tsv,
       failedBatches,
+      photoHasData: [...photoHasData],
     });
   };
 
@@ -576,6 +644,7 @@ async function scanPhotosWithAiVision(params: {
 
     const handleLivePartial = (partial: string) => {
       batchRawTexts[batchIdx] = partial;
+      markBatchPhotoHasData(batchIdx, partial);
       emitProgress();
     };
 
@@ -597,7 +666,7 @@ async function scanPhotosWithAiVision(params: {
       }
 
       // Automatic retry on transient 504/502/500/429/network hiccup
-      await new Promise((r) => setTimeout(r, 600));
+      await new Promise((r) => setTimeout(r, 400));
       if (params.signal?.aborted) throw firstErr;
 
       if (compressed.length === 1) {
@@ -625,6 +694,7 @@ async function scanPhotosWithAiVision(params: {
           signal: params.signal,
           onPartialText: (p) => {
             batchRawTexts[batchIdx] = [...parts, p].join('\n');
+            markBatchPhotoHasData(batchIdx, batchRawTexts[batchIdx] || '');
             emitProgress();
           },
         });
@@ -643,6 +713,7 @@ async function scanPhotosWithAiVision(params: {
       try {
         const rawText = await extractBatchWithRetry(myIdx, batch.files);
         batchRawTexts[myIdx] = rawText;
+        markBatchPhotoHasData(myIdx, rawText);
       } catch (err: unknown) {
         if (params.signal?.aborted) return;
         const msg = err instanceof Error ? err.message : 'AI batch failed';
@@ -659,6 +730,9 @@ async function scanPhotosWithAiVision(params: {
             });
             if (localFallback.rows.length > 0 && localFallback.tsv.trim()) {
               batchRawTexts[myIdx] = localFallback.tsv;
+              for (let k = 0; k < batch.files.length; k++) {
+                photoHasData[batch.startPhotoIdx + k] = Boolean(localFallback.photoHasData[k]);
+              }
               rescuedByLocal = true;
             }
           } catch {
@@ -685,11 +759,12 @@ async function scanPhotosWithAiVision(params: {
     tsv: finalResult.tsv,
     failedBatches,
     errors,
+    photoHasData,
   };
 }
 
 /**
- * Scan 1 to 50 photos in exact sequence using Gemini Vision (same model as Gemini Helium)
+ * Scan 1 to 50 photos in exact sequence using Gemini Vision
  * with automatic silent local OCR fallback for typed screenshots if the API key is missing/unconfigured.
  */
 export async function scanPhotosInSequence(params: {
@@ -704,10 +779,11 @@ export async function scanPhotosInSequence(params: {
   tsv: string;
   failedBatches: number;
   errors: string[];
+  photoHasData: boolean[];
 }> {
   const limitedFiles = params.files.slice(0, MAX_SCANNER_PHOTOS);
   if (limitedFiles.length === 0) {
-    return { rows: [], tsv: '', failedBatches: 0, errors: [] };
+    return { rows: [], tsv: '', failedBatches: 0, errors: [], photoHasData: [] };
   }
   const initialPrefix = params.initialPrefix || `${params.prefixLetter}5`;
 

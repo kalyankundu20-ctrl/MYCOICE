@@ -28,6 +28,7 @@ import { auth } from '../firebase';
 import {
   MAX_SCANNER_PHOTOS,
   scanPhotosInSequence,
+  warmAiTicketScanner,
   type AiScannerAuthContext,
   type PhotoBatchProgress,
 } from '../services/aiTicketScanner';
@@ -42,6 +43,7 @@ interface QueuedPhoto {
   id: string;
   file: File;
   previewUrl: string;
+  hasData?: boolean;
 }
 
 interface ExistingSheetRowLite {
@@ -150,13 +152,14 @@ export function TicketAiScannerModal({
     };
   }, []);
 
-  // Pre-warm Firebase ID token as soon as the scanner opens so uploads start in 0ms
+  // Pre-warm Firebase ID token & AI serverless endpoint as soon as scanner opens so scans start in 0ms
   useEffect(() => {
     if (!open) return;
     void auth.currentUser?.getIdToken().catch(() => {
       // Ignore silent pre-warm failure
     });
-  }, [open]);
+    warmAiTicketScanner(authContext);
+  }, [open, authContext]);
 
   const computeBaseTsv = useCallback(
     (textVal: string, photoVal: string) => {
@@ -377,11 +380,14 @@ export function TicketAiScannerModal({
   };
 
   const runPhotoScan = useCallback(
-    async (targetFiles: File[]) => {
-      if (targetFiles.length === 0) {
+    async (targetPhotos: QueuedPhoto[]) => {
+      if (targetPhotos.length === 0) {
         setPhotoTsv('');
         return;
       }
+      const targetFiles = targetPhotos.map((p) => p.file);
+      const scannedIds = targetPhotos.slice(0, MAX_SCANNER_PHOTOS).map((p) => p.id);
+
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -393,13 +399,24 @@ export function TicketAiScannerModal({
       setDeletedBannerMsg(null);
       setProgress({
         completedPhotos: 0,
-        totalPhotos: Math.min(targetFiles.length, MAX_SCANNER_PHOTOS),
+        totalPhotos: scannedIds.length,
         completedBatches: 0,
         totalBatches: 1,
         rowsSoFar: [],
         tsvSoFar: '',
         failedBatches: 0,
       });
+
+      const applyPhotoHasData = (flags?: boolean[]) => {
+        if (!flags || flags.length === 0) return;
+        const mapById = new Map<string, boolean>();
+        for (let i = 0; i < scannedIds.length && i < flags.length; i++) {
+          mapById.set(scannedIds[i], Boolean(flags[i]));
+        }
+        setPhotos((prev) =>
+          prev.map((p) => (mapById.has(p.id) ? { ...p, hasData: mapById.get(p.id) } : p))
+        );
+      };
 
       const startedAt = performance.now();
       try {
@@ -414,11 +431,15 @@ export function TicketAiScannerModal({
             if (prog.tsvSoFar) {
               setPhotoTsv(prog.tsvSoFar);
             }
+            if (prog.photoHasData) {
+              applyPhotoHasData(prog.photoHasData);
+            }
           },
         });
 
         if (controller.signal.aborted) return;
 
+        applyPhotoHasData(result.photoHasData);
         setPhotoTsv(result.tsv);
         setElapsedMs(Math.max(1, Math.round(performance.now() - startedAt)));
 
@@ -475,7 +496,7 @@ export function TicketAiScannerModal({
       );
 
       if (autoScan) {
-        void runPhotoScan(combined.map((p) => p.file));
+        void runPhotoScan(combined);
       }
     },
     [runPhotoScan]
@@ -503,7 +524,7 @@ export function TicketAiScannerModal({
       setProgress(null);
       setErrorMsg(null);
     } else {
-      void runPhotoScan(nextPhotos.map((p) => p.file));
+      void runPhotoScan(nextPhotos);
     }
   };
 
@@ -791,6 +812,28 @@ export function TicketAiScannerModal({
       rangeOverride: '',
     }));
     onAddEntriesToSheet(entries);
+
+    // Clear all images whose data was extracted (keep only failed/0-row photos if any) & empty both text/output boxes
+    abortRef.current?.abort();
+    setScanning(false);
+    const remainingFailedPhotos: QueuedPhoto[] = [];
+    for (const p of photosRef.current) {
+      if (p.hasData === false) {
+        remainingFailedPhotos.push(p);
+      } else {
+        URL.revokeObjectURL(p.previewUrl);
+      }
+    }
+    setPhotos(remainingFailedPhotos);
+    setRawTextInput('');
+    setPhotoTsv('');
+    setOutputTsv('');
+    setBulkItemOverride('');
+    setConfirmDeleteOpen(false);
+    setDeletedBannerMsg(null);
+    setProgress(null);
+    setElapsedMs(null);
+    setErrorMsg(null);
     onClose();
   };
 
@@ -859,7 +902,7 @@ export function TicketAiScannerModal({
                   type="button"
                   onClick={() => {
                     AppSounds.tap();
-                    void runPhotoScan(photos.map((p) => p.file));
+                    void runPhotoScan(photos);
                   }}
                   className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
                 >
