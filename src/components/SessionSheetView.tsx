@@ -62,6 +62,7 @@ import {
 import { SessionLimitOver20Panel } from './SessionLimitOver20Panel';
 import { TicketAiScannerModal } from './TicketAiScannerModal';
 import type { AiScannerAuthContext } from '../services/aiTicketScanner';
+import { buildBulkSellerPatches } from '../utils/bulkSellerAutofill';
 
 type EditableColKey = 'name' | 'item' | 'start' | 'end' | 'qtyOverride';
 const EDITABLE_COLS: EditableColKey[] = [
@@ -849,6 +850,7 @@ export const SessionSheetView = memo(function SessionSheetView({
   const [rangeSelectMode, setRangeSelectMode] = useState(false);
   const [showSelectionHandles, setShowSelectionHandles] = useState(false);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkEditField, setBulkEditField] = useState<'name' | 'item' | 'cell'>('item');
   const [bulkEditValue, setBulkEditValue] = useState('');
   const lastCheckedIdxRef = useRef<number | null>(null);
   const [rangeAnchor, setRangeAnchor] = useState<CellCoord | null>(null);
@@ -3069,15 +3071,38 @@ export const SessionSheetView = memo(function SessionSheetView({
     const sourceRow = filteredRows[cellRangeBounds.minRow];
     if (!sourceRow) return;
 
-    const patches: Array<{ rowId: string; patch: Partial<TicketEntryRow> }> = [];
+    const patchByRowId = new Map<string, Partial<TicketEntryRow>>();
+    const includesNameCol = cellRangeBounds.minCol <= 0 && cellRangeBounds.maxCol >= 0;
+
+    if (includesNameCol) {
+      const sourceSeller = (sourceRow.name || sourceRow.resolvedName || '').trim().toUpperCase();
+      if (sourceSeller) {
+        const rangeIds = new Set<string>();
+        for (let r = cellRangeBounds.minRow; r <= cellRangeBounds.maxRow; r++) {
+          const targetRow = filteredRows[r];
+          if (targetRow) rangeIds.add(targetRow.id);
+        }
+        const { patches: sellerPatches } = buildBulkSellerPatches(
+          computation.rows,
+          rangeIds,
+          sourceSeller
+        );
+        for (const sp of sellerPatches) {
+          patchByRowId.set(sp.rowId, { ...(patchByRowId.get(sp.rowId) || {}), ...sp.patch });
+        }
+      }
+    }
+
     for (let r = cellRangeBounds.minRow + 1; r <= cellRangeBounds.maxRow; r++) {
       const targetRow = filteredRows[r];
       if (!targetRow) continue;
-      const patch: Partial<TicketEntryRow> = {};
+      const patch: Partial<TicketEntryRow> = { ...(patchByRowId.get(targetRow.id) || {}) };
       for (let c = cellRangeBounds.minCol; c <= cellRangeBounds.maxCol; c++) {
         const key = EDITABLE_COLS[c];
         if (key === 'name') {
-          patch.name = sourceRow.name || sourceRow.resolvedName || '';
+          if (!patchByRowId.has(targetRow.id)) {
+            patch.name = sourceRow.name || sourceRow.resolvedName || '';
+          }
         } else if (key === 'qtyOverride') {
           patch.qtyOverride =
             sourceRow.qtyOverride !== ''
@@ -3089,14 +3114,36 @@ export const SessionSheetView = memo(function SessionSheetView({
           patch[key] = sourceRow[key];
         }
       }
-      patches.push({ rowId: targetRow.id, patch });
+      patchByRowId.set(targetRow.id, patch);
     }
 
+    const patches = Array.from(patchByRowId.entries()).map(([rowId, patch]) => ({ rowId, patch }));
     if (patches.length === 0) return;
     AppSounds.add();
     onBatchPatchRows(patches);
-    showPasteNotice(`Filled down ${patches.length} row${patches.length > 1 ? 's' : ''}`);
-  }, [readOnly, cellRangeBounds, filteredRows, onBatchPatchRows, showPasteNotice]);
+    const fillCount = cellRangeBounds.maxRow - cellRangeBounds.minRow;
+    showPasteNotice(`Filled down ${fillCount} row${fillCount > 1 ? 's' : ''}`);
+  }, [readOnly, cellRangeBounds, filteredRows, computation.rows, onBatchPatchRows, showPasteNotice]);
+
+  const handleOpenBulkSellerEdit = useCallback(() => {
+    if (readOnly) return;
+    AppSounds.tap();
+    if (bulkEditOpen && bulkEditField === 'name') {
+      setBulkEditOpen(false);
+      return;
+    }
+    let currentSeller = '';
+    if (selectedRowIds.size > 0) {
+      const firstSelected = filteredRows.find((r) => selectedRowIds.has(r.id));
+      currentSeller = (firstSelected?.name || firstSelected?.resolvedName || '').trim().toUpperCase();
+    } else if (hasMultiCellRange && cellRangeBounds) {
+      const firstRow = filteredRows[cellRangeBounds.minRow];
+      currentSeller = (firstRow?.name || firstRow?.resolvedName || '').trim().toUpperCase();
+    }
+    setBulkEditField('name');
+    setBulkEditValue(currentSeller);
+    setBulkEditOpen(true);
+  }, [readOnly, bulkEditOpen, bulkEditField, selectedRowIds, hasMultiCellRange, cellRangeBounds, filteredRows]);
 
   const handleOpenBulkEdit = useCallback(() => {
     if (readOnly) return;
@@ -3104,10 +3151,16 @@ export const SessionSheetView = memo(function SessionSheetView({
     if (hasMultiCellRange && cellRangeBounds) {
       const firstRow = filteredRows[cellRangeBounds.minRow];
       const key = EDITABLE_COLS[cellRangeBounds.minCol];
+      const isNameOnly = cellRangeBounds.minCol === 0 && cellRangeBounds.maxCol === 0;
+      const nextField: 'name' | 'cell' = isNameOnly ? 'name' : 'cell';
+      if (bulkEditOpen && bulkEditField === nextField) {
+        setBulkEditOpen(false);
+        return;
+      }
       if (firstRow && key) {
         const initVal =
           key === 'name'
-            ? firstRow.name || firstRow.resolvedName || ''
+            ? (firstRow.name || firstRow.resolvedName || '').trim().toUpperCase()
             : key === 'qtyOverride'
               ? firstRow.qtyOverride !== ''
                 ? firstRow.qtyOverride
@@ -3119,32 +3172,105 @@ export const SessionSheetView = memo(function SessionSheetView({
       } else {
         setBulkEditValue('');
       }
+      setBulkEditField(nextField);
       setBulkEditOpen(true);
       return;
     }
     if (selectedRowIds.size > 0) {
+      if (bulkEditOpen && bulkEditField === 'item') {
+        setBulkEditOpen(false);
+        return;
+      }
       const firstSelected = filteredRows.find((r) => selectedRowIds.has(r.id));
+      setBulkEditField('item');
       setBulkEditValue(firstSelected?.item || sessionDefaultItem);
       setBulkEditOpen(true);
     }
-  }, [hasMultiCellRange, cellRangeBounds, filteredRows, selectedRowIds, sessionDefaultItem]);
+  }, [
+    readOnly,
+    bulkEditOpen,
+    bulkEditField,
+    hasMultiCellRange,
+    cellRangeBounds,
+    filteredRows,
+    selectedRowIds,
+    sessionDefaultItem,
+  ]);
 
   const handleApplyBulkEdit = useCallback(
     (e?: React.FormEvent) => {
       if (e) e.preventDefault();
       if (readOnly) return;
       const rawVal = bulkEditValue.trim();
+
+      // Bulk Seller Name mode (checkboxes + Range OR multi-cell range) with autofill + boundary safety
+      if (bulkEditField === 'name') {
+        const cleanSeller = rawVal.toUpperCase();
+        if (!cleanSeller) {
+          AppSounds.warning();
+          showPasteNotice('Pehle Seller Name select karein');
+          return;
+        }
+        const targetIds = new Set<string>();
+        if (selectedRowIds.size > 0) {
+          for (const id of selectedRowIds) targetIds.add(id);
+        } else if (hasMultiCellRange && cellRangeBounds) {
+          for (let r = cellRangeBounds.minRow; r <= cellRangeBounds.maxRow; r++) {
+            const targetRow = filteredRows[r];
+            if (targetRow) targetIds.add(targetRow.id);
+          }
+        }
+        const { patches, updatedSelectedCount } = buildBulkSellerPatches(
+          computation.rows,
+          targetIds,
+          cleanSeller
+        );
+        if (patches.length > 0) {
+          AppSounds.success();
+          onBatchPatchRows(patches);
+          showPasteNotice(
+            `Seller → ${cleanSeller} (${updatedSelectedCount} row${updatedSelectedCount > 1 ? 's' : ''})`
+          );
+          if (trimmedSearch !== '') {
+            setSelectedRowIds(new Set());
+            setRangeSelectMode(false);
+          }
+        }
+        setBulkEditOpen(false);
+        return;
+      }
+
       const patches: Array<{ rowId: string; patch: Partial<TicketEntryRow> }> = [];
 
       if (hasMultiCellRange && cellRangeBounds) {
+        const patchByRowId = new Map<string, Partial<TicketEntryRow>>();
+        const includesNameCol = cellRangeBounds.minCol <= 0 && cellRangeBounds.maxCol >= 0;
+        if (includesNameCol && rawVal) {
+          const rangeIds = new Set<string>();
+          for (let r = cellRangeBounds.minRow; r <= cellRangeBounds.maxRow; r++) {
+            const targetRow = filteredRows[r];
+            if (targetRow) rangeIds.add(targetRow.id);
+          }
+          const { patches: sellerPatches } = buildBulkSellerPatches(
+            computation.rows,
+            rangeIds,
+            rawVal.toUpperCase()
+          );
+          for (const sp of sellerPatches) {
+            patchByRowId.set(sp.rowId, { ...(patchByRowId.get(sp.rowId) || {}), ...sp.patch });
+          }
+        }
+
         for (let r = cellRangeBounds.minRow; r <= cellRangeBounds.maxRow; r++) {
           const targetRow = filteredRows[r];
           if (!targetRow) continue;
-          const patch: Partial<TicketEntryRow> = {};
+          const patch: Partial<TicketEntryRow> = { ...(patchByRowId.get(targetRow.id) || {}) };
           for (let c = cellRangeBounds.minCol; c <= cellRangeBounds.maxCol; c++) {
             const key = EDITABLE_COLS[c];
             if (key === 'name') {
-              patch.name = rawVal.toUpperCase();
+              if (!patchByRowId.has(targetRow.id)) {
+                patch.name = rawVal.toUpperCase();
+              }
             } else if (key === 'item') {
               patch.item = normalizeSessionItem(rawVal, sessionPrefix, false);
               patch.qtyOverride = '';
@@ -3161,7 +3287,11 @@ export const SessionSheetView = memo(function SessionSheetView({
               patch.qtyOverride = rawVal.replace(/[^\d.]/g, '');
             }
           }
-          patches.push({ rowId: targetRow.id, patch });
+          patchByRowId.set(targetRow.id, patch);
+        }
+
+        for (const [rowId, patch] of patchByRowId.entries()) {
+          patches.push({ rowId, patch });
         }
       } else if (selectedRowIds.size > 0) {
         const cleanItem = normalizeSessionItem(rawVal, sessionPrefix, false);
@@ -3183,10 +3313,13 @@ export const SessionSheetView = memo(function SessionSheetView({
     [
       readOnly,
       bulkEditValue,
+      bulkEditField,
       hasMultiCellRange,
       cellRangeBounds,
       filteredRows,
+      computation.rows,
       selectedRowIds,
+      trimmedSearch,
       onBatchPatchRows,
       showPasteNotice,
       sessionPrefix,
@@ -5126,18 +5259,32 @@ export const SessionSheetView = memo(function SessionSheetView({
                     </button>
                   )}
                   {!readOnly && (
-                    <button
-                      type="button"
-                      onClick={handleOpenBulkEdit}
-                      className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-xl cursor-pointer transition-colors ${
-                        bulkEditOpen
-                          ? 'bg-sky-400 text-slate-950'
-                          : 'bg-white/15 hover:bg-white/25 text-white'
-                      }`}
-                    >
-                      <Pencil className="w-3 h-3" />
-                      <span>Edit</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleOpenBulkSellerEdit}
+                        className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-xl cursor-pointer transition-colors ${
+                          bulkEditOpen && bulkEditField === 'name'
+                            ? 'bg-emerald-400 text-slate-950'
+                            : 'bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-300/35 text-white'
+                        }`}
+                      >
+                        <Users className="w-3 h-3" />
+                        <span>Seller</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleOpenBulkEdit}
+                        className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-xl cursor-pointer transition-colors ${
+                          bulkEditOpen && bulkEditField !== 'name'
+                            ? 'bg-sky-400 text-slate-950'
+                            : 'bg-white/15 hover:bg-white/25 text-white'
+                        }`}
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>Edit</span>
+                      </button>
+                    </>
                   )}
                   {!readOnly && selectionCalc.canFillDown && (
                     <button
@@ -5210,10 +5357,11 @@ export const SessionSheetView = memo(function SessionSheetView({
                 onSubmit={handleApplyBulkEdit}
                 className="flex items-center gap-2 px-2.5 py-2 bg-[var(--kk-brand)] border-t border-white/15"
               >
-                {hasMultiCellRange && cellRangeBounds?.minCol === 0 && cellRangeBounds?.maxCol === 0 ? (
+                {bulkEditField === 'name' ? (
                   <select
                     value={bulkEditValue}
                     onChange={(e) => setBulkEditValue(e.target.value)}
+                    aria-label="Select new Seller Name for selected rows"
                     className="flex-1 min-w-0 px-2.5 py-1.5 text-sm font-bold text-slate-950 dark:text-white bg-white dark:bg-slate-900/95 border border-transparent dark:border-slate-700/70 rounded-xl focus:outline-none"
                   >
                     <option value="" className="dark:bg-slate-900">-- Select Seller --</option>

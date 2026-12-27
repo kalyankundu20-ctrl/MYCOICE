@@ -21,6 +21,8 @@ import {
   useState,
   type ChangeEvent,
   type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { computeRowQtyAndRange, formatINR } from '../engine/calculations';
@@ -131,10 +133,23 @@ export function TicketAiScannerModal({
 
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pasteBoxRef = useRef<HTMLDivElement | null>(null);
   const photosRef = useRef<QueuedPhoto[]>([]);
   photosRef.current = photos;
+  const scanningRef = useRef(false);
+  scanningRef.current = scanning;
   const bulkItemOverrideRef = useRef('');
   bulkItemOverrideRef.current = bulkItemOverride;
+
+  // Keep contentEditable paste box synced when rawTextInput changes programmatically (Paste button / Clear / Add)
+  useEffect(() => {
+    const el = pasteBoxRef.current;
+    if (!el) return;
+    const currentDomText = (el.innerText || '').replace(/\r\n?/g, '\n').replace(/^\n$/, '');
+    if (currentDomText !== rawTextInput) {
+      el.innerText = rawTextInput;
+    }
+  }, [rawTextInput, open]);
 
   // Cleanup preview object URLs on unmount
   useEffect(() => {
@@ -430,8 +445,12 @@ export function TicketAiScannerModal({
       );
 
       if (autoScan) {
-        // Scan ONLY the newly added photos without re-scanning already succeeded photos
-        void runPhotoScan(nextQueued, combined);
+        // If another scan was still in flight, scan all photos that haven't finished yet
+        // (preserving already-completed photos); otherwise scan ONLY the newly added photos.
+        const toScan = scanningRef.current
+          ? combined.filter((p) => p.hasData !== true && p.failed !== true)
+          : nextQueued;
+        void runPhotoScan(toScan.length > 0 ? toScan : nextQueued, combined);
       }
     },
     [runPhotoScan]
@@ -488,8 +507,112 @@ export function TicketAiScannerModal({
     const t = text.trim();
     if (!t) return true;
     // Ignore bare image filenames/URLs that iOS/macOS sometimes attach alongside copied photos
-    return /^[^\n]{1,120}\.(?:jpe?g|png|webp|heic|heif|gif)$/i.test(t) && !/\d{5}/.test(t);
+    return (
+      (/^[^\n]{1,160}\.(?:jpe?g|png|webp|heic|heif|gif)$/i.test(t) ||
+        /^(?:https?:\/\/|file:\/\/|webkit-fake-url:\/\/)[^\s]+$/i.test(t)) &&
+      !/\d{5}/.test(t)
+    );
   };
+
+  const extractCleanTextFromHtml = (html: string): string => {
+    if (!html || !html.trim()) return '';
+    try {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      doc.querySelectorAll('script, style, noscript, img, svg').forEach((el) => el.remove());
+      const BLOCK_TAGS = new Set([
+        'DIV',
+        'P',
+        'LI',
+        'TR',
+        'SECTION',
+        'ARTICLE',
+        'HEADER',
+        'FOOTER',
+        'H1',
+        'H2',
+        'H3',
+        'H4',
+        'H5',
+        'H6',
+        'BLOCKQUOTE',
+        'PRE',
+      ]);
+      const pieces: string[] = [];
+      const walk = (node: Node) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const val = node.nodeValue || '';
+          if (val) pieces.push(val);
+          return;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+        const el = node as Element;
+        const tag = el.tagName.toUpperCase();
+        if (tag === 'BR') {
+          pieces.push('\n');
+          return;
+        }
+        const isBlock = BLOCK_TAGS.has(tag);
+        if (isBlock && pieces.length > 0 && !pieces[pieces.length - 1].endsWith('\n')) {
+          pieces.push('\n');
+        }
+        for (let i = 0; i < el.childNodes.length; i++) {
+          walk(el.childNodes[i]);
+        }
+        if (isBlock && pieces.length > 0 && !pieces[pieces.length - 1].endsWith('\n')) {
+          pieces.push('\n');
+        }
+      };
+      if (doc.body) walk(doc.body);
+      return pieces
+        .join('')
+        .replace(/\u00a0/g, ' ')
+        .replace(/\r\n?/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+    } catch {
+      return '';
+    }
+  };
+
+  const mergeUniqueTextChunks = (chunks: string[], hasImages: boolean): string => {
+    const kept: string[] = [];
+    for (const raw of chunks) {
+      const cleaned = raw.replace(/\r\n?/g, '\n').trim();
+      if (!cleaned) continue;
+      if (hasImages && isOnlyImageFilename(cleaned)) continue;
+      if (kept.some((existing) => existing === cleaned || existing.includes(cleaned))) {
+        continue;
+      }
+      // If the new chunk is a superset of an already-kept shorter chunk, replace the shorter one
+      const subsetIdx = kept.findIndex((existing) => cleaned.includes(existing));
+      if (subsetIdx >= 0) {
+        kept[subsetIdx] = cleaned;
+      } else {
+        kept.push(cleaned);
+      }
+    }
+    return kept.join('\n');
+  };
+
+  const readDataTransferStringWithTimeout = (
+    item: DataTransferItem,
+    timeoutMs = 250
+  ): Promise<string> =>
+    new Promise<string>((resolve) => {
+      let settled = false;
+      const done = (val: string) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(val);
+      };
+      const timer = window.setTimeout(() => done(''), timeoutMs);
+      try {
+        item.getAsString((str) => done(str || ''));
+      } catch {
+        done('');
+      }
+    });
 
   const extractDataUriImagesFromHtml = (html: string, startIndex: number): File[] => {
     if (!html || !html.includes('data:image/')) return [];
@@ -528,35 +651,39 @@ export function TicketAiScannerModal({
       return;
     }
 
+    const isInsidePasteBox = Boolean(targetEl?.closest('[data-paste-box="true"]'));
+
+    // Synchronously read clipboard text/HTML FIRST (before preventDefault / blur) so iOS WebKit never drops it
+    const syncPlain = (e.clipboardData?.getData('text/plain') || '').replace(/\r\n?/g, '\n');
+    const syncHtml = e.clipboardData?.getData('text/html') || '';
+
     const pastedImages: File[] = [];
     const seenFileKeys = new Set<string>();
     const addUniqueImageFile = (f: File | null) => {
       if (!f) return;
-      if (!(f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name))) return;
+      if (!(f.type.toLowerCase().startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name))) {
+        return;
+      }
       const key = `${f.name}_${f.size}_${f.type}_${f.lastModified}`;
       if (seenFileKeys.has(key)) return;
       seenFileKeys.add(key);
       pastedImages.push(f);
     };
 
-    const textItemPromises: Array<Promise<string>> = [];
+    const plainItemPromises: Array<Promise<string>> = [];
+    const htmlItemPromises: Array<Promise<string>> = [];
     const items = e.clipboardData?.items;
 
     if (items && items.length > 0) {
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
-        if (it.kind === 'file' && (it.type.startsWith('image/') || !it.type)) {
+        const mime = (it.type || '').toLowerCase();
+        if (it.kind === 'file' && (mime.startsWith('image/') || !mime)) {
           addUniqueImageFile(it.getAsFile());
-        } else if (it.kind === 'string' && it.type === 'text/plain') {
-          textItemPromises.push(
-            new Promise<string>((resolve) => {
-              try {
-                it.getAsString((str) => resolve(str || ''));
-              } catch {
-                resolve('');
-              }
-            })
-          );
+        } else if (it.kind === 'string' && mime.startsWith('text/plain')) {
+          plainItemPromises.push(readDataTransferStringWithTimeout(it));
+        } else if (it.kind === 'string' && mime.startsWith('text/html')) {
+          htmlItemPromises.push(readDataTransferStringWithTimeout(it));
         }
       }
     }
@@ -567,42 +694,103 @@ export function TicketAiScannerModal({
       }
     }
 
-    const htmlData = e.clipboardData?.getData('text/html') || '';
-    if (pastedImages.length === 0 && htmlData.includes('data:image/')) {
-      for (const imgFile of extractDataUriImagesFromHtml(htmlData, pastedImages.length)) {
+    if (syncHtml.includes('data:image/')) {
+      for (const imgFile of extractDataUriImagesFromHtml(syncHtml, pastedImages.length)) {
         addUniqueImageFile(imgFile);
       }
     }
 
-    // Intercept whenever images OR multiple separate text/plain pasteboard items are pasted (e.g. iOS WhatsApp multi-select)
-    if (pastedImages.length > 0 || textItemPromises.length > 1) {
+    // Intercept whenever pasting inside our rich paste box OR whenever images / multi-item text are present
+    if (
+      isInsidePasteBox ||
+      pastedImages.length > 0 ||
+      plainItemPromises.length > 1 ||
+      syncPlain.trim().length > 0
+    ) {
       e.preventDefault();
-      const fallbackPlain = (e.clipboardData?.getData('text/plain') || '').trim();
 
-      if (textItemPromises.length > 0) {
-        void Promise.all(textItemPromises).then((chunks) => {
-          const validChunks = chunks
-            .map((c) => c.trim())
-            .filter((c) => c.length > 0 && !(pastedImages.length > 0 && isOnlyImageFilename(c)));
-          const combinedText =
-            validChunks.length > 0
-              ? validChunks.join('\n')
-              : fallbackPlain && !(pastedImages.length > 0 && isOnlyImageFilename(fallbackPlain))
-                ? fallbackPlain
-                : '';
-          if (combinedText) {
-            setRawTextInput((prev) => (prev.trim() ? `${prev}\n${combinedText}` : combinedText));
-          }
-        });
-      } else if (fallbackPlain && !isOnlyImageFilename(fallbackPlain)) {
-        setRawTextInput((prev) => (prev.trim() ? `${prev}\n${fallbackPlain}` : fallbackPlain));
+      // Enqueue any immediately detected images right away so AI scan begins in 0ms
+      if (pastedImages.length > 0) {
+        enqueuePhotoFiles(pastedImages, true);
       }
 
-      if (pastedImages.length > 0) {
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
+      void Promise.all([Promise.all(plainItemPromises), Promise.all(htmlItemPromises)]).then(
+        ([plainChunks, htmlChunks]) => {
+          // Check if any async HTML items carried additional embedded data:image/ pictures
+          const extraHtmlImages: File[] = [];
+          const allHtmlSources = [syncHtml, ...htmlChunks].filter(Boolean);
+          if (pastedImages.length === 0) {
+            for (const h of allHtmlSources) {
+              if (h.includes('data:image/')) {
+                for (const imgFile of extractDataUriImagesFromHtml(h, pastedImages.length + extraHtmlImages.length)) {
+                  const key = `${imgFile.name}_${imgFile.size}_${imgFile.type}`;
+                  if (!seenFileKeys.has(key)) {
+                    seenFileKeys.add(key);
+                    extraHtmlImages.push(imgFile);
+                  }
+                }
+              }
+            }
+            if (extraHtmlImages.length > 0) {
+              enqueuePhotoFiles(extraHtmlImages, true);
+            }
+          }
+
+          const hasAnyImages = pastedImages.length > 0 || extraHtmlImages.length > 0;
+          const candidateTexts: string[] = [
+            ...plainChunks,
+            syncPlain,
+            ...allHtmlSources.map((h) => extractCleanTextFromHtml(h)),
+          ];
+          const combinedText = mergeUniqueTextChunks(candidateTexts, hasAnyImages);
+
+          if (combinedText) {
+            setRawTextInput((prev) => (prev.trim() ? `${prev}\n${combinedText}` : combinedText));
+            if (errorMsg && !hasAnyImages) setErrorMsg(null);
+          }
+
+          // Drop mobile keyboard ONLY when pure photos were pasted (no text) so thumbnails are visible
+          if (hasAnyImages && !combinedText) {
+            window.setTimeout(() => {
+              if (document.activeElement instanceof HTMLElement) {
+                document.activeElement.blur();
+              }
+            }, 40);
+          }
         }
-        enqueuePhotoFiles(pastedImages, true);
+      );
+    }
+  };
+
+  const handlePasteBoxInput = (e: FormEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    // Safety net: if a mobile browser ever dropped an inline <img> directly into contentEditable, extract it
+    const inlineImgs = el.querySelectorAll('img');
+    if (inlineImgs.length > 0) {
+      const recovered = extractDataUriImagesFromHtml(el.innerHTML, 0);
+      inlineImgs.forEach((img) => img.remove());
+      if (recovered.length > 0) {
+        enqueuePhotoFiles(recovered, true);
+      }
+    }
+    const nextText = (el.innerText || '').replace(/\r\n?/g, '\n').replace(/^\n$/, '');
+    setRawTextInput(nextText);
+    if (errorMsg && !photos.length) setErrorMsg(null);
+  };
+
+  const handlePasteBoxDrop = (e: DragEvent<HTMLDivElement>) => {
+    const droppedFiles = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+    const droppedImages = droppedFiles.filter(
+      (f) => f.type.toLowerCase().startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name)
+    );
+    const droppedText = (e.dataTransfer?.getData('text/plain') || '').trim();
+    if (droppedImages.length > 0 || droppedText) {
+      e.preventDefault();
+      if (droppedText && !(droppedImages.length > 0 && isOnlyImageFilename(droppedText))) {
+        setRawTextInput((prev) => (prev.trim() ? `${prev}\n${droppedText}` : droppedText));
+      }
+      if (droppedImages.length > 0) {
+        enqueuePhotoFiles(droppedImages, true);
       }
     }
   };
@@ -618,22 +806,28 @@ export function TicketAiScannerModal({
 
         for (const item of clipboardItems) {
           let gotImageFromItem = false;
-          const imageTypes = item.types.filter((t) => t.startsWith('image/'));
+          const imageTypes = item.types.filter((t) => t.toLowerCase().startsWith('image/'));
           const orderedImageTypes = [
-            ...imageTypes.filter((t) => t === 'image/jpeg'),
-            ...imageTypes.filter((t) => t === 'image/png'),
-            ...imageTypes.filter((t) => t === 'image/webp'),
-            ...imageTypes.filter((t) => t !== 'image/jpeg' && t !== 'image/png' && t !== 'image/webp'),
+            ...imageTypes.filter((t) => t.toLowerCase().startsWith('image/jpeg')),
+            ...imageTypes.filter((t) => t.toLowerCase().startsWith('image/png')),
+            ...imageTypes.filter((t) => t.toLowerCase().startsWith('image/webp')),
+            ...imageTypes.filter(
+              (t) =>
+                !t.toLowerCase().startsWith('image/jpeg') &&
+                !t.toLowerCase().startsWith('image/png') &&
+                !t.toLowerCase().startsWith('image/webp')
+            ),
           ];
 
           for (const imgType of orderedImageTypes) {
             try {
               const blob = await item.getType(imgType);
               if (blob && blob.size > 0) {
-                const ext = imgType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+                const baseMime = imgType.split(';')[0].trim().toLowerCase();
+                const ext = baseMime.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
                 pastedImages.push(
                   new File([blob], `pasted_${Date.now()}_${pastedImages.length + 1}.${ext}`, {
-                    type: imgType,
+                    type: baseMime,
                   })
                 );
                 gotImageFromItem = true;
@@ -645,10 +839,11 @@ export function TicketAiScannerModal({
           }
 
           let gotTextFromItem = false;
-          if (item.types.includes('text/plain')) {
+          const plainType = item.types.find((t) => t.toLowerCase().startsWith('text/plain'));
+          if (plainType) {
             try {
-              const blob = await item.getType('text/plain');
-              const txt = (await blob.text()).trim();
+              const blob = await item.getType(plainType);
+              const txt = (await blob.text()).replace(/\r\n?/g, '\n').trim();
               if (txt && !(gotImageFromItem && isOnlyImageFilename(txt))) {
                 textChunks.push(txt);
                 gotTextFromItem = true;
@@ -658,9 +853,10 @@ export function TicketAiScannerModal({
             }
           }
 
-          if (item.types.includes('text/html')) {
+          const htmlType = item.types.find((t) => t.toLowerCase().startsWith('text/html'));
+          if (htmlType) {
             try {
-              const blob = await item.getType('text/html');
+              const blob = await item.getType(htmlType);
               const html = await blob.text();
               if (!gotImageFromItem && html.includes('data:image/')) {
                 const htmlImgs = extractDataUriImagesFromHtml(html, pastedImages.length);
@@ -670,8 +866,7 @@ export function TicketAiScannerModal({
                 }
               }
               if (!gotTextFromItem) {
-                const doc = new DOMParser().parseFromString(html, 'text/html');
-                const txt = (doc.body?.innerText || doc.body?.textContent || '').trim();
+                const txt = extractCleanTextFromHtml(html);
                 if (txt && !(gotImageFromItem && isOnlyImageFilename(txt))) {
                   textChunks.push(txt);
                 }
@@ -682,17 +877,17 @@ export function TicketAiScannerModal({
           }
         }
 
-        if (textChunks.length > 0) {
-          const joined = textChunks.join('\n');
-          setRawTextInput((prev) => (prev.trim() ? `${prev}\n${joined}` : joined));
+        const mergedText = mergeUniqueTextChunks(textChunks, pastedImages.length > 0);
+        if (mergedText) {
+          setRawTextInput((prev) => (prev.trim() ? `${prev}\n${mergedText}` : mergedText));
         }
         if (pastedImages.length > 0) {
-          if (document.activeElement instanceof HTMLElement) {
+          if (!mergedText && document.activeElement instanceof HTMLElement) {
             document.activeElement.blur();
           }
           enqueuePhotoFiles(pastedImages, true);
         }
-        if (pastedImages.length > 0 || textChunks.length > 0) {
+        if (pastedImages.length > 0 || mergedText) {
           return;
         }
       }
@@ -713,7 +908,7 @@ export function TicketAiScannerModal({
       } catch {
         // Ignore fallback failure
       }
-      setErrorMsg('Box me tap karke Paste dabayein — copied text aur photos dono direct paste ho jayenge.');
+      setErrorMsg('Box me tap karke Paste dabayein — copied text aur photos dono ek sath paste ho jayenge.');
     }
   };
 
@@ -830,9 +1025,8 @@ export function TicketAiScannerModal({
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                disabled={scanning}
                 onClick={() => void handlePasteFromClipboardButton()}
-                className="h-8 inline-flex items-center gap-1.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 dark:bg-teal-500 dark:hover:bg-teal-600 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shadow-xs"
+                className="h-8 inline-flex items-center gap-1.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 dark:bg-teal-500 dark:hover:bg-teal-600 text-white text-xs font-extrabold cursor-pointer shadow-xs"
               >
                 <ClipboardPaste className="w-3.5 h-3.5" />
                 <span>Paste Text / Photo</span>
@@ -894,7 +1088,7 @@ export function TicketAiScannerModal({
             )}
           </div>
 
-          {/* Unified Instant Text + Copied Photos Paste Box + Direct Gallery Camera Icon */}
+          {/* Unified Instant Text + Copied Photos Rich Paste Box (Gemini-style) + Direct Gallery Camera Icon */}
           <div className="relative">
             <input
               ref={fileInputRef}
@@ -902,30 +1096,37 @@ export function TicketAiScannerModal({
               type="file"
               accept="image/*"
               multiple
-              disabled={scanning}
               onChange={handleGalleryFileChange}
               className="hidden"
             />
-            <textarea
-              value={rawTextInput}
-              onChange={(e) => {
-                setRawTextInput(e.target.value);
-                if (errorMsg && !photos.length) setErrorMsg(null);
-              }}
-              rows={4}
-              placeholder={'WhatsApp text ya copied photos yahan Paste karein — ya camera icon se direct Gallery se 1–50 photos add karein...'}
-              className="w-full pl-3 pr-12 py-2 text-xs font-mono-tabular rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            {!rawTextInput && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none select-none absolute inset-x-0 top-0 pl-3 pr-12 py-2 text-xs font-mono-tabular text-slate-400 dark:text-slate-500 leading-relaxed"
+              >
+                WhatsApp se photos + text ek sath copy karke yahan Paste karein — ya camera icon se Gallery se 1–50 photos add karein...
+              </div>
+            )}
+            <div
+              ref={pasteBoxRef}
+              contentEditable
+              suppressContentEditableWarning
+              role="textbox"
+              aria-multiline="true"
+              aria-label="Paste WhatsApp photos and text together"
+              data-paste-box="true"
+              spellCheck={false}
+              onInput={handlePasteBoxInput}
+              onDrop={handlePasteBoxDrop}
+              onDragOver={(e) => e.preventDefault()}
+              className="w-full min-h-[92px] max-h-[180px] overflow-y-auto whitespace-pre-wrap break-words pl-3 pr-12 py-2 text-xs font-mono-tabular leading-relaxed rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
             <label
               htmlFor="kk-ai-scanner-gallery-input"
               onClick={() => AppSounds.tap()}
               title="Gallery se 1–50 photos direct add karein"
               aria-label="Add photos from gallery"
-              className={`absolute right-2.5 bottom-2.5 w-8 h-8 rounded-xl border flex items-center justify-center shadow-xs transition-colors ${
-                scanning
-                  ? 'pointer-events-none opacity-40 bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-400'
-                  : 'cursor-pointer bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-teal-950/50 border-slate-200 dark:border-slate-600 text-indigo-600 dark:text-teal-300'
-              }`}
+              className="absolute right-2.5 bottom-2.5 w-8 h-8 rounded-xl border flex items-center justify-center shadow-xs transition-colors cursor-pointer bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-teal-950/50 border-slate-200 dark:border-slate-600 text-indigo-600 dark:text-teal-300"
             >
               <Camera className="w-4 h-4" />
             </label>
