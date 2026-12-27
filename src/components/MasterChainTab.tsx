@@ -27,7 +27,7 @@ import {
   Users,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { formatDateDDMMYYYY, formatINR, processSessionRows } from '../engine/calculations';
 import {
   buildSellerInviteWhatsAppUrl,
@@ -38,6 +38,7 @@ import {
   collectDescendantPartyIds,
   createSubSellerParty,
   deleteSubSellerParty,
+  formatAccountOpenStatus,
   resetSubSellerAccessKey,
   toggleSellerChainRole,
   toggleSellerPartyActive,
@@ -113,6 +114,12 @@ export function MasterChainTab({
   const [showAddForm, setShowAddForm] = useState(false);
 
   const [waCardToast, setWaCardToast] = useState<{ message: string; waUrl: string } | null>(null);
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setLiveNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const openSubBillPreview = (subName: string, bill: SellerBillRow) => {
     AppSounds.tap();
@@ -1503,6 +1510,7 @@ export function MasterChainTab({
             }
             const isEntriesOpen = expandedEntriesId === sub.partyId;
             const isSubActive = sub.active !== false;
+            const subOpenStatus = formatAccountOpenStatus(sub.lastOpenedAt, liveNowMs);
 
             return (
               <div
@@ -1521,6 +1529,16 @@ export function MasterChainTab({
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10.5px] font-extrabold">
                           <Pause className="w-3 h-3" />
                           Paused
+                        </span>
+                      ) : subOpenStatus.isOpenNow ? (
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300/80 text-[10.5px] font-extrabold">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          Open Now · {subOpenStatus.timeText}
+                        </span>
+                      ) : subOpenStatus.hasOpened ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-200/80 text-[10.5px] font-extrabold">
+                          <Smartphone className="w-3 h-3" />
+                          Last open {subOpenStatus.timeText}
                         </span>
                       ) : isClaimed ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10.5px] font-extrabold">

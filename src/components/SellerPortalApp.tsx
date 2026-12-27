@@ -57,6 +57,7 @@ import {
   isPartyArchiveExpired,
   makeUniquePartyArchiveId,
   pushAdminSheetRowsForParty,
+  recordPartyAppOpen,
   sanitizeSheetEntriesForCloud,
   savePartyArchiveCloud,
   saveSellerOwnSheet,
@@ -1254,6 +1255,57 @@ export function SellerPortalApp({
       unsub();
     };
   }, [agencyId, partyId, uid, portalRetryNonce]);
+
+  // Live App-Open & Presence Heartbeat for Master / Sub-Master / Client:
+  // Updates `lastOpenedAt` immediately on open, on foreground return (2m throttle), and every 4m while open
+  // so Admin & Parent Master see both live "Open Now" status and exact Last Open Time.
+  const latestPartyOpenCountRef = useRef<number>(0);
+  latestPartyOpenCountRef.current = Math.max(
+    latestPartyOpenCountRef.current,
+    Number(party?.openCount) || 0
+  );
+  const isPartyActiveForOpen = Boolean(party && party.active !== false);
+  useEffect(() => {
+    if (adminPreviewMode || !uid || !agencyId || !partyId || !isPartyActiveForOpen) return;
+
+    const pingOpen = (minIntervalMs: number, incrementCount: boolean) => {
+      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
+      const baseCount = latestPartyOpenCountRef.current;
+      const nextCount = incrementCount ? baseCount + 1 : Math.max(1, baseCount);
+      void recordPartyAppOpen(agencyId, partyId, nextCount, { minIntervalMs }).then((ok) => {
+        if (ok && incrementCount) {
+          latestPartyOpenCountRef.current = nextCount;
+        }
+      });
+    };
+
+    // Immediate record on fresh open (30s dedupe)
+    pingOpen(30_000, true);
+
+    const onWake = () => {
+      if (document.visibilityState === 'visible') {
+        pingOpen(2 * 60 * 1000, true);
+      }
+    };
+    const onPageShow = (ev: PageTransitionEvent) => {
+      if (ev.persisted) pingOpen(2 * 60 * 1000, true);
+    };
+    const heartbeatId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        pingOpen(3.5 * 60 * 1000, false);
+      }
+    }, 4 * 60 * 1000);
+
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('online', onWake);
+    return () => {
+      window.clearInterval(heartbeatId);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('online', onWake);
+    };
+  }, [adminPreviewMode, agencyId, partyId, uid, isPartyActiveForOpen]);
 
   // Zero-Firestore Quota Meter Reporter so Admin Settings accurately totals Master/Seller reads & writes (0 Firebase cost)
   const partyOwnerUid = party?.ownerUid || agency?.ownerUid || '';

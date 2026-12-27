@@ -26,7 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   FIREBASE_AUTHORIZED_DOMAINS_URL,
   FIREBASE_FIRESTORE_UPGRADE_URL,
@@ -43,7 +43,7 @@ import {
   CloudAgentDoc,
   CloudPartyDoc,
   CloudPartyPrivateDoc,
-  getFirestoreTimestampMs,
+  formatAccountOpenStatus,
 } from '../services/cloudSync';
 import { Seller } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
@@ -128,6 +128,14 @@ export function SellerIdManagerModal({
   const [newMobile, setNewMobile] = useState('');
   const [expandedMasters, setExpandedMasters] = useState<Record<string, boolean>>({});
   const [assigningParentId, setAssigningParentId] = useState<string | null>(null);
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setLiveNowMs(Date.now());
+    const id = window.setInterval(() => setLiveNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [isOpen]);
   const [subName, setSubName] = useState('');
   const [subRate, setSubRate] = useState('11.5');
   const [subMobile, setSubMobile] = useState('');
@@ -697,10 +705,7 @@ export function SellerIdManagerModal({
                             const { waUrl } = buildAgentInviteWhatsAppUrl(agent.name, agent.accessKey);
                             const isBusy = busyAgentId === agent.agentId;
                             const isBound = Boolean(agent.assignedUid);
-                            const openedMs = getFirestoreTimestampMs(agent.lastOpenedAt);
-                            const openedText = openedMs
-                              ? new Date(openedMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                              : '';
+                            const openStatus = formatAccountOpenStatus(agent.lastOpenedAt, liveNowMs);
 
                             return (
                               <div
@@ -712,23 +717,28 @@ export function SellerIdManagerModal({
                                     <span className="text-xs font-black text-slate-950 dark:text-white">
                                       {agent.name}
                                     </span>
-                                    <span
-                                      className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
-                                        agent.active
-                                          ? isBound
-                                            ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200'
-                                            : 'bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-200'
-                                          : 'bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-200'
-                                      }`}
-                                    >
-                                      {!agent.active
-                                        ? 'Paused'
-                                        : isBound
-                                          ? openedText
-                                            ? `Active · Opened ${openedText}`
-                                            : 'Phone Connected'
-                                          : 'Ready to Share'}
-                                    </span>
+                                    {!agent.active ? (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-200">
+                                        Paused
+                                      </span>
+                                    ) : openStatus.isOpenNow ? (
+                                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-100 dark:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 ring-1 ring-emerald-300/70 dark:ring-emerald-400/35">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                        Open Now · {openStatus.timeText}
+                                      </span>
+                                    ) : openStatus.hasOpened ? (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-teal-50 dark:bg-teal-500/15 text-teal-800 dark:text-teal-200 border border-teal-200/80 dark:border-teal-400/30">
+                                        Last open {openStatus.timeText}
+                                      </span>
+                                    ) : isBound ? (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200">
+                                        Phone Connected
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-200">
+                                        Ready to Share
+                                      </span>
+                                    )}
                                   </div>
 
                                   <div className="flex items-center gap-1 flex-wrap">
@@ -969,6 +979,7 @@ export function SellerIdManagerModal({
                           : party.accessKey;
                         const isClaimed = Boolean(party.assignedUid);
                         const isPartyActive = party.active !== false;
+                        const partyOpenStatus = formatAccountOpenStatus(party.lastOpenedAt, liveNowMs);
 
                         return (
                           <div
@@ -992,6 +1003,16 @@ export function SellerIdManagerModal({
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-200 text-[10.5px] font-extrabold">
                                       <Pause className="w-3 h-3" />
                                       Paused
+                                    </span>
+                                  ) : partyOpenStatus.isOpenNow ? (
+                                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 ring-1 ring-emerald-300/70 dark:ring-emerald-400/35 text-[10.5px] font-extrabold">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                      Open Now · {partyOpenStatus.timeText}
+                                    </span>
+                                  ) : partyOpenStatus.hasOpened ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-500/15 text-teal-800 dark:text-teal-200 border border-teal-200/80 dark:border-teal-400/30 text-[10.5px] font-extrabold">
+                                      <Smartphone className="w-3 h-3" />
+                                      Last open {partyOpenStatus.timeText}
                                     </span>
                                   ) : isClaimed ? (
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-[10.5px] font-extrabold">
@@ -1280,6 +1301,7 @@ export function SellerIdManagerModal({
                                     const subKids = childrenByParentId[sub.partyId] || [];
                                     const subBusy = busyPartyId === sub.partyId;
                                     const isSubActive = sub.active !== false;
+                                    const subOpenStatus = formatAccountOpenStatus(sub.lastOpenedAt, liveNowMs);
 
                                     return (
                                       <div
@@ -1306,9 +1328,18 @@ export function SellerIdManagerModal({
                                                 <Pause className="w-2.5 h-2.5" />
                                                 Paused
                                               </span>
+                                            ) : subOpenStatus.isOpenNow ? (
+                                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 ring-1 ring-emerald-300/70 dark:ring-emerald-400/35 text-[10px] font-extrabold">
+                                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                                Open Now · {subOpenStatus.timeText}
+                                              </span>
+                                            ) : subOpenStatus.hasOpened ? (
+                                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-500/15 text-teal-800 dark:text-teal-200 border border-teal-200/80 dark:border-teal-400/30 text-[10px] font-extrabold">
+                                                Last open {subOpenStatus.timeText}
+                                              </span>
                                             ) : sub.assignedUid ? (
                                               <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-[10px] font-extrabold">
-                                                Phone Live
+                                                Phone Connected
                                               </span>
                                             ) : (
                                               <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 text-[10px] font-extrabold">

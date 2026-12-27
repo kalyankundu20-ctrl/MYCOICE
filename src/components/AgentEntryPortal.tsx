@@ -465,15 +465,59 @@ export function AgentEntryPortal({
     });
   }, [adminPreviewMode, agencyId, agentId, agency, agent, entries, sellerNames, itemOptions, limitThreshold, syncState]);
 
-  // Record live app open once per portal session
+  // Live App-Open & Presence Heartbeat for Share Admin (Entry Agent):
+  // Updates `lastOpenedAt` immediately on open, on foreground resume (2m throttle), and every 4m while open
+  // so Admin sees both live "Open Now" status and exact Last Open Time.
+  const latestAgentOpenCountRef = useRef<number>(0);
+  latestAgentOpenCountRef.current = Math.max(
+    latestAgentOpenCountRef.current,
+    Number(agent?.openCount) || 0
+  );
+  const isAgentActiveForOpen = Boolean(agent && agent.active !== false);
   useEffect(() => {
-    if (adminPreviewMode || !agent || !uid) return;
-    if (agent.assignedUid !== uid) return;
+    if (adminPreviewMode || !uid || !agencyId || !agentId || !isAgentActiveForOpen) return;
+
+    const pingOpen = (minIntervalMs: number, incrementCount: boolean) => {
+      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
+      const baseCount = latestAgentOpenCountRef.current;
+      const nextCount = incrementCount ? baseCount + 1 : Math.max(1, baseCount);
+      void recordAgentAppOpen(agencyId, agentId, nextCount, { minIntervalMs }).then((ok) => {
+        if (ok && incrementCount) {
+          latestAgentOpenCountRef.current = nextCount;
+        }
+      });
+    };
+
     const marker = `${agencyId}:${agentId}:${uid}`;
-    if (recordedAppOpenForRef.current === marker) return;
-    recordedAppOpenForRef.current = marker;
-    void recordAgentAppOpen(agencyId, agentId, (agent.openCount || 0) + 1);
-  }, [adminPreviewMode, agencyId, agentId, agent, uid]);
+    if (recordedAppOpenForRef.current !== marker) {
+      recordedAppOpenForRef.current = marker;
+      pingOpen(30_000, true);
+    }
+
+    const onWake = () => {
+      if (document.visibilityState === 'visible') {
+        pingOpen(2 * 60 * 1000, true);
+      }
+    };
+    const onPageShow = (ev: PageTransitionEvent) => {
+      if (ev.persisted) pingOpen(2 * 60 * 1000, true);
+    };
+    const heartbeatId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        pingOpen(3.5 * 60 * 1000, false);
+      }
+    }, 4 * 60 * 1000);
+
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('online', onWake);
+    return () => {
+      window.clearInterval(heartbeatId);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('online', onWake);
+    };
+  }, [adminPreviewMode, agencyId, agentId, uid, isAgentActiveForOpen]);
 
   // Real-time cloud subscriptions
   useEffect(() => {

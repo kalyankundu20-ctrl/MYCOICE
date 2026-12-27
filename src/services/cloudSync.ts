@@ -2998,33 +2998,79 @@ export function getFirestoreTimestampMs(ts: unknown): number {
   return 0;
 }
 
+export interface AccountOpenStatus {
+  hasOpened: boolean;
+  isOpenNow: boolean;
+  openedMs: number;
+  timeText: string;
+}
+
+export const LIVE_OPEN_WINDOW_MS = 5 * 60 * 1000;
+
+export function formatAccountOpenStatus(
+  lastOpenedAt: unknown,
+  nowMs = Date.now()
+): AccountOpenStatus {
+  const openedMs = getFirestoreTimestampMs(lastOpenedAt);
+  if (!openedMs) {
+    return { hasOpened: false, isOpenNow: false, openedMs: 0, timeText: '' };
+  }
+  const ageMs = nowMs - openedMs;
+  const isOpenNow = ageMs <= LIVE_OPEN_WINDOW_MS && ageMs >= -120_000;
+  const openedDate = new Date(openedMs);
+  const nowDate = new Date(nowMs);
+  const sameDay =
+    openedDate.getFullYear() === nowDate.getFullYear() &&
+    openedDate.getMonth() === nowDate.getMonth() &&
+    openedDate.getDate() === nowDate.getDate();
+  const timePart = openedDate.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const timeText = sameDay
+    ? timePart
+    : `${openedDate.toLocaleDateString([], { day: '2-digit', month: 'short' })}, ${timePart}`;
+  return {
+    hasOpened: true,
+    isOpenNow,
+    openedMs,
+    timeText,
+  };
+}
+
 /**
- * Record when an active assigned Master/Client opens the application using serverTimestamp()
- * so the Admin immediately sees live app-open status and timestamps.
+ * Record when an active assigned Master/Sub-Master/Client opens or actively uses the app
+ * using serverTimestamp() so Admin & Master immediately see live "Open Now" and Last Open Time.
  */
 export async function recordPartyAppOpen(
   agencyId: string,
   partyId: string,
-  nextOpenCount: number
-): Promise<void> {
-  if (isFirestoreQuotaCooldownActive()) return;
+  nextOpenCount: number,
+  options?: { minIntervalMs?: number }
+): Promise<boolean> {
+  if (isFirestoreQuotaCooldownActive()) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   const cleanAgency = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
   const cleanParty = sanitizeId(partyId, '');
-  if (!cleanParty || !auth.currentUser) return;
+  if (!cleanParty || !auth.currentUser) return false;
+  const minIntervalMs = Math.max(15_000, options?.minIntervalMs ?? 2 * 60 * 1000);
   const throttleKey = `kk-party-open-ts:v1:${cleanAgency}:${cleanParty}`;
   try {
     const lastTs = Number(window.localStorage.getItem(throttleKey) || '0') || 0;
-    if (lastTs > 0 && Date.now() - lastTs < 60 * 60 * 1000) return;
+    if (lastTs > 0 && Date.now() - lastTs < minIntervalMs) return false;
   } catch {
     // Ignore storage access errors
   }
   const safeCount = Math.max(1, Math.min(1_000_000, Math.floor(Number(nextOpenCount) || 1)));
   try {
-    await updateDoc(doc(db, 'agencies', cleanAgency, 'parties', cleanParty), {
-      lastOpenedAt: serverTimestamp(),
-      openCount: safeCount,
-      updatedAt: serverTimestamp(),
-    });
+    await withNetworkTimeout(
+      updateDocLite(docLite(dbLite, 'agencies', cleanAgency, 'parties', cleanParty), {
+        lastOpenedAt: serverTimestampLite(),
+        openCount: safeCount,
+        updatedAt: serverTimestampLite(),
+      }),
+      10000
+    );
     recordFirestoreWriteUnits(768, 1, 'presence');
     recordFirestoreReadUnits(1024, 1, 'agency');
     try {
@@ -3032,11 +3078,13 @@ export async function recordPartyAppOpen(
     } catch {
       // Ignore storage quota errors
     }
+    return true;
   } catch (err) {
     if (isFirestoreQuotaExceededError(err)) {
       markFirestoreQuotaExceeded();
     }
     // Non-blocking presence update (e.g. offline or admin preview) — never interrupt user session
+    return false;
   }
 }
 
@@ -8578,28 +8626,32 @@ export function subscribeAgentPortal(
 export async function recordAgentAppOpen(
   agencyId: string,
   agentId: string,
-  nextOpenCount: number
-): Promise<void> {
-  if (isFirestoreQuotaCooldownActive()) return;
+  nextOpenCount: number,
+  options?: { minIntervalMs?: number }
+): Promise<boolean> {
+  if (isFirestoreQuotaCooldownActive()) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   const cleanAgency = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
   const cleanAgent = sanitizeId(agentId, '');
-  if (!cleanAgent || !auth.currentUser) return;
-  // Throttle presence writes to at most once every 60 minutes per device so switching apps/reloads
-  // on mobile never trigger unnecessary writes & multi-device onSnapshot fan-out reads!
+  if (!cleanAgent || !auth.currentUser) return false;
+  const minIntervalMs = Math.max(15_000, options?.minIntervalMs ?? 2 * 60 * 1000);
   const throttleKey = `kk-agent-open-ts:v1:${cleanAgency}:${cleanAgent}`;
   try {
     const lastTs = Number(window.localStorage.getItem(throttleKey) || '0') || 0;
-    if (lastTs > 0 && Date.now() - lastTs < 60 * 60 * 1000) return;
+    if (lastTs > 0 && Date.now() - lastTs < minIntervalMs) return false;
   } catch {
     // Ignore storage errors
   }
   const safeCount = Math.max(1, Math.min(1_000_000, Math.floor(Number(nextOpenCount) || 1)));
   try {
-    await updateDoc(doc(db, 'agencies', cleanAgency, 'agents', cleanAgent), {
-      lastOpenedAt: serverTimestamp(),
-      openCount: safeCount,
-      updatedAt: serverTimestamp(),
-    });
+    await withNetworkTimeout(
+      updateDocLite(docLite(dbLite, 'agencies', cleanAgency, 'agents', cleanAgent), {
+        lastOpenedAt: serverTimestampLite(),
+        openCount: safeCount,
+        updatedAt: serverTimestampLite(),
+      }),
+      10000
+    );
     recordFirestoreWriteUnits(768, 1, 'presence');
     recordFirestoreReadUnits(1024, 1, 'agentSheets');
     try {
@@ -8607,10 +8659,12 @@ export async function recordAgentAppOpen(
     } catch {
       // Ignore storage quota errors
     }
+    return true;
   } catch (err) {
     if (isFirestoreQuotaExceededError(err)) {
       markFirestoreQuotaExceeded();
     }
+    return false;
   }
 }
 
