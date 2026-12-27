@@ -541,16 +541,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   }> = [
     {
       name: 'gemini-3.5-flash-lite',
-      timeoutMs: isMulti ? 8_000 : 5_500,
+      timeoutMs: isMulti ? 12_000 : 8_000,
     },
     {
       name: 'gemini-helium',
-      timeoutMs: isMulti ? 10_000 : 7_000,
+      timeoutMs: isMulti ? 16_000 : 10_000,
       thinkingLevel: 'minimal',
     },
     {
       name: 'gemini-4-hydrogen',
-      timeoutMs: isMulti ? 12_000 : 8_000,
+      timeoutMs: isMulti ? 32_000 : 22_000,
       thinkingLevel: 'low',
     },
   ];
@@ -590,14 +590,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   }
 
   // Always try all healthy (available Free Tier) models first.
-  // If every model/key is on cooldown, probe only the earliest-expiring non-auth/non-unavailable one (or return fast if all hit daily quota recently).
+  // If every model/key is on cooldown, probe the earliest-expiring non-dead one — ONLY fast-fail with daily 429 if ALL non-dead models truly hit daily RPD.
   let candidatePlan: CandidatePlan[] = healthyCandidates;
   if (candidatePlan.length === 0 && cooledCandidates.length > 0) {
     const nonDead = cooledCandidates
       .filter((c) => c.reason !== 'auth' && c.reason !== 'unavailable')
       .sort((a, b) => a.until - b.until);
     if (nonDead.length > 0 && nonDead.every((c) => c.reason === 'daily')) {
-      // Every Free Tier model already hit daily RPD on this warm lambda — fail fast in 0ms without wasting extra calls!
       const shortestRetry = nonDead.map((c) => c.retryIn || '').find(Boolean) || '';
       const retrySuffix = shortestRetry ? ` (reset: ${shortestRetry})` : '';
       const triedSummary = baseFreeModels.map((m) => `${m.name}:429`).join(' -> ');
@@ -644,6 +643,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   let lastStatus = 500;
   let lastError: unknown = null;
   let sawDailyQuota = false;
+  let sawNonQuotaActiveModelError = false;
   let sawValidKey = false;
   let shortestRetryHint = '';
   const attemptNotes: string[] = [];
@@ -727,8 +727,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             retryIn,
           });
         } else {
+          sawNonQuotaActiveModelError = true;
           freeModelCooldowns.set(plan.cooldownKey, {
-            until: Date.now() + 60_000,
+            until: Date.now() + 20_000,
             reason: 'rpm',
             retryIn,
           });
@@ -746,9 +747,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         continue;
       }
 
-      if (lastStatus === 503 || lastStatus === 504) {
+      // Transient error (504 timeout / 503 busy / 500) on an ACTIVE Free Tier model — do NOT mark daily quota exhausted
+      // and do NOT cooldown on 504 so parallel batches still use this working free model!
+      sawNonQuotaActiveModelError = true;
+      if (lastStatus === 503) {
         freeModelCooldowns.set(plan.cooldownKey, {
-          until: Date.now() + 60_000,
+          until: Date.now() + 15_000,
           reason: 'rpm',
         });
       }
@@ -763,7 +767,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   const detail = extractGoogleErrorDetail(lastError);
   let message = detail || 'AI photo extraction failed.';
 
-  if (sawDailyQuota) {
+  if (sawDailyQuota && !sawNonQuotaActiveModelError) {
     const retrySuffix = shortestRetryHint ? ` (reset: ${shortestRetryHint})` : '';
     const notesSuffix = attemptNotes.length > 0 ? ` [${attemptNotes.join(' -> ')}]` : '';
     lastStatus = 429;
@@ -774,9 +778,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   ) {
     message =
       'Vercel GEMINI_API_KEY invalid ya disabled hai (401). aistudio.google.com/apikey se nayi Free Tier API key lagakar Redeploy karein.';
-  } else if (lastStatus === 402 || /prepayment credits|billing/i.test(bodyStr + message)) {
+  } else if (
+    !sawNonQuotaActiveModelError &&
+    (lastStatus === 402 || /prepayment credits|billing/i.test(bodyStr + message))
+  ) {
     message =
       'Vercel GEMINI_API_KEY wale project par prepaid credits khatam hain (402). aistudio.google.com/apikey se bina billing wala Free Tier API key lagakar Redeploy karein.';
+  } else if (lastStatus === 504) {
+    const notesSuffix = attemptNotes.length > 0 ? ` [${attemptNotes.join(' -> ')}]` : '';
+    message = `Free Gemini response slow tha (504)${notesSuffix}`;
   } else if (attemptNotes.length > 0) {
     message = `${message} [${attemptNotes.join(' -> ')}]`;
   }

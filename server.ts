@@ -2157,16 +2157,16 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   }> = [
     {
       name: 'gemini-3.5-flash-lite',
-      timeoutMs: isMulti ? 8_000 : 5_500,
+      timeoutMs: isMulti ? 12_000 : 8_000,
     },
     {
       name: 'gemini-helium',
-      timeoutMs: isMulti ? 10_000 : 7_000,
+      timeoutMs: isMulti ? 16_000 : 10_000,
       thinkingLevel: 'minimal',
     },
     {
       name: 'gemini-4-hydrogen',
-      timeoutMs: isMulti ? 12_000 : 8_000,
+      timeoutMs: isMulti ? 32_000 : 22_000,
       thinkingLevel: 'low',
     },
   ];
@@ -2299,6 +2299,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   let lastStatus = 500;
   let lastError: unknown = null;
   let sawDailyQuota = false;
+  let sawNonQuotaActiveModelError = false;
   let sawValidKey = false;
   let shortestRetryHint = '';
   const attemptNotes: string[] = [];
@@ -2381,8 +2382,9 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
             retryIn,
           });
         } else {
+          sawNonQuotaActiveModelError = true;
           ticketFreeModelCooldowns.set(plan.cooldownKey, {
-            until: Date.now() + 60_000,
+            until: Date.now() + 20_000,
             reason: 'rpm',
             retryIn,
           });
@@ -2398,9 +2400,10 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
         continue;
       }
 
-      if (lastStatus === 503 || lastStatus === 504) {
+      sawNonQuotaActiveModelError = true;
+      if (lastStatus === 503) {
         ticketFreeModelCooldowns.set(plan.cooldownKey, {
-          until: Date.now() + 60_000,
+          until: Date.now() + 15_000,
           reason: 'rpm',
         });
       }
@@ -2414,7 +2417,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   const bodyStr = typeof errObj?.body === 'string' ? errObj.body : '';
   const detail = extractGoogleErrorDetail(lastError);
   let message = detail || 'AI photo extraction failed.';
-  if (sawDailyQuota) {
+  if (sawDailyQuota && !sawNonQuotaActiveModelError) {
     const retrySuffix = shortestRetryHint ? ` (reset: ${shortestRetryHint})` : '';
     const notesSuffix = attemptNotes.length > 0 ? ` [${attemptNotes.join(' -> ')}]` : '';
     lastStatus = 429;
@@ -2425,9 +2428,15 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   ) {
     message =
       'GEMINI_API_KEY invalid ya disabled hai (401). aistudio.google.com/apikey se nayi Free Tier API key set karein.';
-  } else if (lastStatus === 402 || /prepayment credits|billing/i.test(bodyStr + message)) {
+  } else if (
+    !sawNonQuotaActiveModelError &&
+    (lastStatus === 402 || /prepayment credits|billing/i.test(bodyStr + message))
+  ) {
     message =
       'GEMINI_API_KEY wale project par prepaid credits khatam hain (402). aistudio.google.com/apikey se bina billing wala Free Tier API key set karein.';
+  } else if (lastStatus === 504) {
+    const notesSuffix = attemptNotes.length > 0 ? ` [${attemptNotes.join(' -> ')}]` : '';
+    message = `Free Gemini response slow tha (504)${notesSuffix}`;
   } else if (attemptNotes.length > 0) {
     message = `${message} [${attemptNotes.join(' -> ')}]`;
   }

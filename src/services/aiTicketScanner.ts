@@ -430,7 +430,7 @@ async function callAiExtractBatch(params: {
     if (params.signal.aborted) reqController.abort();
     else params.signal.addEventListener('abort', onParentAbort, { once: true });
   }
-  const firstByteTimeoutMs = params.images.length > 1 ? 26_000 : 18_000;
+  const firstByteTimeoutMs = params.images.length > 1 ? 45_000 : 30_000;
   const idleChunkTimeoutMs = 12_000;
   let timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), firstByteTimeoutMs);
   const bumpInactivityTimer = (ms: number) => {
@@ -692,11 +692,8 @@ async function scanPhotosWithAiVision(params: {
   for (let bIdx = 0; bIdx < targetBatches && cursorPhoto < totalPhotos; bIdx++) {
     const remainingPhotos = totalPhotos - cursorPhoto;
     const remainingBatches = targetBatches - bIdx;
-    // Make Batch #0 smaller (2 photos) on 5-12 photo sets so first rows appear in ~2 seconds!
-    const count =
-      bIdx === 0 && totalPhotos >= 5 && totalPhotos <= 12
-        ? 2
-        : Math.ceil(remainingPhotos / remainingBatches);
+    // Split evenly across parallel batches (e.g. 9 photos -> 3, 3, 3) so no heavy tail batch times out!
+    const count = Math.ceil(remainingPhotos / remainingBatches);
     batches.push({
       batchIndex: bIdx,
       startPhotoIdx: cursorPhoto,
