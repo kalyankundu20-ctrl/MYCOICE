@@ -1811,14 +1811,13 @@ function getGenAiClient(): GoogleGenAI | null {
 
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `ZERO-MISSED-ROWS SCAN: Read EVERY clear front-side (black, blue, OR red pen ink) left-to-right lottery ticket row from the VERY TOP EDGE (first line) all the way to the VERY BOTTOM EDGE (last line) of the main photo — NEVER skip the very first row at the top edge or last row at the bottom edge (even if a cut-off stub sits above/below it)! STRICTLY IGNORE faint/gray/mirror-reversed bleed-through ink from paper back, crossed-out lines (use rewritten fix), phone UI/headers, and tiny bottom gallery thumbnails. For 2-column slips read full LEFT column top-to-bottom then RIGHT column.`,
-    `Output ONLY raw 3-column TSV: Col1<TAB>Col2<TAB>Col3 (no markdown, no headers, no 4th column).`,
-    `STRICT SEPARATE-LINE RULE: EVERY full 5-digit number written on its OWN horizontal line is ALWAYS its OWN separate output row! NEVER merge two vertically stacked 5-digit numbers on different lines into a range, even if the lower line has no Item written on the left (e.g. Line 1 "${prefixLetter}5 - 21723" and Line 2 "71732" below it MUST output TWO separate single rows: "${prefixLetter}5\\t21723\\t" and "${prefixLetter}5\\t71732\\t" — NEVER "${prefixLetter}5\\t21723\\t32"!).`,
-    `NO SHORT-LINE EXPANSION / NO DUPLICATES: Emit a row ONLY when an explicit FULL 5-digit number is written on that line! A standalone single digit (especially 1, 6, or 8 = draw time 1PM/6PM/8PM) or short number written alone on a line below/above a ticket MUST BE COMPLETELY IGNORED — NEVER expand a lone "6", "1", or "8" below a ticket into a second/duplicate row or into Col3 End (e.g. "(5) 53936" with "6" written alone underneath MUST output ONLY ONE single row: "${prefixLetter}5\\t53936\\t", NEVER two rows!).`,
-    `Col1 (Item): ONLY ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, or ${prefixLetter}20 (never 1/2/3/4/25/30/50/100). Read the EXACT Item/multiplier written on the photo (M5, M10, M15, M20, E/5=, D/20=, S/5=, 5=, 10=, 15=, 20=, 5), 10.Sm=, 10sem=, 10m=, circled (5)/(10), or trailing "12000 M5" / "53680=10" on single tickets). Watch cursive "=" after 5/10/15/20 that looks like "2" or "z" (e.g. "5=51510" -> "${prefixLetter}5\\t51510\\t", NEVER skip it as a 7-digit number!). Switch immediately whenever a new Item is written; carry down from previous row ONLY when no Item is written (default ${initialPrefix}). NEVER change Item using written Qty/total!`,
-    `Col2 (5-Digit Start): Read EVERY digit of each line independently from the front-side ink — NEVER assume a lower line repeats the upper line's first digits! Carefully distinguish crossed handwritten 7 vs 2 (7 has a straight top bar + diagonal stem, often crossed in the middle; 2 has a curved top + flat bottom base), closed 0 vs 9, 3 vs 5 vs 8, 4 vs 9, 1 vs 7, 6 vs 0.`,
-    `Col3 (End): ONLY fill Col3 when a 1–4 digit End suffix (or "to 5-digit") is explicitly written to the RIGHT of the 5-digit Start on the EXACT SAME horizontal line (12345-49->49, 12340-3->3, 12345-3->3, 12345-9->9, 53680-89->89, 68815-816-10->816, 19600-04=50->04, 13400 to 13409->09, 45896+97->97). If nothing (or only a single-ticket qty tally like -5,-10,-15,-20,=5,=10) appears to the RIGHT on that SAME line, leave Col3 EMPTY! NEVER pull Col3 from a line below and NEVER calculate/invent/change Start, End, or Item from written Qty/total (handwritten Qty is often wrong). Ignore trailing Qty after a range ("=50","-10","=50pich"; watch cursive "=" looking like "2" so "19600-04=50" outputs Col3 "04", NOT "04250"). If End repeats the exact same trailing digits as Start (58876-876) or bottom grand total (5=22010 = 135), leave Col3 EMPTY.`,
-    `Exclude standalone draw times written alone on a line (1, 6, 8, 1PM, 6PM, 8PM), standalone totals (=135,=240,140 Book,Total=110pis,/5,/10,BOX,BOOK), dates, times, names, headers.`,
+    `Extract EVERY clear front-side (black/blue/red ink) lottery ticket row from VERY TOP EDGE to VERY BOTTOM EDGE of the main photo — NEVER miss the first or last row! Ignore bleed-through, crossed-out lines, phone headers, and bottom thumbnails. 2-column slips: full LEFT col then RIGHT col.`,
+    `Output ONLY raw 3-col TSV: Col1<TAB>Col2<TAB>Col3 (no markdown/headers/4th col).`,
+    `SEPARATE LINES: Each full 5-digit number on its own line = its OWN separate row! NEVER merge 2 stacked lines into a range ("${prefixLetter}5 - 21723" above "71732" -> TWO rows: "${prefixLetter}5\\t21723\\t" and "${prefixLetter}5\\t71732\\t", NEVER "${prefixLetter}5\\t21723\\t32").`,
+    `NO DUPLICATES: Emit a row ONLY for an explicit FULL 5-digit number. Ignore lone draw-time digits (1, 6, 8) or short numbers below/above tickets ("(5) 53936" with "6" below -> ONLY ONE row "${prefixLetter}5\\t53936\\t").`,
+    `Col1 (Item): ONLY ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 (read M5/D5/E5/5=/10=/15=/20=/(5)/(10)/10.Sm=/trailing "12000 M5"; watch cursive "=" in "5=51510" -> "${prefixLetter}5\\t51510\\t"). Carry down when omitted (default ${initialPrefix}).`,
+    `Col2 (5-Digit Start): Read all 5 digits independently (watch crossed 7 vs 2, 0 vs 9, 3 vs 5 vs 8, 4 vs 9, 1 vs 7).`,
+    `Col3 (End): ONLY 1–4 digit End suffix (or "to 5-digit") written to the RIGHT on the SAME line (12345-49->49, 12340-3->3, 19600-04=50->04, 13400 to 13409->09). Leave EMPTY on single tickets (ignore qty tallies -5/-10/=5/=10, trailing qty "=50"/"-10", repeated end 58876-876, totals/BOX/BOOK). NEVER change Item/Start/End from written Qty!`,
   ].join('\n');
 }
 
@@ -1941,20 +1940,20 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   }
   inputBlocks.push({
     type: 'text',
-    text: `Extract EVERY clear front-side row (black/blue/red ink) from the VERY TOP LINE to the VERY BOTTOM LINE — DO NOT MISS ANY 5-DIGIT NUMBER (especially the very first line at the top edge!). Raw 3-column TSV (${prefixLetter}5\t12345\t49 or single ${prefixLetter}5\t21723\t). Emit a row ONLY for explicit FULL 5-digit numbers (each on its own line = separate row; NEVER merge 2 stacked lines into a range, and NEVER duplicate/expand a standalone 1/6/8 draw-time digit below a ticket into another row!). Watch cursive "=" in "5=51510". Col3 End ONLY if written to the RIGHT on the SAME line. NEVER change Start/End/Item from written Qty.`,
+    text: `Extract EVERY front-side 5-digit row (top edge to bottom edge) as raw 3-col TSV (${prefixLetter}5\t12345\t49 or ${prefixLetter}5\t21723\t). Separate lines = separate rows; ignore lone 1/6/8 draw times; never alter digits from written Qty.`,
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
   const modelPlan: Array<{
-    name: 'gemini-helium' | 'gemini-3.5-flash-lite';
+    name: 'gemini-3.5-flash-lite' | 'gemini-helium';
     stream: boolean;
     timeoutMs: number;
     firstTokenTimeoutMs?: number;
     thinkingLevel?: 'minimal' | 'low';
   }> = [
-    { name: 'gemini-helium', stream: true, timeoutMs: 6_500, firstTokenTimeoutMs: 5_000, thinkingLevel: 'minimal' },
-    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 5_500, firstTokenTimeoutMs: 4_000 },
-    { name: 'gemini-helium', stream: false, timeoutMs: 8_000, thinkingLevel: 'minimal' },
+    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 4_500, firstTokenTimeoutMs: 3_500 },
+    { name: 'gemini-helium', stream: true, timeoutMs: 7_500, firstTokenTimeoutMs: 6_000, thinkingLevel: 'minimal' },
+    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 7_500 },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;
@@ -2020,9 +2019,10 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   };
 
   for (const plan of modelPlan) {
-    const generationConfig = plan.thinkingLevel
-      ? { thinking_level: plan.thinkingLevel }
-      : undefined;
+    const generationConfig = {
+      max_output_tokens: 768,
+      ...(plan.thinkingLevel ? { thinking_level: plan.thinkingLevel } : {}),
+    };
     {
       try {
         if (plan.stream) {

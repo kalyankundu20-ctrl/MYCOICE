@@ -146,9 +146,8 @@ export function TicketAiScannerModal({
     };
   }, []);
 
-  // Pre-warm Firebase ID token & AI serverless endpoint as soon as scanner opens so scans start in 0ms
+  // Pre-warm Firebase ID token & AI serverless endpoint on mount and on scanner open so the first scan has 0ms cold start
   useEffect(() => {
-    if (!open) return;
     void auth.currentUser?.getIdToken().catch(() => {
       // Ignore silent pre-warm failure
     });
