@@ -1811,11 +1811,12 @@ function getGenAiClient(): GoogleGenAI | null {
 
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `Read ONLY dark, sharp, left-to-right front-side lottery ticket rows from the photo. STRICTLY IGNORE faint/gray/mirror-reversed bleed-through ink from paper back and crossed-out lines (use rewritten fix). For 2-column slips read full LEFT column top-to-bottom then RIGHT column.`,
+    `Read ONLY dark, sharp, left-to-right front-side lottery ticket rows from the main photo. STRICTLY IGNORE faint/gray/mirror-reversed bleed-through ink from paper back, crossed-out lines (use rewritten fix), phone UI/headers, and tiny bottom gallery thumbnails. For 2-column slips read full LEFT column top-to-bottom then RIGHT column.`,
     `Output ONLY raw 3-column TSV: Col1<TAB>Col2<TAB>Col3 (no markdown, no headers, no 4th column).`,
-    `Col1 (Item): ONLY ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, or ${prefixLetter}20 (never 1/2/3/4/25/30/50/100). Read the EXACT Item/multiplier written on the photo (M5, M10, M15, M20, E/5=, D/20=, S/5=, 5=, 10=, 15=, 20=, 5), 10.Sm=, 10sem=, 10m=, or trailing "12000 M5" / "53680=10" on single tickets). Switch immediately whenever a new Item is written; carry down from previous row ONLY when no Item is written (default ${initialPrefix}). NEVER change Item using written Qty/total!`,
-    `Col2 (5-Digit Start): Read EVERY digit directly from the dark ink with 100% precision — distinguish crossed handwritten 7 vs 2, closed 0 vs 9, 3 vs 5 vs 8, 4 vs 9, 1 vs 7, 6 vs 0.`,
-    `Col3 (End): Read ONLY the exact 1–4 digit End suffix written right after the 5-digit number on the SAME line (12345-49->49, 12340-3->3, 12345-3->3, 12345-9->9, 53680-89->89, 68815-816-10->816, 19600-04=50->04, 13400 to 13409->09, 45896+97->97). CRITICAL: NEVER calculate, invent, or change Col3 (End) or Col2 (Start) from written Qty/total — handwritten Qty on slips is sometimes wrong! Always transcribe the exact digits written on the photo. Ignore trailing Qty/total numbers after a range (e.g. "=50", "-10", "-15", "=50pich"; watch cursive "=" that looks like "2" so "19600-04=50" outputs Col3 "04", NOT "04250"). If End repeats the exact same trailing digits as Start (e.g. 58876-876, 68809-809), or on single tickets with only a qty tally (-5,-10,-15,-20,=5,=10) or bottom grand total (5=22010 = 135), leave Col3 EMPTY.`,
+    `STRICT SEPARATE-LINE RULE: EVERY 5-digit number written on its OWN horizontal line is ALWAYS its OWN separate output row! NEVER merge two vertically stacked 5-digit numbers on different lines into a range, even if the lower line has no Item written on the left (e.g. Line 1 "${prefixLetter}5 - 21723" and Line 2 "71732" below it MUST output TWO separate single rows: "${prefixLetter}5\\t21723\\t" and "${prefixLetter}5\\t71732\\t" — NEVER "${prefixLetter}5\\t21723\\t32"!).`,
+    `Col1 (Item): ONLY ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, or ${prefixLetter}20 (never 1/2/3/4/25/30/50/100). Read the EXACT Item/multiplier written on the photo (M5, M10, M15, M20, E/5=, D/20=, S/5=, 5=, 10=, 15=, 20=, 5), 10.Sm=, 10sem=, 10m=, circled (5)/(10), or trailing "12000 M5" / "53680=10" on single tickets). Switch immediately whenever a new Item is written; carry down from previous row ONLY when no Item is written (default ${initialPrefix}). NEVER change Item using written Qty/total!`,
+    `Col2 (5-Digit Start): Read EVERY digit of each line independently from the dark ink — NEVER assume a lower line repeats the upper line's first digits! Carefully distinguish crossed handwritten 7 vs 2 (7 has a straight top bar + diagonal stem, often crossed in the middle; 2 has a curved top + flat bottom base), closed 0 vs 9, 3 vs 5 vs 8, 4 vs 9, 1 vs 7, 6 vs 0.`,
+    `Col3 (End): ONLY fill Col3 when a 1–4 digit End suffix (or "to 5-digit") is explicitly written to the RIGHT of the 5-digit Start on the EXACT SAME horizontal line (12345-49->49, 12340-3->3, 12345-3->3, 12345-9->9, 53680-89->89, 68815-816-10->816, 19600-04=50->04, 13400 to 13409->09, 45896+97->97). If nothing (or only a single-ticket qty tally like -5,-10,-15,-20,=5,=10) appears to the RIGHT on that SAME line, leave Col3 EMPTY! NEVER pull Col3 from a line below and NEVER calculate/invent/change Start, End, or Item from written Qty/total (handwritten Qty is often wrong). Ignore trailing Qty after a range ("=50","-10","=50pich"; watch cursive "=" looking like "2" so "19600-04=50" outputs Col3 "04", NOT "04250"). If End repeats the exact same trailing digits as Start (58876-876) or bottom grand total (5=22010 = 135), leave Col3 EMPTY.`,
     `Exclude draw times (1,6,8), standalone totals (=135,=240,140 Book,Total=110pis,/5,/10,BOX,BOOK), dates, times, names, headers.`,
   ].join('\n');
 }
@@ -1939,20 +1940,20 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   }
   inputBlocks.push({
     type: 'text',
-    text: `Extract ONLY dark front-side rows as raw 3-column TSV (${prefixLetter}5\t12345\t49 or ${prefixLetter}5\t12340\t3). Transcribe exact Item, 5-digit Start, and 1–4 digit End written on photo (watch 7 vs 2, 0 vs 9, 3 vs 8). NEVER change Start/End/Item from written Qty. Ignore bleed-through & crossed-out lines.`,
+    text: `Extract ONLY dark front-side rows as raw 3-column TSV (${prefixLetter}5\t12345\t49 or single ${prefixLetter}5\t21723\t). EVERY 5-digit number on its own line MUST be its own separate row (NEVER merge 2 stacked lines into a range!). Col3 End ONLY if written to the RIGHT on the SAME line. Watch crossed 7 vs 2. NEVER change Start/End/Item from written Qty.`,
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
   const modelPlan: Array<{
-    name: 'gemini-3.5-flash-lite' | 'gemini-helium';
+    name: 'gemini-helium' | 'gemini-3.5-flash-lite';
     stream: boolean;
     timeoutMs: number;
     firstTokenTimeoutMs?: number;
     thinkingLevel?: 'minimal' | 'low';
   }> = [
-    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 4_500, firstTokenTimeoutMs: 2_400 },
-    { name: 'gemini-helium', stream: true, timeoutMs: 5_500, firstTokenTimeoutMs: 4_000, thinkingLevel: 'minimal' },
-    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 6_500 },
+    { name: 'gemini-helium', stream: true, timeoutMs: 6_500, firstTokenTimeoutMs: 5_000, thinkingLevel: 'minimal' },
+    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 5_500, firstTokenTimeoutMs: 4_000 },
+    { name: 'gemini-helium', stream: false, timeoutMs: 8_000, thinkingLevel: 'minimal' },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;
@@ -2018,18 +2019,10 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   };
 
   for (const plan of modelPlan) {
-    let useDeterministic = true;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const isHelium = plan.name === 'gemini-helium';
-      const generationConfig = useDeterministic
-        ? {
-            ...(isHelium ? {} : { temperature: 0 }),
-            seed: 42,
-            ...(plan.thinkingLevel ? { thinking_level: plan.thinkingLevel } : {}),
-          }
-        : plan.thinkingLevel
-          ? { thinking_level: plan.thinkingLevel }
-          : undefined;
+    const generationConfig = plan.thinkingLevel
+      ? { thinking_level: plan.thinkingLevel }
+      : undefined;
+    {
       try {
         if (plan.stream) {
           const stream = await withTimeout(
@@ -2101,7 +2094,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
             res.json({ ok: true, text: completedFallbackText.trim() });
             return;
           }
-          break;
+          continue;
         }
 
         const interaction = await withTimeout(
@@ -2120,7 +2113,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
           res.json({ ok: true, text });
           return;
         }
-        break;
+        continue;
       } catch (err: unknown) {
         if (streamStarted) {
           res.end();
@@ -2128,28 +2121,12 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
         }
         lastError = err;
         const errMsg = err instanceof Error ? err.message : '';
-        const errBody =
-          typeof (err as { body?: unknown } | null)?.body === 'string'
-            ? (err as { body: string }).body
-            : '';
         lastStatus = /MODEL_TIMEOUT/i.test(errMsg) ? 504 : getHttpStatusFromGenAiError(err);
-        if (
-          useDeterministic &&
-          attempt === 0 &&
-          lastStatus === 400 &&
-          /temperature|seed/i.test(errMsg + ' ' + errBody)
-        ) {
-          useDeterministic = false;
-          continue;
-        }
         if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
           break;
         }
-        break;
+        continue;
       }
-    }
-    if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
-      break;
     }
   }
 
