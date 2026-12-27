@@ -337,9 +337,8 @@ async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/
       }
     }
 
-    // Keep final canvas strictly <= 768px (including 12px white edge margin) so Gemini Vision
-    // encodes it in a single fast tile (~258 tokens) with ~45KB upload for 1-2s extraction while
-    // keeping top/bottom edge rows crisp and unclipped.
+    // Keep final canvas <= 768px (with 12px white edge margin) and JPEG 0.72 so Gemini Vision
+    // encodes it as a single 258-token tile (~35-45KB upload) for instant 1-2s extraction.
     const EDGE_PAD = 12;
     const MAX_INNER_DIM = 768 - EDGE_PAD * 2;
     const outScale = Math.min(1, MAX_INNER_DIM / Math.max(safeOrigW, srcCropH));
@@ -358,7 +357,7 @@ async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/
     outCtx.imageSmoothingQuality = 'high';
     outCtx.drawImage(source, 0, srcCropY, safeOrigW, srcCropH, EDGE_PAD, EDGE_PAD, outW, outH);
 
-    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.75);
+    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.72);
     const commaIdx = dataUrl.indexOf(',');
     return {
       mimeType: 'image/jpeg',

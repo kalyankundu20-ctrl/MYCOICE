@@ -228,14 +228,14 @@ function shouldSkipWholeLine(line: string): boolean {
   }
 
   // Pure WhatsApp timestamp/header line with NO 5-digit number
-  if (/^\[?\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}/.test(trimmed) && !/\b\d{5}\b/.test(trimmed)) {
+  if (/^\[?\d{1,2}[/.\-*]\d{1,2}[/.\-*]\d{2,4}/.test(trimmed) && !/\b\d{5}\b/.test(trimmed)) {
     return true;
   }
 
   // Pure time / session headers (e.g., "8-Pm", "1 PM", "6pm", "Booking: 25/12/2026. 8 pm")
   if (
     !/\b\d{5}\b/.test(trimmed) &&
-    (/^[\d\s:-]*(?:am|pm)\b/i.test(trimmed) ||
+    (/^[\d\s:=*-]*(?:am|pm)\b/i.test(trimmed) ||
       /\b(?:booking|total|grand|sum|box|book|pcs|ps|page|img|photo|slip|date|morning|day|evening)\b/i.test(
         trimmed
       ))
@@ -249,10 +249,31 @@ function shouldSkipWholeLine(line: string): boolean {
   }
 
   // Whole-line total markers like "50000 = 50ps TOTAL" or "BOX 12345" (only skip if explicit BOX/BOOK total line without prefix)
-  if (/^\s*(?:total|grand\s*total|sum|box|book)\b/i.test(trimmed) && !/[=:-]\s*\d{5}/.test(trimmed)) {
+  if (/^\s*(?:total|grand\s*total|sum|box|book)\b/i.test(trimmed) && !/[=:*\-\s]\d{5}/.test(trimmed)) {
     return true;
   }
 
+  return false;
+}
+
+function isBlockBoundaryHeader(rawLine: string): boolean {
+  const s = rawLine
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[—–−―]/g, '-')
+    .trim();
+  if (!s) return false;
+  if (/^\[?\d{1,2}[/.\-*]\d{1,2}[/.\-*]\d{2,4},?\s+\d{1,2}:\d{2}/.test(s)) return true;
+  if (/^\d{1,2}[/.\-*]\d{1,2}[/.\-*]\d{2,4}(?:\s*=|\s*-|\s+(?:am|pm)|\s|$)/i.test(s) && !/\b\d{5}\b/.test(s)) {
+    return true;
+  }
+  if (/^(?:booking|ticket|date|morning|day|evening)\b/i.test(s) && !/\b\d{5}\b/.test(s)) {
+    return true;
+  }
+  if (/^\d{1,2}\s*(?:am|pm)\b/i.test(s) && !/\b\d{5}\b/.test(s)) {
+    return true;
+  }
+  if (/^[-_*=]{3,}$/.test(s)) return true;
   return false;
 }
 
@@ -279,8 +300,8 @@ function cleanLineForParsing(rawLine: string): string {
   // Strip leading "Booking:" / "Book:" / "Ticket:" labels (keep numbers after it)
   s = s.replace(/^(?:booking|ticket|no\.?|sl\.?)\s*[:.-]?\s*/i, '');
 
-  // Strip date prefixes like "25/12/2026. 8 pm " if on same line as numbers
-  s = s.replace(/^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}[.,\s]*(?:\d{1,2}\s*(?:am|pm))?[.,:\s]*/i, '');
+  // Strip date prefixes like "25/12/2026. 8 pm " or "27*12-2026=8pm " if on same line as numbers
+  s = s.replace(/^\d{1,2}[/.\-*]\d{1,2}[/.\-*]\d{2,4}[.,=*\-\s]*(?:\d{1,2}\s*(?:am|pm))?[.,:\s]*/i, '');
 
   // Remove explicit total/exclusion tokens anywhere on line:
   //   =50ps, =50piss, =50pich, =70 pis, =50pcs, /5, /10 (when followed by end/space/non-5-digit), BOX, BOOK
@@ -388,15 +409,15 @@ function parseTicketLine(
   let hasExplicitLeadingPrefix = false;
   let rest = line;
 
-  // Normalize "(E) (10)", "(10)", "M 5", "M/5", "E-10", "D(10)", "M:15" at line start
-  rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*\((\d{1,3})\)(?=\s|[=\-/_]|$)/, '$1$2');
-  rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*(\d{1,3})\)?(?=\s|[=\-/_)]|$)/, '$1$2');
-  rest = rest.replace(/^\((\d{1,3})\)(?=\s|[=\-/_]|$)/, '$1');
-  rest = rest.replace(/^([A-Za-z]{1,2})\s*[-:(/]?\s*(\d{1,3})\)?(?=\s|[=\-/_)]|$)/, '$1$2');
+  // Normalize "(E) (10)", "(10)", "M 5", "M/5", "E-10", "D(10)", "M:15", "M5*98486" at line start
+  rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*\((\d{1,3})\)(?=\s|[=\-/_*×]|$)/, '$1$2');
+  rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*(\d{1,3})\)?(?=\s|[=\-/_)*×]|$)/, '$1$2');
+  rest = rest.replace(/^\((\d{1,3})\)(?=\s|[=\-/_*×]|$)/, '$1');
+  rest = rest.replace(/^([A-Za-z]{1,2})\s*[-:(/*×]?\s*(\d{1,3})\)?(?=\s|[=\-/_)*×]|$)/, '$1$2');
 
   // Normalize number-first Indian lottery shorthand: "10.Sm=15953", "10 sem=15953", "10 same 15953", "10m=15953", "10.5m=15953"
   rest = rest.replace(
-    /^(\d{1,3})\s*(?:[.,-]?\s*(?:same|sem|sm|5m|pis|pcs|ps|m|d|e|s|p))\s*(?=[=)\]:/\\_-]|\s+\d{5}\b)/i,
+    /^(\d{1,3})\s*(?:[.,-]?\s*(?:same|sem|sm|5m|pis|pcs|ps|m|d|e|s|p))\s*(?=[=)\]:/\\_*×-]|\s+\d{5}\b)/i,
     (full, mult: string) => {
       const mv = parseInt(mult, 10);
       return VALID_MULTIPLIERS.has(mv) ? `${mult} ` : full;
@@ -404,15 +425,15 @@ function parseTicketLine(
   );
 
   // Split compact glued codes like "E1062213" -> "E10 62213" or "M2060054-59" -> "M20 60054-59"
-  rest = rest.replace(/^([A-Za-z]{1,2})(\d{1,3})(\d{5})(?=$|\s|[-=/_])/, (full, l: string, mult: string, num: string) => {
+  rest = rest.replace(/^([A-Za-z]{1,2})(\d{1,3})(\d{5})(?=$|\s|[-=/_*×])/, (full, l: string, mult: string, num: string) => {
     const mv = parseInt(mult, 10);
     return VALID_MULTIPLIERS.has(mv) ? `${l}${mult} ${num}` : full;
   });
 
-  // Detect explicit leading prefix before a separator or 5-digit number:
-  // Examples: "E5=41484", "M10 53680", "5=23456", "10=13400", "5) 95200", "M5-53680", "5/53680"
+  // Detect explicit leading prefix before any separator (-, /, =, *, ×, _to, space) + 5-digit number:
+  // Examples: "E5=41484", "M10 53680", "5=23456", "5*65871", "10=13400", "5) 95200", "M5-53680", "5/53680"
   const leadingPrefixMatch = rest.match(
-    /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:[=)\]:/\\_-]+\s*|\s+)(?=\d{5}\b)/
+    /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:(?:[=)\]:/\\_*×-]|_?to\b)+\s*|\s+)(?=\d{5}\b)/i
   );
   if (leadingPrefixMatch) {
     const multStr = leadingPrefixMatch[2] || leadingPrefixMatch[3];
@@ -519,7 +540,7 @@ function parseSingleSegment(
   let segHasLeadingPrefix = hasExplicitLeadingPrefix;
 
   const inlinePrefix = s.match(
-    /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:[=)\]:/\\_-]+\s*|\s+)(?=\d{5}\b)/
+    /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:(?:[=)\]:/\\_*×-]|_?to\b)+\s*|\s+)(?=\d{5}\b)/i
   );
   if (inlinePrefix) {
     const mVal = parseInt(inlinePrefix[2] || inlinePrefix[3], 10);
@@ -539,7 +560,7 @@ function parseSingleSegment(
   let afterStart = s.slice(startMatch.index + 5).trimEnd();
 
   // Trailing letter-prefixed multiplier: "12000 M5", "12000-M10", "12000=E15", "12000/D20", "12000-09 M5", "12000 m 20"
-  const trailingLetterMult = afterStart.match(/(?:^|[\s=\-/,:])([MDEmde])\s*[-:(/]?\s*(\d{1,3})\s*$/);
+  const trailingLetterMult = afterStart.match(/(?:^|[\s=\-/,:*])([MDEmde])\s*[-:(/*]?\s*(\d{1,3})\s*$/);
   if (trailingLetterMult) {
     const tVal = parseInt(trailingLetterMult[2], 10);
     if (!segHasLeadingPrefix && VALID_MULTIPLIERS.has(tVal)) {
@@ -562,15 +583,15 @@ function parseSingleSegment(
 
   // Case 2: Two trailing numbers: "- 19 - 50", "-455=10", "=89=25", "/83=20", "- 876 - 5", "- 809 5", "- 884 10"
   // First is exact range suffix from photo; second is written total qty (ignored so seller's qty typo never alters Start/End/Item).
-  const twoTrailing = afterStart.match(/^[-/_+=\s]+(\d{1,5})(?:\s*[=-]\s*|\s+)(\d{1,5})\b/);
+  const twoTrailing = afterStart.match(/^[-/_+=*\s]+(\d{1,5})(?:\s*[=-]\s*|\s+)(\d{1,5})\b/);
   if (twoTrailing) {
     const rawRange = twoTrailing[1];
     const normRange = normalizeRangeSuffix(start5, rawRange);
     return { prefix: segPrefix, number: start5, range: normRange };
   }
 
-  // Case 3: Trailing "=N" (e.g. "53680=10" -> M10, "E5=41484=5" -> qty excluded, "5=65985=89" -> range 89)
-  const eqMatch = afterStart.match(/^\s*=\s*(\d{1,5})\b/);
+  // Case 3: Trailing "=N" or "*N" (e.g. "53680=10" -> M10, "E5=41484=5" -> qty excluded, "5=65985=89" -> range 89)
+  const eqMatch = afterStart.match(/^\s*[=*×]\s*(\d{1,5})\b/);
   if (eqMatch) {
     const rawEq = eqMatch[1];
     const eqVal = parseInt(rawEq, 10);
@@ -581,8 +602,7 @@ function parseSingleSegment(
     }
     const isLikelyQty =
       !rawEq.startsWith('0') &&
-      (eqVal === segMult ||
-        (STANDARD_QTY_TOKENS.has(eqVal) && eqVal <= parseInt(start5.slice(3), 10)));
+      (eqVal === segMult || STANDARD_QTY_TOKENS.has(eqVal));
     if (!isLikelyQty) {
       const normRange = normalizeRangeSuffix(start5, rawEq);
       if (normRange) {
@@ -652,6 +672,8 @@ export function extractTicketsToTsv(
   let skippedLines = 0;
   let pendingBareRowIndices: number[] = [];
   let hasActiveTopHeader = false;
+  let blockRowCount = 0;
+  let blockQtySum = 0;
 
   // Strip fenced markdown wrappers before line iteration
   const cleaned = rawText
@@ -659,35 +681,69 @@ export function extractTicketsToTsv(
     .replace(/```[a-zA-Z]*\n?/g, '\n')
     .replace(/```/g, '\n');
 
-  const lines = cleaned.split('\n');
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
+  const lines = cleaned
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i];
+
+    // New WhatsApp message / date header starts a new block so trailing sum lines from
+    // previous block never leak into the next block, while currentPrefix still autofills if omitted.
+    if (isBlockBoundaryHeader(trimmed)) {
+      pendingBareRowIndices = [];
+      hasActiveTopHeader = false;
+      blockRowCount = 0;
+      blockQtySum = 0;
+    }
 
     // Strip WhatsApp timestamps/labels before checking standalone multiplier line ("10", "M10", "10=", "5)", "10 sem")
     const cleanedCandidate = cleanLineForParsing(trimmed);
     const standaloneSource = cleanedCandidate || trimmed;
 
     const standalonePrefix = standaloneSource.match(
-      /^(?:([A-Za-z]{1,2})\s*[-:(/]?\s*(\d{1,3})\)?|(\d{1,3})\s*(?:[=):/.-]|\s*(?:same|sem|sm|m|d|e))?)\s*$/i
+      /^(?:([A-Za-z]{1,2})\s*[-:(/*]?\s*(\d{1,3})\)?|(\d{1,3})\s*(?:[=):/.-]|\s*(?:same|sem|sm|m|d|e))?)\s*$/i
     );
     if (standalonePrefix && !/\d{5}/.test(standaloneSource)) {
       const mVal = parseInt(standalonePrefix[2] || standalonePrefix[3], 10);
       if (VALID_MULTIPLIERS.has(mVal)) {
         const nextPref = `${prefixLetter}${mVal}`;
+        const hasLetterOrToken = Boolean(
+          standalonePrefix[1] || /(?:same|sem|sm|m|d|e|[=):/])/i.test(standaloneSource)
+        );
         if (pendingBareRowIndices.length > 0 && !hasActiveTopHeader) {
           // Pattern: "94536" on line above, standalone "10" directly below -> attach to the row(s) above!
           for (const idx of pendingBareRowIndices) {
-            rows[idx] = { ...rows[idx], prefix: nextPref };
+            const oldRow = rows[idx];
+            const oldMult = parseInt(oldRow.prefix.replace(/\D/g, ''), 10) || 5;
+            const tickets = oldRow.range ? getRangeTicketCount(oldRow.number, oldRow.range) : 1;
+            blockQtySum = blockQtySum - tickets * oldMult + tickets * mVal;
+            rows[idx] = { ...oldRow, prefix: nextPref };
           }
           pendingBareRowIndices = [];
           currentPrefix = nextPref;
           hasActiveTopHeader = false;
         } else {
-          // Pattern: standalone header "10" above ticket rows -> apply to following rows
-          currentPrefix = nextPref;
-          pendingBareRowIndices = [];
-          hasActiveTopHeader = true;
+          // Exclude trailing block-sum totals like:
+          //   "10-87986" + "5*65871" + "15"  OR  "5-20585" + "5-68392" + "10"
+          const nextLine = i + 1 < lines.length ? lines[i + 1] : '';
+          const nextIsBoundaryOrEof = !nextLine || isBlockBoundaryHeader(nextLine);
+          const isTrailingBlockTotal =
+            !hasLetterOrToken &&
+            ((blockRowCount >= 2 && blockQtySum === mVal) ||
+              (blockRowCount >= 1 && nextIsBoundaryOrEof));
+
+          if (!isTrailingBlockTotal) {
+            // Standalone header "10" above ticket rows -> apply to following rows
+            currentPrefix = nextPref;
+            pendingBareRowIndices = [];
+            hasActiveTopHeader = true;
+            blockRowCount = 0;
+            blockQtySum = 0;
+          } else {
+            skippedLines++;
+          }
         }
         continue;
       }
@@ -698,6 +754,12 @@ export function extractTicketsToTsv(
       const startIdx = rows.length;
       rows.push(...parsed.rows);
       currentPrefix = parsed.nextPrefix;
+      for (const r of parsed.rows) {
+        const mult = parseInt(r.prefix.replace(/\D/g, ''), 10) || 5;
+        const tickets = r.range ? getRangeTicketCount(r.number, r.range) : 1;
+        blockRowCount += 1;
+        blockQtySum += tickets * mult;
+      }
       if (parsed.hadExplicitPrefix) {
         pendingBareRowIndices = [];
         hasActiveTopHeader = false;

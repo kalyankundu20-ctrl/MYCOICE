@@ -3,7 +3,6 @@ import {
   Camera,
   Check,
   ChevronDown,
-  ClipboardPaste,
   Copy,
   Loader2,
   Plus,
@@ -1032,145 +1031,6 @@ export function TicketAiScannerModal({
     }
   };
 
-  const handlePasteFromClipboardButton = async () => {
-    AppSounds.tap();
-    setErrorMsg(null);
-    try {
-      if (typeof navigator.clipboard?.read === 'function') {
-        const clipboardItems = await navigator.clipboard.read();
-
-        // CRITICAL iOS Safari fix:
-        // Kick off ALL item.getType(...) requests synchronously in parallel BEFORE awaiting
-        // any blob.text(), so Safari's transient clipboard read activation NEVER expires
-        // between item[0] (text) and item[1..N] (photos)!
-        const itemReadJobs = clipboardItems.map((item) => {
-          const imageTypes = item.types.filter((t) => t.toLowerCase().startsWith('image/'));
-          const orderedImageTypes = [
-            ...imageTypes.filter((t) => t.toLowerCase().startsWith('image/jpeg')),
-            ...imageTypes.filter((t) => t.toLowerCase().startsWith('image/png')),
-            ...imageTypes.filter((t) => t.toLowerCase().startsWith('image/webp')),
-            ...imageTypes.filter(
-              (t) =>
-                !t.toLowerCase().startsWith('image/jpeg') &&
-                !t.toLowerCase().startsWith('image/png') &&
-                !t.toLowerCase().startsWith('image/webp')
-            ),
-          ];
-          const plainType = item.types.find((t) => t.toLowerCase().startsWith('text/plain'));
-          const htmlType = item.types.find((t) => t.toLowerCase().startsWith('text/html'));
-
-          const imageBlobPromises = orderedImageTypes.map((imgType) =>
-            item
-              .getType(imgType)
-              .then((blob) => ({ imgType, blob }))
-              .catch(() => null)
-          );
-          const plainBlobPromise = plainType
-            ? item.getType(plainType).catch(() => null)
-            : Promise.resolve<Blob | null>(null);
-          const htmlBlobPromise = htmlType
-            ? item.getType(htmlType).catch(() => null)
-            : Promise.resolve<Blob | null>(null);
-
-          return { imageBlobPromises, plainBlobPromise, htmlBlobPromise };
-        });
-
-        const rawPastedImages: File[] = [];
-        const textChunks: string[] = [];
-
-        for (const job of itemReadJobs) {
-          const [imgResults, plainBlob, htmlBlob] = await Promise.all([
-            Promise.all(job.imageBlobPromises),
-            job.plainBlobPromise,
-            job.htmlBlobPromise,
-          ]);
-
-          let gotImageFromItem = false;
-          for (const res of imgResults) {
-            if (res && res.blob && res.blob.size > 0) {
-              const baseMime = res.imgType.split(';')[0].trim().toLowerCase();
-              const ext = baseMime.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
-              rawPastedImages.push(
-                new File([res.blob], `pasted_${Date.now()}_${rawPastedImages.length + 1}.${ext}`, {
-                  type: baseMime,
-                })
-              );
-              gotImageFromItem = true;
-              break;
-            }
-          }
-
-          let gotTextFromItem = false;
-          if (plainBlob) {
-            try {
-              const txt = (await plainBlob.text()).replace(/\r\n?/g, '\n').trim();
-              if (txt && !(gotImageFromItem && isOnlyImageFilename(txt))) {
-                textChunks.push(txt);
-                gotTextFromItem = true;
-              }
-            } catch {
-              // Ignore unreadable plain blob
-            }
-          }
-
-          if (htmlBlob) {
-            try {
-              const html = await htmlBlob.text();
-              if (!gotImageFromItem && /<img\b/i.test(html)) {
-                const htmlImgs = await extractAllImagesFromHtmlAsync(html, rawPastedImages.length);
-                if (htmlImgs.length > 0) {
-                  rawPastedImages.push(...htmlImgs);
-                  gotImageFromItem = true;
-                }
-              }
-              if (!gotTextFromItem) {
-                const txt = extractCleanTextFromHtml(html);
-                if (txt && !(gotImageFromItem && isOnlyImageFilename(txt))) {
-                  textChunks.push(txt);
-                }
-              }
-            } catch {
-              // Ignore unreadable HTML blob
-            }
-          }
-        }
-
-        const pastedImages = await deduplicateImageFilesAsync(rawPastedImages);
-        const mergedText = mergeUniqueTextChunks(textChunks, pastedImages.length > 0);
-        if (mergedText) {
-          setRawTextInput((prev) => (prev.trim() ? `${prev}\n${mergedText}` : mergedText));
-        }
-        if (pastedImages.length > 0) {
-          if (!mergedText && document.activeElement instanceof HTMLElement) {
-            document.activeElement.blur();
-          }
-          enqueuePhotoFiles(pastedImages, true);
-        }
-        if (pastedImages.length > 0 || mergedText) {
-          return;
-        }
-      }
-
-      const clipText = await navigator.clipboard.readText();
-      if (clipText) {
-        setRawTextInput((prev) => (prev.trim() ? `${prev}\n${clipText}` : clipText));
-        return;
-      }
-      setErrorMsg('Clipboard khali hai — pehle text ya photo copy karein.');
-    } catch {
-      try {
-        const clipText = await navigator.clipboard.readText();
-        if (clipText) {
-          setRawTextInput((prev) => (prev.trim() ? `${prev}\n${clipText}` : clipText));
-          return;
-        }
-      } catch {
-        // Ignore fallback failure
-      }
-      setErrorMsg('Box me tap karke Paste dabayein — copied text aur photos dono ek sath paste ho jayenge.');
-    }
-  };
-
   const handleCopyTsv = async () => {
     const cleanText = outputTsv.trim();
     if (!cleanText) return;
@@ -1279,73 +1139,66 @@ export function TicketAiScannerModal({
 
         {/* Scrollable Body — Clean Single Paste Text / Photo Workflow */}
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-          {/* Minimal Toolbar: Paste Text / Photo + Re-Scan / Stop / Clear */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void handlePasteFromClipboardButton()}
-                className="h-8 inline-flex items-center gap-1.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 dark:bg-teal-500 dark:hover:bg-teal-600 text-white text-xs font-extrabold cursor-pointer shadow-xs"
-              >
-                <ClipboardPaste className="w-3.5 h-3.5" />
-                <span>Paste Text / Photo</span>
-              </button>
+          {/* Minimal Toolbar: Re-Scan / Stop / Clear */}
+          {(photos.length > 0 || scanning || Boolean(rawTextInput) || Boolean(outputTsv)) && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {photos.length > 0 && !scanning && failedPhotos.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      AppSounds.tap();
+                      void runPhotoScan(failedPhotos);
+                    }}
+                    className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer shadow-xs"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Re-Scan Failed ({failedPhotos.length})</span>
+                  </button>
+                )}
 
-              {photos.length > 0 && !scanning && failedPhotos.length > 0 && (
+                {photos.length > 0 && !scanning && failedPhotos.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      AppSounds.tap();
+                      void runPhotoScan(photos);
+                    }}
+                    className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Re-Scan ({photos.length})</span>
+                  </button>
+                )}
+
+                {scanning && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      AppSounds.tap();
+                      abortRef.current?.abort();
+                      setScanning(false);
+                    }}
+                    className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    <span>Stop</span>
+                  </button>
+                )}
+              </div>
+
+              {(rawTextInput || photos.length > 0 || outputTsv) && !scanning && (
                 <button
                   type="button"
-                  onClick={() => {
-                    AppSounds.tap();
-                    void runPhotoScan(failedPhotos);
-                  }}
-                  className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer shadow-xs"
+                  onClick={handleClearAll}
+                  className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
                 >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>Re-Scan Failed ({failedPhotos.length})</span>
-                </button>
-              )}
-
-              {photos.length > 0 && !scanning && failedPhotos.length === 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    AppSounds.tap();
-                    void runPhotoScan(photos);
-                  }}
-                  className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>Re-Scan ({photos.length})</span>
-                </button>
-              )}
-
-              {scanning && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    AppSounds.tap();
-                    abortRef.current?.abort();
-                    setScanning(false);
-                  }}
-                  className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
-                >
-                  <Square className="w-3 h-3 fill-current" />
-                  <span>Stop</span>
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Clear</span>
                 </button>
               )}
             </div>
-
-            {(rawTextInput || photos.length > 0 || outputTsv) && !scanning && (
-              <button
-                type="button"
-                onClick={handleClearAll}
-                className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Clear</span>
-              </button>
-            )}
-          </div>
+          )}
 
           {/* Unified Instant Text + Copied Photos Rich Paste Box (Gemini-style) + Direct Gallery Camera Icon */}
           <div className="relative">

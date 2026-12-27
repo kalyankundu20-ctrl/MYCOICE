@@ -1967,13 +1967,12 @@ function getGenAiClient(): GoogleGenAI | null {
 
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `Extract EVERY clear front-side (black/blue/red ink) lottery ticket row from VERY TOP EDGE to VERY BOTTOM EDGE of the main photo — NEVER miss the first or last row! Ignore bleed-through, crossed-out lines, phone headers, and bottom thumbnails. 2-column slips: full LEFT col then RIGHT col.`,
-    `Output ONLY raw 3-col TSV: Col1<TAB>Col2<TAB>Col3 (no markdown/headers/4th col).`,
-    `SEPARATE LINES: Each full 5-digit number on its own line = its OWN separate row! NEVER merge 2 stacked lines into a range ("${prefixLetter}5 - 21723" above "71732" -> TWO rows: "${prefixLetter}5\\t21723\\t" and "${prefixLetter}5\\t71732\\t", NEVER "${prefixLetter}5\\t21723\\t32").`,
-    `NO DUPLICATES: Emit a row ONLY for an explicit FULL 5-digit number. Ignore lone draw-time digits (1, 6, 8) or short numbers below/above tickets ("(5) 53936" with "6" below -> ONLY ONE row "${prefixLetter}5\\t53936\\t").`,
-    `Col1 (Item): ONLY ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 (read M5/D5/E5/5=/10=/15=/20=/(5)/(10)/10.Sm=/trailing "12000 M5"; watch cursive "=" in "5=51510" -> "${prefixLetter}5\\t51510\\t"). Carry down when omitted (default ${initialPrefix}).`,
-    `Col2 (5-Digit Start): Read all 5 digits independently (watch crossed 7 vs 2, 0 vs 9, 3 vs 5 vs 8, 4 vs 9, 1 vs 7).`,
-    `Col3 (End): ONLY 1–4 digit End suffix (or "to 5-digit") written to the RIGHT on the SAME line (12345-49->49, 12340-3->3, 19600-04=50->04, 13400 to 13409->09). Leave EMPTY on single tickets (ignore qty tallies -5/-10/=5/=10, trailing qty "=50"/"-10", repeated end 58876-876, totals/BOX/BOOK). NEVER change Item/Start/End from written Qty!`,
+    `OCR all clear front-side ticket rows top-edge to bottom-edge (left col then right col on 2-col slips; include bottom/top edge rows near translucent bars). Ignore crossed lines & bleed-through.`,
+    `Output ONLY raw 3-col Tab-separated TSV: Col1<TAB>Col2<TAB>Col3. Zero markdown, explanations, brackets, or [span]/[cite] tags.`,
+    `Col1: ALWAYS ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 from explicit prefix before - / = * _to space (5*65871->${prefixLetter}5, 5=51510->${prefixLetter}5, 10-87986->${prefixLetter}10, (5)->${prefixLetter}5, 10.Sm=->${prefixLetter}10) or trailing 53680=10->${prefixLetter}10 / "12000 M5". Carry down above row when omitted (start ${initialPrefix}).`,
+    `Col2: Full 5-digit number (separate lines = separate rows; never merge stacked numbers).`,
+    `Col3: ONLY same-line dash/to range suffix (53680-89->89, 12340-3->3, 13400 to 13409->09, 19600-04=50->04). Empty otherwise.`,
+    `Exclude =50ps, /5, /10, BOX, BOOK, headers, draw digits (1/6/8), & block totals (e.g. 15/10). Never alter Col1/Col2/Col3 from written Qty.`,
   ].join('\n');
 }
 
@@ -2096,7 +2095,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   }
   inputBlocks.push({
     type: 'text',
-    text: `Extract EVERY front-side 5-digit row (top edge to bottom edge) as raw 3-col TSV (${prefixLetter}5\t12345\t49 or ${prefixLetter}5\t21723\t). Separate lines = separate rows; ignore lone 1/6/8 draw times; never alter digits from written Qty.`,
+    text: `Extract ALL rows top-to-bottom as raw 3-col TSV (${prefixLetter}5\t53680\t89). Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (15, 10).`,
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
@@ -2107,9 +2106,9 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     firstTokenTimeoutMs?: number;
     thinkingLevel?: 'minimal' | 'low';
   }> = [
-    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 4_500, firstTokenTimeoutMs: 3_500 },
-    { name: 'gemini-helium', stream: true, timeoutMs: 7_500, firstTokenTimeoutMs: 6_000, thinkingLevel: 'minimal' },
-    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 7_500 },
+    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 4_000, firstTokenTimeoutMs: 2_500, thinkingLevel: 'minimal' },
+    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 4_500, thinkingLevel: 'minimal' },
+    { name: 'gemini-helium', stream: true, timeoutMs: 7_500, firstTokenTimeoutMs: 5_500, thinkingLevel: 'minimal' },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;
