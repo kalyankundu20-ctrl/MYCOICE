@@ -754,7 +754,8 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidAccessKey(accessKey) && resource != null && (
         isAgencyAdmin(existing().agencyId) ||
         (
-          isActiveMasterMember(existing().agencyId) && (
+          isActiveMasterMember(existing().agencyId) &&
+          isSessionAllowedForAgency(existing().agencyId, 775) && (
             existing().parentMasterUid == request.auth.uid ||
             existing().parentMasterId == getMemberDoc(existing().agencyId).partyId
           )
@@ -952,6 +953,7 @@ service cloud.firestore {
           isAgencyAdmin(agencyId) ||
           (
             isActiveMasterMember(agencyId) &&
+            isSessionAllowedForAgency(agencyId, 775) &&
             resource != null &&
             memberUid != request.auth.uid &&
             existing().parentMasterId == getMemberDoc(agencyId).partyId &&
@@ -1097,6 +1099,7 @@ service cloud.firestore {
           isAgencyAdmin(agencyId) ||
           (
             isActiveMasterMember(agencyId) &&
+            isSessionAllowedForAgency(agencyId, 775) &&
             resource != null &&
             (
               existing().parentMasterUid == request.auth.uid ||
@@ -1176,7 +1179,9 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(agencyId) && isValidId(partyId) && (
           isAgencyAdmin(agencyId) ||
           (
-            isActiveMasterMember(agencyId) && resource != null && (
+            isActiveMasterMember(agencyId) &&
+            isSessionAllowedForAgency(agencyId, 775) &&
+            resource != null && (
               existing().parentMasterUid == request.auth.uid ||
               ('parentMasterId' in existing() && existing().parentMasterId == getMemberDoc(agencyId).partyId) ||
               (
@@ -1320,9 +1325,16 @@ service cloud.firestore {
             )
           );
         allow delete: if isSignedIn() && isValidId(agencyId) && isValidId(sheetId) && (
+          isExistingDocAdmin() ||
           isAgencyAdmin(agencyId) ||
           (
-            isActiveMasterMember(agencyId) && resource != null && (
+            isActiveMasterMember(agencyId) &&
+            isSessionAllowedForAgency(agencyId, 775) &&
+            resource != null &&
+            (existing().entries1PM.size() == 0 || isSheetSessionAllowed(agencyId, existing().date, 775)) &&
+            (existing().entries6PM.size() == 0 || isSheetSessionAllowed(agencyId, existing().date, 1075)) &&
+            (existing().entries8PM.size() == 0 || isSheetSessionAllowed(agencyId, existing().date, 1195)) &&
+            (
               existing().parentMasterUid == request.auth.uid ||
               existing().parentMasterId == getMemberDoc(agencyId).partyId ||
               (
@@ -1436,14 +1448,7 @@ service cloud.firestore {
             )
           );
         allow delete: if isSignedIn() && isValidId(agencyId) && isValidId(snapshotId) && (
-          isExistingDocAdmin() ||
-          (
-            isActiveAgencyMember(agencyId) &&
-            resource != null &&
-            isPartyActive(agencyId, existing().partyId) &&
-            existing().partyId == getMemberDoc(agencyId).partyId
-          ) ||
-          isAgencyAdmin(agencyId)
+          isExistingDocAdmin() || isAgencyAdmin(agencyId)
         );
       }
 
@@ -1595,7 +1600,10 @@ service cloud.firestore {
               isAgentLinkMember(agencyId, agentId) &&
               incoming().assignedUid == request.auth.uid &&
               incoming().ownerUid == get(/databases/$(database)/documents/agencies/$(agencyId)).data.ownerUid &&
-              incoming().date == get(/databases/$(database)/documents/agencies/$(agencyId)).data.date
+              incoming().date == get(/databases/$(database)/documents/agencies/$(agencyId)).data.date &&
+              (incoming().entries1PM.size() == 0 || isSessionAllowedForAgency(agencyId, 780)) &&
+              (incoming().entries6PM.size() == 0 || isSessionAllowedForAgency(agencyId, 1080)) &&
+              (incoming().entries8PM.size() == 0 || isSessionAllowedForAgency(agencyId, 1200))
             )
           );
         allow update: if isSignedIn() && isValidId(agencyId) && isValidId(agentId) &&
@@ -1607,6 +1615,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (
             (
+              // Action 1: Admin full agent sheet update (NEVER time-locked)
               isExistingDocAdmin() &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'agentName', 'adminUids', 'assignedUid', 'date',
@@ -1615,6 +1624,7 @@ service cloud.firestore {
               ])
             ) ||
             (
+              // Action 2: Share Admin editing their own sheet (strict 1:00 / 6:00 / 8:00 PM IST cutoffs)
               isAgentLinkMember(agencyId, agentId) &&
               (
                 incoming().date == existing().date ||
@@ -1626,7 +1636,10 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'assignedUid', 'date', 'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid', 'updatedAt'
               ]) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['assignedUid']) || incoming().assignedUid == request.auth.uid)
+              (!incoming().diff(existing()).affectedKeys().hasAny(['assignedUid']) || incoming().assignedUid == request.auth.uid) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries1PM']) || isSheetSessionAllowed(agencyId, existing().date, 780)) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries6PM']) || isSheetSessionAllowed(agencyId, existing().date, 1080)) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries8PM']) || isSheetSessionAllowed(agencyId, existing().date, 1200))
             ) ||
             (
               incoming().assignedUid == request.auth.uid &&

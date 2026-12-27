@@ -4554,7 +4554,7 @@ export const SessionSheetView = memo(function SessionSheetView({
           </>
         )}
 
-        {enableAiScanner && aiScannerAuth && (
+        {!readOnly && enableAiScanner && aiScannerAuth && (
           <button
             type="button"
             onClick={() => {
@@ -5616,7 +5616,7 @@ export const SessionSheetView = memo(function SessionSheetView({
         )}
       {enableAiScanner && aiScannerAuth && (
         <TicketAiScannerModal
-          open={aiScannerOpen}
+          open={!readOnly && aiScannerOpen}
           onClose={() => setAiScannerOpen(false)}
           sessionId={sessionId}
           availableNames={availableNames}

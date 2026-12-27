@@ -36,8 +36,8 @@ interface ArchiveViewProps {
   onRestoreSnapshot?: (snapshot: DaySnapshot) => void;
   onSyncSnapshotToParties?: (snapshot: DaySnapshot) => Promise<void> | void;
   onRemoveSnapshotFromParties?: (snapshot: DaySnapshot) => Promise<void> | void;
-  onUpdateSnapshotDate: (snapshotId: string, newDate: string) => void;
-  onDeleteSnapshot: (snapshotId: string) => void;
+  onUpdateSnapshotDate?: (snapshotId: string, newDate: string) => void;
+  onDeleteSnapshot?: (snapshotId: string) => void;
   onRecoverFromBin?: (snapshotId: string) => void;
   onPermanentDeleteFromBin?: (snapshotId: string) => void;
   onEmptyRecycleBin?: () => void;
@@ -1296,20 +1296,22 @@ export function ArchiveView({
 
                   {!readOnly && (
                     <div className="w-full sm:w-auto flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
-                      <button
-                        type="button"
-                        title="Customize archived date"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          AppSounds.tap();
-                          setEditingDateSnap(snap);
-                          setEditingDateValue(snap.date);
-                        }}
-                        className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-100 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600/70 rounded-xl cursor-pointer transition-colors"
-                      >
-                        <Calendar className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">Date</span>
-                      </button>
+                      {onUpdateSnapshotDate && (
+                        <button
+                          type="button"
+                          title="Customize archived date"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            AppSounds.tap();
+                            setEditingDateSnap(snap);
+                            setEditingDateValue(snap.date);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-100 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600/70 rounded-xl cursor-pointer transition-colors"
+                        >
+                          <Calendar className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Date</span>
+                        </button>
+                      )}
                       {onSyncSnapshotToParties && (
                         <button
                           type="button"
@@ -1364,18 +1366,20 @@ export function ArchiveView({
                           <span>Restore</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          AppSounds.warning();
-                          setPendingDeleteSnap(snap);
-                        }}
-                        title={onRecoverFromBin ? 'Move archived record to Recycle Bin' : 'Delete archived record'}
-                        className="p-1.5 text-slate-600 dark:text-slate-300 hover:text-red-700 dark:hover:text-rose-300 hover:bg-red-50 dark:hover:bg-rose-500/20 border border-slate-200 dark:border-slate-600/70 rounded-xl transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {onDeleteSnapshot && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            AppSounds.warning();
+                            setPendingDeleteSnap(snap);
+                          }}
+                          title={onRecoverFromBin ? 'Move archived record to Recycle Bin' : 'Delete archived record'}
+                          className="p-1.5 text-slate-600 dark:text-slate-300 hover:text-red-700 dark:hover:text-rose-300 hover:bg-red-50 dark:hover:bg-rose-500/20 border border-slate-200 dark:border-slate-600/70 rounded-xl transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -2038,7 +2042,7 @@ export function ArchiveView({
                     type="button"
                     disabled={!editingDateValue}
                     onClick={() => {
-                      if (editingDateValue) {
+                      if (editingDateValue && onUpdateSnapshotDate) {
                         AppSounds.success();
                         onUpdateSnapshotDate(editingDateSnap.id, editingDateValue);
                       }
@@ -2123,8 +2127,10 @@ export function ArchiveView({
                   <button
                     type="button"
                     onClick={() => {
-                      AppSounds.remove();
-                      onDeleteSnapshot(pendingDeleteSnap.id);
+                      if (onDeleteSnapshot) {
+                        AppSounds.remove();
+                        onDeleteSnapshot(pendingDeleteSnap.id);
+                      }
                       setPendingDeleteSnap(null);
                     }}
                     className="px-3.5 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl cursor-pointer transition-colors"

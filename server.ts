@@ -347,6 +347,38 @@ function sanitizeChangedSessions(raw: unknown): SessionId[] {
   return valid.length > 0 ? valid : ['1PM', '6PM', '8PM'];
 }
 
+const RELAY_CUTOFF_MINUTES: Record<'party' | 'agent', Record<SessionId, number>> = {
+  party: {
+    '1PM': 12 * 60 + 55, // 12:55 PM IST (775)
+    '6PM': 17 * 60 + 55, // 5:55 PM IST  (1075)
+    '8PM': 19 * 60 + 55, // 7:55 PM IST  (1195)
+  },
+  agent: {
+    '1PM': 13 * 60, // 1:00 PM IST (780)
+    '6PM': 18 * 60, // 6:00 PM IST (1080)
+    '8PM': 20 * 60, // 8:00 PM IST (1200)
+  },
+};
+
+function isRelaySessionOpenIST(
+  billingDate: string,
+  sessionId: SessionId,
+  role: 'party' | 'agent',
+  nowMs = Date.now()
+): boolean {
+  const ist = new Date(nowMs + 330 * 60 * 1000);
+  const y = ist.getUTCFullYear();
+  const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(ist.getUTCDate()).padStart(2, '0');
+  const todayIst = `${y}-${m}-${d}`;
+  if (billingDate && /^\d{4}-\d{2}-\d{2}$/.test(billingDate)) {
+    if (billingDate > todayIst) return true;
+    if (billingDate < todayIst) return false;
+  }
+  const istMinutes = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  return istMinutes < RELAY_CUTOFF_MINUTES[role][sessionId];
+}
+
 const ALLOWED_READ_SOURCES = new Set([
   'sheets',
   'agentSheets',
@@ -1239,6 +1271,22 @@ app.post('/api/relay/agent/sheet', async (req: Request, res: Response) => {
   }
 
   const changedSessions = sanitizeChangedSessions(body.changedSessions);
+  const callerIsAdmin = isAuthorizedAdmin(user, bucket);
+  const effectiveDate = incomingDate || bucket.agency.date;
+  const allowedSessions: SessionId[] = callerIsAdmin
+    ? changedSessions
+    : changedSessions.filter((sid) => isRelaySessionOpenIST(effectiveDate, sid, 'agent', now));
+
+  if (allowedSessions.length === 0) {
+    res.status(403).json({
+      error: 'SLOT_CLOSED',
+      lockedSessions: changedSessions,
+      agencyDate: bucket.agency.date,
+      sheet: prev || null,
+    });
+    return;
+  }
+
   const nextSheet: RelayAgentSheet = {
     agencyId,
     agentId: agent.agentId,
@@ -1246,13 +1294,13 @@ app.post('/api/relay/agent/sheet', async (req: Request, res: Response) => {
     ownerUid: agent.ownerUid || bucket.agency.ownerUid,
     adminUids: bucket.agency.adminUids,
     assignedUid: agent.assignedUid || user.uid,
-    date: incomingDate || bucket.agency.date,
+    date: effectiveDate,
     sellerNames: prev?.sellerNames?.length ? prev.sellerNames : bucket.agency.sellerNames,
     itemOptions: prev?.itemOptions?.length ? prev.itemOptions : bucket.agency.itemOptions,
     limitThreshold: prev?.limitThreshold || bucket.agency.limitThreshold || 10,
-    entries1PM: !prev || changedSessions.includes('1PM') ? sanitizeRows(body.entries1PM) : prev.entries1PM,
-    entries6PM: !prev || changedSessions.includes('6PM') ? sanitizeRows(body.entries6PM) : prev.entries6PM,
-    entries8PM: !prev || changedSessions.includes('8PM') ? sanitizeRows(body.entries8PM) : prev.entries8PM,
+    entries1PM: allowedSessions.includes('1PM') ? sanitizeRows(body.entries1PM) : prev?.entries1PM || [],
+    entries6PM: allowedSessions.includes('6PM') ? sanitizeRows(body.entries6PM) : prev?.entries6PM || [],
+    entries8PM: allowedSessions.includes('8PM') ? sanitizeRows(body.entries8PM) : prev?.entries8PM || [],
     updatedByUid: user.uid,
     updatedAtMs: now,
   };
@@ -1307,6 +1355,22 @@ app.post('/api/relay/party/sheet', async (req: Request, res: Response) => {
   }
 
   const changedSessions = sanitizeChangedSessions(body.changedSessions);
+  const callerIsAdmin = isAuthorizedAdmin(user, bucket);
+  const effectiveDate = incomingDate || bucket.agency.date;
+  const allowedSessions: SessionId[] = callerIsAdmin
+    ? changedSessions
+    : changedSessions.filter((sid) => isRelaySessionOpenIST(effectiveDate, sid, 'party', now));
+
+  if (allowedSessions.length === 0) {
+    res.status(403).json({
+      error: 'SLOT_CLOSED',
+      lockedSessions: changedSessions,
+      agencyDate: bucket.agency.date,
+      sheet: prev || null,
+    });
+    return;
+  }
+
   const nextSheet: RelayPartySheet = {
     agencyId,
     sheetId: party.partyId,
@@ -1320,10 +1384,10 @@ app.post('/api/relay/party/sheet', async (req: Request, res: Response) => {
     parentMasterUid: party.parentMasterUid || '',
     ancestorMasterIds: Array.isArray(party.ancestorMasterIds) ? party.ancestorMasterIds : [],
     ancestorMasterUids: Array.isArray(party.ancestorMasterUids) ? party.ancestorMasterUids : [],
-    date: incomingDate || bucket.agency.date,
-    entries1PM: !prev || changedSessions.includes('1PM') ? sanitizeRows(body.entries1PM) : prev.entries1PM,
-    entries6PM: !prev || changedSessions.includes('6PM') ? sanitizeRows(body.entries6PM) : prev.entries6PM,
-    entries8PM: !prev || changedSessions.includes('8PM') ? sanitizeRows(body.entries8PM) : prev.entries8PM,
+    date: effectiveDate,
+    entries1PM: allowedSessions.includes('1PM') ? sanitizeRows(body.entries1PM) : prev?.entries1PM || [],
+    entries6PM: allowedSessions.includes('6PM') ? sanitizeRows(body.entries6PM) : prev?.entries6PM || [],
+    entries8PM: allowedSessions.includes('8PM') ? sanitizeRows(body.entries8PM) : prev?.entries8PM || [],
     updatedByUid: user.uid,
     updatedAtMs: now,
   };

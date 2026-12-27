@@ -4079,6 +4079,12 @@ export function SellerPortalApp({
                     config={sellerConfig}
                     adminPreviewMode={adminPreviewMode}
                     readOnly={isArchiveViewMode}
+                    disableDelete={
+                      !adminPreviewMode &&
+                      (sessionLockMap['1PM'].isLocked ||
+                        sessionLockMap['6PM'].isLocked ||
+                        sessionLockMap['8PM'].isLocked)
+                    }
                     onPreviewSubParty={
                       adminPreviewMode && !isArchiveViewMode ? onPreviewSubParty : undefined
                     }
@@ -4233,9 +4239,17 @@ export function SellerPortalApp({
                   onDeleteRows={(rowIds) => handleDeleteSessionRows(activeTab, rowIds)}
                   onClearCells={(targets) => handleClearSessionCells(activeTab, targets)}
                   onBatchPatchRows={(patches) => handleBatchPatchSessionRows(activeTab, patches)}
-                  canUndo={!isArchiveViewMode && sessionHistory[activeTab].undo.length > 0}
+                  canUndo={
+                    !isArchiveViewMode &&
+                    !isSessionEditLocked(activeTab) &&
+                    sessionHistory[activeTab].undo.length > 0
+                  }
                   onUndo={() => handleUndoSession(activeTab)}
-                  canRedo={!isArchiveViewMode && sessionHistory[activeTab].redo.length > 0}
+                  canRedo={
+                    !isArchiveViewMode &&
+                    !isSessionEditLocked(activeTab) &&
+                    sessionHistory[activeTab].redo.length > 0
+                  }
                   onRedo={() => handleRedoSession(activeTab)}
                   onAddRows={(count) => {
                     if (isSessionEditLocked(activeTab)) return;
@@ -4318,6 +4332,12 @@ export function SellerPortalApp({
                 config={sellerConfig}
                 adminPreviewMode={adminPreviewMode}
                 readOnly={isArchiveViewMode}
+                disableDelete={
+                  !adminPreviewMode &&
+                  (sessionLockMap['1PM'].isLocked ||
+                    sessionLockMap['6PM'].isLocked ||
+                    sessionLockMap['8PM'].isLocked)
+                }
                 onPreviewSubParty={
                   adminPreviewMode && !isArchiveViewMode ? onPreviewSubParty : undefined
                 }
@@ -4386,8 +4406,14 @@ export function SellerPortalApp({
                   })()}
                   onArchiveNow={() => void handleSavePartyArchive()}
                   onRestoreSnapshot={handleRestorePartySnapshot}
-                  onUpdateSnapshotDate={(id, nextDate) => void handleUpdatePartyArchiveDate(id, nextDate)}
-                  onDeleteSnapshot={(id) => void handleDeletePartyArchive(id)}
+                  onUpdateSnapshotDate={
+                    adminPreviewMode
+                      ? (id, nextDate) => void handleUpdatePartyArchiveDate(id, nextDate)
+                      : undefined
+                  }
+                  onDeleteSnapshot={
+                    adminPreviewMode ? (id) => void handleDeletePartyArchive(id) : undefined
+                  }
                   title={`${party.name} — Daily Archive (${
                     restoredSnapshot
                       ? partyArchives.filter(

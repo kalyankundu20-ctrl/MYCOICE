@@ -441,6 +441,18 @@ export function AgentEntryPortal({
     [adminPreviewMode, sessionLockMap]
   );
 
+  // Live clock evaluator (zero stale closure inside debounced timers / retry callbacks)
+  const isSessionEditLockedLive = useCallback(
+    (sid: SessionId): boolean => {
+      if (adminPreviewMode) return false;
+      const now = new Date();
+      const targetDate =
+        entriesDateRef.current || agencyRef.current?.date || getIstClockParts(now).isoDate;
+      return getAgentSessionLockStatus(sid, targetDate, now).isLocked;
+    },
+    [adminPreviewMode]
+  );
+
   // Apply Agency theme cleanly whenever agency doc updates
   useEffect(() => {
     applyDocumentTheme(agency?.theme);
@@ -1310,7 +1322,7 @@ export function AgentEntryPortal({
       };
 
       // NEVER blindly overwrite clean sessions (e.g. 1PM cleared by Main Admin) when only another session (e.g. 6PM) is dirty!
-      const dirtySessions: SessionId[] =
+      const rawDirtySessions: SessionId[] =
         pendingDirtySessionsRef.current.size > 0
           ? Array.from(pendingDirtySessionsRef.current)
           : (['1PM', '6PM', '8PM'] as SessionId[]).filter(
@@ -1318,6 +1330,19 @@ export function AgentEntryPortal({
                 !lastRemoteSessionSigsRef.current[sid] ||
                 localSessionSigs[sid] !== lastRemoteSessionSigsRef.current[sid]
             );
+
+      // Strict IST cutoff guard: Share Admin can NEVER push/edit/delete closed slots (Main Admin preview stays unlocked)
+      const dirtySessions: SessionId[] = adminPreviewMode
+        ? rawDirtySessions
+        : rawDirtySessions.filter((sid) => !isSessionEditLockedLive(sid));
+
+      if (!adminPreviewMode) {
+        for (const sid of rawDirtySessions) {
+          if (isSessionEditLockedLive(sid)) {
+            pendingDirtySessionsRef.current.delete(sid);
+          }
+        }
+      }
 
       if (
         dirtySessions.length === 0 ||
@@ -1340,8 +1365,16 @@ export function AgentEntryPortal({
         currentAgency.date > lastSheetDateRef.current
       );
       const effectiveTargetSessions: SessionId[] = isDateAdvancingInSheet
-        ? ['1PM', '6PM', '8PM']
+        ? adminPreviewMode
+          ? ['1PM', '6PM', '8PM']
+          : (['1PM', '6PM', '8PM'] as SessionId[]).filter((sid) => !isSessionEditLockedLive(sid))
         : dirtySessions;
+      if (effectiveTargetSessions.length === 0) {
+        dirtyLocalRef.current = false;
+        firstPendingEditAtRef.current = 0;
+        setSyncState('synced');
+        return;
+      }
       inFlightSaveRef.current = true;
       inFlightStartedAtRef.current = Date.now();
       firstPendingEditAtRef.current = 0;
@@ -1543,13 +1576,14 @@ export function AgentEntryPortal({
         }
       }
     },
-    [adminPreviewMode, agencyId, agentId, uid]
+    [adminPreviewMode, agencyId, agentId, isSessionEditLockedLive, uid]
   );
   flushCloudSaveRef.current = flushCloudSave;
 
   const scheduleCloudSave = useCallback(
     (nextEntries: Record<SessionId, TicketEntryRow[]>, changedSessionId: SessionId, instantDiscrete = false) => {
       if (!agentRef.current || !agencyRef.current) return;
+      if (!adminPreviewMode && isSessionEditLockedLive(changedSessionId)) return;
       const clean1 = sanitizeSheetEntriesForCloud(nextEntries['1PM'], undefined, AGENT_SHEET_MAX_ROWS);
       const clean6 = sanitizeSheetEntriesForCloud(nextEntries['6PM'], undefined, AGENT_SHEET_MAX_ROWS);
       const clean8 = sanitizeSheetEntriesForCloud(nextEntries['8PM'], undefined, AGENT_SHEET_MAX_ROWS);
@@ -1601,7 +1635,17 @@ export function AgentEntryPortal({
         if (liveSig === lastRelaySigRef.current) return;
         const targetDate = entriesDateRef.current || curAgency.date;
         if (curAgency.date && targetDate && targetDate < curAgency.date) return;
-        const sentSessions = Array.from(pendingDirtySessionsRef.current);
+        const rawSentSessions = Array.from(pendingDirtySessionsRef.current);
+        const sentSessions = adminPreviewMode
+          ? rawSentSessions
+          : rawSentSessions.filter((sid) => !isSessionEditLockedLive(sid));
+        const finalSentSessions =
+          sentSessions.length > 0
+            ? sentSessions
+            : adminPreviewMode || !isSessionEditLockedLive(changedSessionId)
+              ? [changedSessionId]
+              : [];
+        if (finalSentSessions.length === 0) return;
         void relayPushAgentSheet({
           agencyId,
           agentId: curAgent.agentId,
@@ -1610,7 +1654,7 @@ export function AgentEntryPortal({
           entries1PM: r1,
           entries6PM: r6,
           entries8PM: r8,
-          changedSessions: sentSessions.length > 0 ? sentSessions : [changedSessionId],
+          changedSessions: finalSentSessions,
         }).then((res) => {
           if (res.paused && !adminPreviewMode) {
             setRevokedReason('Admin ne aapka Share Admin link pause kar diya hai.');
@@ -2746,9 +2790,9 @@ export function AgentEntryPortal({
                 onDismissPasteHighlight={() =>
                   setRecentlyPastedIds((prev) => ({ ...prev, [activeSession]: [] }))
                 }
-                canUndo={sessionHistory[activeSession].undo.length > 0}
+                canUndo={!isSessionEditLocked(activeSession) && sessionHistory[activeSession].undo.length > 0}
                 onUndo={() => handleUndo(activeSession)}
-                canRedo={sessionHistory[activeSession].redo.length > 0}
+                canRedo={!isSessionEditLocked(activeSession) && sessionHistory[activeSession].redo.length > 0}
                 onRedo={() => handleRedo(activeSession)}
                 onUpdateRow={(rowId, patch) => handleUpdateSessionRow(activeSession, rowId, patch)}
                 onDeleteRow={(rowId) => handleDeleteSessionRow(activeSession, rowId)}
@@ -2815,7 +2859,7 @@ export function AgentEntryPortal({
                             {`${activeSession} Edit Band Ho Gaya (${st.cutoffLabel} IST Cutoff)`}
                           </div>
                           <p className="text-[11px] font-semibold text-rose-800/90 leading-snug">
-                            {`${activeSession} session ka time (${st.cutoffLabel}) khatam ho gaya hai. Ab entry/edit band hai — sirf View aur Copy allowed hai.`}
+                            {`${activeSession} slot ka time (${st.cutoffLabel}) band ho gaya hai. Ab koi bhi data edit ya delete nahi ho sakta — sirf View allowed hai. Sirf Main Admin ke paas sab permission hai.`}
                           </p>
                         </div>
                       </div>

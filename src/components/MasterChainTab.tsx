@@ -76,6 +76,8 @@ interface MasterChainTabProps {
   config: AgencyConfig;
   adminPreviewMode: boolean;
   readOnly?: boolean;
+  /** True once any slot cutoff has closed for non-admin Master/Sub-Master — blocks Sub-Seller deletion to preserve closed-slot records */
+  disableDelete?: boolean;
   onPreviewSubParty?: (party: CloudPartyDoc) => void;
   onPreviewMessage: (
     title: string,
@@ -101,12 +103,14 @@ export function MasterChainTab({
   config,
   adminPreviewMode,
   readOnly = false,
+  disableDelete = false,
   onPreviewSubParty,
   onPreviewMessage,
   billSheetOnly = false,
   onOpenManageChain,
 }: MasterChainTabProps) {
   const isLocked = readOnly;
+  const isDeleteBlocked = isLocked || disableDelete;
   const [viewMode, setViewMode] = useState<'all' | 'cards'>('all');
   const [showRateMobile, setShowRateMobile] = useState(false);
   const [sendingSubBillId, setSendingSubBillId] = useState<string | null>(null);
@@ -348,7 +352,10 @@ export function MasterChainTab({
   };
 
   const handleConfirmDeleteSub = async () => {
-    if (!deleteConfirm || isLocked) return;
+    if (!deleteConfirm || isDeleteBlocked) {
+      setDeleteConfirm(null);
+      return;
+    }
     const target = deleteConfirm.sub;
     setDeleteConfirm(null);
     setBusyAction(`del-${target.partyId}`);
@@ -1003,7 +1010,7 @@ export function MasterChainTab({
                                 <span>Sheet</span>
                               </button>
                             )}
-                            {!isLocked && (
+                            {!isDeleteBlocked && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1341,7 +1348,7 @@ export function MasterChainTab({
                               <span>Edit Sheet</span>
                             </button>
                           )}
-                          {!isLocked && (
+                          {!isDeleteBlocked && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1904,7 +1911,7 @@ export function MasterChainTab({
 
       {/* Two-Step Confirmation Modal for Deleting a Sub-Seller */}
       <AnimatePresence>
-        {deleteConfirm && (
+        {deleteConfirm && !isDeleteBlocked && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
