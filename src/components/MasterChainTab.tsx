@@ -39,6 +39,7 @@ import {
   createSubSellerParty,
   deleteSubSellerParty,
   formatAccountOpenStatus,
+  getPartyEffectiveLastOpenMs,
   resetSubSellerAccessKey,
   toggleSellerChainRole,
   toggleSellerPartyActive,
@@ -1510,7 +1511,11 @@ export function MasterChainTab({
             }
             const isEntriesOpen = expandedEntriesId === sub.partyId;
             const isSubActive = sub.active !== false;
-            const subOpenStatus = formatAccountOpenStatus(sub.lastOpenedAt, liveNowMs);
+            const ownSubSheet = subSheets.find((s) => s.partyId === sub.partyId);
+            const subOpenStatus = formatAccountOpenStatus(
+              getPartyEffectiveLastOpenMs(sub, ownSubSheet),
+              liveNowMs
+            );
 
             return (
               <div

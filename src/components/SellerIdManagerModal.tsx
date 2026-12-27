@@ -41,9 +41,13 @@ import {
   buildSellerInviteWhatsAppUrl,
   buildSellerPortalUrl,
   CloudAgentDoc,
+  CloudAgentSheetDoc,
   CloudPartyDoc,
   CloudPartyPrivateDoc,
+  CloudPartySheetDoc,
   formatAccountOpenStatus,
+  getAgentEffectiveLastOpenMs,
+  getPartyEffectiveLastOpenMs,
 } from '../services/cloudSync';
 import { Seller } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
@@ -81,6 +85,8 @@ interface SellerIdManagerModalProps {
   onPreviewSeller: (party: CloudPartyDoc) => void;
   onOpenSellerLoginMode: () => void;
   cloudAgents?: CloudAgentDoc[];
+  cloudSheets?: CloudPartySheetDoc[];
+  cloudAgentSheets?: CloudAgentSheetDoc[];
   onCreateAgent?: (name: string) => Promise<void>;
   onToggleAgentActive?: (agent: CloudAgentDoc, nextActive: boolean) => Promise<void>;
   onResetAgentKey?: (agent: CloudAgentDoc) => Promise<void>;
@@ -114,6 +120,8 @@ export function SellerIdManagerModal({
   onPreviewSeller,
   onOpenSellerLoginMode,
   cloudAgents = [],
+  cloudSheets = [],
+  cloudAgentSheets = [],
   onCreateAgent,
   onToggleAgentActive,
   onResetAgentKey,
@@ -129,6 +137,15 @@ export function SellerIdManagerModal({
   const [expandedMasters, setExpandedMasters] = useState<Record<string, boolean>>({});
   const [assigningParentId, setAssigningParentId] = useState<string | null>(null);
   const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
+
+  const sheetByPartyId: Record<string, CloudPartySheetDoc> = {};
+  for (const sh of cloudSheets) {
+    if (sh?.partyId) sheetByPartyId[sh.partyId] = sh;
+  }
+  const sheetByAgentId: Record<string, CloudAgentSheetDoc> = {};
+  for (const sh of cloudAgentSheets) {
+    if (sh?.agentId) sheetByAgentId[sh.agentId] = sh;
+  }
 
   useEffect(() => {
     if (!isOpen) return;
@@ -705,7 +722,10 @@ export function SellerIdManagerModal({
                             const { waUrl } = buildAgentInviteWhatsAppUrl(agent.name, agent.accessKey);
                             const isBusy = busyAgentId === agent.agentId;
                             const isBound = Boolean(agent.assignedUid);
-                            const openStatus = formatAccountOpenStatus(agent.lastOpenedAt, liveNowMs);
+                            const openStatus = formatAccountOpenStatus(
+                              getAgentEffectiveLastOpenMs(agent, sheetByAgentId[agent.agentId]),
+                              liveNowMs
+                            );
 
                             return (
                               <div
@@ -979,7 +999,10 @@ export function SellerIdManagerModal({
                           : party.accessKey;
                         const isClaimed = Boolean(party.assignedUid);
                         const isPartyActive = party.active !== false;
-                        const partyOpenStatus = formatAccountOpenStatus(party.lastOpenedAt, liveNowMs);
+                        const partyOpenStatus = formatAccountOpenStatus(
+                          getPartyEffectiveLastOpenMs(party, sheetByPartyId[party.partyId]),
+                          liveNowMs
+                        );
 
                         return (
                           <div
@@ -1301,7 +1324,10 @@ export function SellerIdManagerModal({
                                     const subKids = childrenByParentId[sub.partyId] || [];
                                     const subBusy = busyPartyId === sub.partyId;
                                     const isSubActive = sub.active !== false;
-                                    const subOpenStatus = formatAccountOpenStatus(sub.lastOpenedAt, liveNowMs);
+                                    const subOpenStatus = formatAccountOpenStatus(
+                                      getPartyEffectiveLastOpenMs(sub, sheetByPartyId[sub.partyId]),
+                                      liveNowMs
+                                    );
 
                                     return (
                                       <div

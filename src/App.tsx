@@ -12115,6 +12115,8 @@ export default function App() {
             setSellerLoginMode(true);
           }}
           cloudAgents={cloudAgents}
+          cloudSheets={cloudSheets}
+          cloudAgentSheets={cloudAgentSheets}
           onCreateAgent={handleCreateAgent}
           onToggleAgentActive={handleToggleAgentActive}
           onResetAgentKey={handleResetAgentKey}

@@ -3007,11 +3007,54 @@ export interface AccountOpenStatus {
 
 export const LIVE_OPEN_WINDOW_MS = 5 * 60 * 1000;
 
+export function getPartyEffectiveLastOpenMs(
+  party: CloudPartyDoc,
+  sheet?: CloudPartySheetDoc | null
+): number {
+  let latestMs = getFirestoreTimestampMs(party.lastOpenedAt);
+  if (sheet) {
+    const sheetMs = getFirestoreTimestampMs(sheet.updatedAt);
+    const byUid = (sheet.updatedByUid || '').trim();
+    const isSelfUpdate =
+      Boolean(byUid) &&
+      ((Boolean(party.assignedUid) && byUid === party.assignedUid) ||
+        (byUid !== party.ownerUid &&
+          !(party.adminUids || []).includes(byUid) &&
+          byUid !== party.parentMasterUid));
+    if (isSelfUpdate && sheetMs > latestMs) {
+      latestMs = sheetMs;
+    }
+  }
+  return latestMs;
+}
+
+export function getAgentEffectiveLastOpenMs(
+  agent: CloudAgentDoc,
+  sheet?: CloudAgentSheetDoc | null
+): number {
+  let latestMs = getFirestoreTimestampMs(agent.lastOpenedAt);
+  if (sheet) {
+    const sheetMs = getFirestoreTimestampMs(sheet.updatedAt);
+    const byUid = (sheet.updatedByUid || '').trim();
+    const isSelfUpdate =
+      Boolean(byUid) &&
+      ((Boolean(agent.assignedUid) && byUid === agent.assignedUid) ||
+        (byUid !== agent.ownerUid && !(agent.adminUids || []).includes(byUid)));
+    if (isSelfUpdate && sheetMs > latestMs) {
+      latestMs = sheetMs;
+    }
+  }
+  return latestMs;
+}
+
 export function formatAccountOpenStatus(
   lastOpenedAt: unknown,
   nowMs = Date.now()
 ): AccountOpenStatus {
-  const openedMs = getFirestoreTimestampMs(lastOpenedAt);
+  const openedMs =
+    typeof lastOpenedAt === 'number' && Number.isFinite(lastOpenedAt)
+      ? lastOpenedAt
+      : getFirestoreTimestampMs(lastOpenedAt);
   if (!openedMs) {
     return { hasOpened: false, isOpenNow: false, openedMs: 0, timeText: '' };
   }
@@ -3063,14 +3106,26 @@ export async function recordPartyAppOpen(
   }
   const safeCount = Math.max(1, Math.min(1_000_000, Math.floor(Number(nextOpenCount) || 1)));
   try {
-    await withNetworkTimeout(
-      updateDocLite(docLite(dbLite, 'agencies', cleanAgency, 'parties', cleanParty), {
-        lastOpenedAt: serverTimestampLite(),
-        openCount: safeCount,
-        updatedAt: serverTimestampLite(),
-      }),
-      10000
-    );
+    try {
+      await withNetworkTimeout(
+        updateDocLite(docLite(dbLite, 'agencies', cleanAgency, 'parties', cleanParty), {
+          lastOpenedAt: serverTimestampLite(),
+          openCount: safeCount,
+          updatedAt: serverTimestampLite(),
+        }),
+        10000
+      );
+    } catch (liteErr) {
+      if (isFirestoreQuotaExceededError(liteErr)) throw liteErr;
+      await withNetworkTimeout(
+        updateDoc(doc(db, 'agencies', cleanAgency, 'parties', cleanParty), {
+          lastOpenedAt: serverTimestamp(),
+          openCount: safeCount,
+          updatedAt: serverTimestamp(),
+        }),
+        10000
+      );
+    }
     recordFirestoreWriteUnits(768, 1, 'presence');
     recordFirestoreReadUnits(1024, 1, 'agency');
     try {
@@ -8644,14 +8699,26 @@ export async function recordAgentAppOpen(
   }
   const safeCount = Math.max(1, Math.min(1_000_000, Math.floor(Number(nextOpenCount) || 1)));
   try {
-    await withNetworkTimeout(
-      updateDocLite(docLite(dbLite, 'agencies', cleanAgency, 'agents', cleanAgent), {
-        lastOpenedAt: serverTimestampLite(),
-        openCount: safeCount,
-        updatedAt: serverTimestampLite(),
-      }),
-      10000
-    );
+    try {
+      await withNetworkTimeout(
+        updateDocLite(docLite(dbLite, 'agencies', cleanAgency, 'agents', cleanAgent), {
+          lastOpenedAt: serverTimestampLite(),
+          openCount: safeCount,
+          updatedAt: serverTimestampLite(),
+        }),
+        10000
+      );
+    } catch (liteErr) {
+      if (isFirestoreQuotaExceededError(liteErr)) throw liteErr;
+      await withNetworkTimeout(
+        updateDoc(doc(db, 'agencies', cleanAgency, 'agents', cleanAgent), {
+          lastOpenedAt: serverTimestamp(),
+          openCount: safeCount,
+          updatedAt: serverTimestamp(),
+        }),
+        10000
+      );
+    }
     recordFirestoreWriteUnits(768, 1, 'presence');
     recordFirestoreReadUnits(1024, 1, 'agentSheets');
     try {

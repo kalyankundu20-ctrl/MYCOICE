@@ -477,13 +477,19 @@ export function AgentEntryPortal({
   useEffect(() => {
     if (adminPreviewMode || !uid || !agencyId || !agentId || !isAgentActiveForOpen) return;
 
-    const pingOpen = (minIntervalMs: number, incrementCount: boolean) => {
-      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    const pingOpen = (minIntervalMs: number, incrementCount: boolean, allowRetry = false) => {
+      if (cancelled || document.visibilityState === 'hidden' || navigator.onLine === false) return;
       const baseCount = latestAgentOpenCountRef.current;
       const nextCount = incrementCount ? baseCount + 1 : Math.max(1, baseCount);
       void recordAgentAppOpen(agencyId, agentId, nextCount, { minIntervalMs }).then((ok) => {
         if (ok && incrementCount) {
           latestAgentOpenCountRef.current = nextCount;
+        } else if (!ok && allowRetry && !cancelled) {
+          retryTimer = window.setTimeout(() => {
+            pingOpen(minIntervalMs, incrementCount, false);
+          }, 5000);
         }
       });
     };
@@ -491,7 +497,7 @@ export function AgentEntryPortal({
     const marker = `${agencyId}:${agentId}:${uid}`;
     if (recordedAppOpenForRef.current !== marker) {
       recordedAppOpenForRef.current = marker;
-      pingOpen(30_000, true);
+      pingOpen(30_000, true, true);
     }
 
     const onWake = () => {
@@ -510,11 +516,15 @@ export function AgentEntryPortal({
 
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('focus', onWake);
     window.addEventListener('online', onWake);
     return () => {
+      cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
       window.clearInterval(heartbeatId);
       document.removeEventListener('visibilitychange', onWake);
       window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('focus', onWake);
       window.removeEventListener('online', onWake);
     };
   }, [adminPreviewMode, agencyId, agentId, uid, isAgentActiveForOpen]);
