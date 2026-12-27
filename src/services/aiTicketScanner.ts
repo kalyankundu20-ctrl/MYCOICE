@@ -157,12 +157,16 @@ async function preprocessPhotoForLocalOcr(file: File): Promise<HTMLCanvasElement
     };
 
     let cropTop = 0;
-    while (cropTop < fullH * 0.4 && isRowNearBlack(cropTop)) {
+    while (cropTop < fullH * 0.47 && isRowNearBlack(cropTop)) {
       cropTop += 2;
     }
     let cropBottom = fullH - 1;
-    while (cropBottom > fullH * 0.6 && isRowNearBlack(cropBottom)) {
+    while (cropBottom > fullH * 0.53 && isRowNearBlack(cropBottom)) {
       cropBottom -= 2;
+    }
+    if (cropBottom - cropTop < 24) {
+      cropTop = 0;
+      cropBottom = fullH - 1;
     }
 
     const cropH = Math.max(20, cropBottom - cropTop + 1);
@@ -237,33 +241,35 @@ async function preprocessPhotoForLocalOcr(file: File): Promise<HTMLCanvasElement
 async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/jpeg'; data: string }> {
   const { source, width: origW, height: origH, cleanup } = await loadImageSource(file);
   try {
-    const MAX_DIM = 1152;
-    const scale = Math.min(1, MAX_DIM / Math.max(origW || 1, origH || 1));
-    const fullW = Math.max(1, Math.round(origW * scale));
-    const fullH = Math.max(1, Math.round(origH * scale));
+    // Draw at high working resolution FIRST so thin horizontal slips inside tall black phone
+    // screenshots (e.g. 1170x2532 with a strip in the middle) get trimmed before downscaling.
+    const WORK_MAX_DIM = 2400;
+    const workScale = Math.min(1, WORK_MAX_DIM / Math.max(origW || 1, origH || 1));
+    const workW = Math.max(1, Math.round(origW * workScale));
+    const workH = Math.max(1, Math.round(origH * workScale));
 
     const tempCanvas = document.createElement('canvas');
-    tempCanvas.width = fullW;
-    tempCanvas.height = fullH;
+    tempCanvas.width = workW;
+    tempCanvas.height = workH;
     const tempCtx = tempCanvas.getContext('2d', { willReadFrequently: true });
     if (!tempCtx) throw new Error('Browser canvas unavailable.');
 
     tempCtx.fillStyle = '#ffffff';
-    tempCtx.fillRect(0, 0, fullW, fullH);
+    tempCtx.fillRect(0, 0, workW, workH);
     tempCtx.imageSmoothingEnabled = true;
     tempCtx.imageSmoothingQuality = 'high';
-    tempCtx.drawImage(source, 0, 0, fullW, fullH);
+    tempCtx.drawImage(source, 0, 0, workW, workH);
 
-    // Fast 1px-row strip sampling (<1ms) to trim black letterbox bars on iPhone screenshots
+    // Fast strip sampling to trim solid black top/bottom letterbox bars on phone screenshots
     let cropTop = 0;
-    let cropBottom = fullH - 1;
+    let cropBottom = workH - 1;
     try {
       const isRowNearBlack = (y: number): boolean => {
-        const row = tempCtx.getImageData(0, y, fullW, 1).data;
+        const row = tempCtx.getImageData(0, y, workW, 1).data;
         let brightPixels = 0;
-        const step = Math.max(1, Math.floor(fullW / 32));
+        const step = Math.max(1, Math.floor(workW / 40));
         let sampled = 0;
-        for (let x = 0; x < fullW; x += step) {
+        for (let x = 0; x < workW; x += step) {
           const idx = x * 4;
           const lum = 0.299 * row[idx] + 0.587 * row[idx + 1] + 0.114 * row[idx + 2];
           if (lum > 35) brightPixels++;
@@ -271,31 +277,41 @@ async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/
         }
         return brightPixels / Math.max(1, sampled) < 0.08;
       };
-      const topLimit = Math.floor(fullH * 0.35);
+      const topLimit = Math.floor(workH * 0.47);
       while (cropTop < topLimit && isRowNearBlack(cropTop)) cropTop += 8;
-      const bottomLimit = Math.floor(fullH * 0.65);
+      const bottomLimit = Math.floor(workH * 0.53);
       while (cropBottom > bottomLimit && isRowNearBlack(cropBottom)) cropBottom -= 8;
+      // Add small breathing margin and guard against over-cropping genuinely dark images
+      cropTop = Math.max(0, cropTop - 8);
+      cropBottom = Math.min(workH - 1, cropBottom + 8);
+      if (cropBottom - cropTop < 48) {
+        cropTop = 0;
+        cropBottom = workH - 1;
+      }
     } catch {
       cropTop = 0;
-      cropBottom = fullH - 1;
+      cropBottom = workH - 1;
     }
 
     const cropH = Math.max(20, cropBottom - cropTop + 1);
-    const outCanvas =
-      cropTop > 0 || cropBottom < fullH - 1
-        ? (() => {
-            const c = document.createElement('canvas');
-            c.width = fullW;
-            c.height = cropH;
-            const cCtx = c.getContext('2d');
-            if (cCtx) {
-              cCtx.drawImage(tempCanvas, 0, cropTop, fullW, cropH, 0, 0, fullW, cropH);
-            }
-            return c;
-          })()
-        : tempCanvas;
+    const MAX_OUT_DIM = 1280;
+    const outScale = Math.min(1, MAX_OUT_DIM / Math.max(workW, cropH));
+    const outW = Math.max(1, Math.round(workW * outScale));
+    const outH = Math.max(1, Math.round(cropH * outScale));
 
-    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.80);
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = outW;
+    outCanvas.height = outH;
+    const outCtx = outCanvas.getContext('2d');
+    if (outCtx) {
+      outCtx.fillStyle = '#ffffff';
+      outCtx.fillRect(0, 0, outW, outH);
+      outCtx.imageSmoothingEnabled = true;
+      outCtx.imageSmoothingQuality = 'high';
+      outCtx.drawImage(tempCanvas, 0, cropTop, workW, cropH, 0, 0, outW, outH);
+    }
+
+    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.85);
     const commaIdx = dataUrl.indexOf(',');
     return {
       mimeType: 'image/jpeg',
