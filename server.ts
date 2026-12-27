@@ -2022,6 +2022,13 @@ function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialP
   ].join('\n');
 }
 
+function buildFastHydrogenOcrInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
+  return [
+    `Fast OCR: output ONLY raw 3-col TSV (Col1<TAB>Col2<TAB>Col3) for every clear ticket row top-to-bottom (left col then right col). Ignore crossed lines & bleed-through. Zero markdown or explanations.`,
+    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 from row prefix (carry down, start ${initialPrefix}). Col2: 5-digit number. Col3: same-line range suffix only (e.g. 53680-89->89), else empty. Skip totals, /5, /10, =50ps, BOX, BOOK.`,
+  ].join('\n');
+}
+
 function getHttpStatusFromGenAiError(err: unknown): number {
   if (!err || typeof err !== 'object') return 500;
   const e = err as { status?: unknown; statusCode?: unknown; code?: unknown; message?: unknown };
@@ -2150,6 +2157,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
+  const hydrogenSystemInstruction = buildFastHydrogenOcrInstruction(prefixLetter, initialPrefix);
   const baseFreeModels: Array<{
     name: FreeTierGeminiModel;
     timeoutMs: number;
@@ -2166,7 +2174,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     },
     {
       name: 'gemini-4-hydrogen',
-      timeoutMs: isMulti ? 32_000 : 22_000,
+      timeoutMs: 48_000,
       thinkingLevel: 'low',
     },
   ];
@@ -2319,7 +2327,8 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
           {
             model: plan.name,
             store: false,
-            system_instruction: systemInstruction,
+            system_instruction:
+              plan.name === 'gemini-4-hydrogen' ? hydrogenSystemInstruction : systemInstruction,
             ...(plan.thinkingLevel
               ? { generation_config: { thinking_level: plan.thinkingLevel } }
               : {}),

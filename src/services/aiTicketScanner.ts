@@ -430,7 +430,7 @@ async function callAiExtractBatch(params: {
     if (params.signal.aborted) reqController.abort();
     else params.signal.addEventListener('abort', onParentAbort, { once: true });
   }
-  const firstByteTimeoutMs = params.images.length > 1 ? 45_000 : 30_000;
+  const firstByteTimeoutMs = 55_000;
   const idleChunkTimeoutMs = 12_000;
   let timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), firstByteTimeoutMs);
   const bumpInactivityTimer = (ms: number) => {
@@ -853,6 +853,7 @@ async function scanPhotosWithAiVision(params: {
       if (sharedDailyQuotaError) {
         throw new Error(sharedDailyQuotaError);
       }
+      const attemptStartMs = performance.now();
       try {
         return await callAiExtractBatch({
           images: compressed,
@@ -872,7 +873,14 @@ async function scanPhotosWithAiVision(params: {
           sharedDailyQuotaError = msg;
           throw err;
         }
-        if (isHardAuthError(msg) || !isTransientError(msg) || attempt === 1) {
+        const elapsedMs = performance.now() - attemptStartMs;
+        const isTimeoutErr = /\b504\b|timeout/i.test(msg);
+        if (
+          isHardAuthError(msg) ||
+          !isTransientError(msg) ||
+          attempt === 1 ||
+          (compressed.length === 1 && isTimeoutErr && elapsedMs > 18_000)
+        ) {
           throw err;
         }
         const isRateLimit = /\b429\b|RESOURCE_EXHAUSTED|quota/i.test(msg);
