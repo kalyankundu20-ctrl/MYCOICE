@@ -12,6 +12,7 @@ import {
   LogOut,
   RefreshCw,
   Search,
+  Unlock,
   Users,
   Volume2,
   VolumeX,
@@ -436,21 +437,28 @@ export function AgentEntryPortal({
     };
   }, [effectiveBillingDate, nowTick]);
 
+  const [adminEditUnlocked, setAdminEditUnlocked] = useState(false);
+  useEffect(() => {
+    setAdminEditUnlocked(false);
+  }, [agentId]);
+
+  const canBypassSessionLock = adminPreviewMode && adminEditUnlocked;
+
   const isSessionEditLocked = useCallback(
-    (sid: SessionId): boolean => !adminPreviewMode && sessionLockMap[sid].isLocked,
-    [adminPreviewMode, sessionLockMap]
+    (sid: SessionId): boolean => !canBypassSessionLock && sessionLockMap[sid].isLocked,
+    [canBypassSessionLock, sessionLockMap]
   );
 
   // Live clock evaluator (zero stale closure inside debounced timers / retry callbacks)
   const isSessionEditLockedLive = useCallback(
     (sid: SessionId): boolean => {
-      if (adminPreviewMode) return false;
+      if (canBypassSessionLock) return false;
       const now = new Date();
       const targetDate =
         entriesDateRef.current || agencyRef.current?.date || getIstClockParts(now).isoDate;
       return getAgentSessionLockStatus(sid, targetDate, now).isLocked;
     },
-    [adminPreviewMode]
+    [canBypassSessionLock]
   );
 
   // Apply Agency theme cleanly whenever agency doc updates
@@ -1331,12 +1339,12 @@ export function AgentEntryPortal({
                 localSessionSigs[sid] !== lastRemoteSessionSigsRef.current[sid]
             );
 
-      // Strict IST cutoff guard: Share Admin can NEVER push/edit/delete closed slots (Main Admin preview stays unlocked)
-      const dirtySessions: SessionId[] = adminPreviewMode
+      // Strict IST cutoff guard: Share Admin can NEVER push/edit/delete closed slots (Main Admin must explicitly unlock)
+      const dirtySessions: SessionId[] = canBypassSessionLock
         ? rawDirtySessions
         : rawDirtySessions.filter((sid) => !isSessionEditLockedLive(sid));
 
-      if (!adminPreviewMode) {
+      if (!canBypassSessionLock) {
         for (const sid of rawDirtySessions) {
           if (isSessionEditLockedLive(sid)) {
             pendingDirtySessionsRef.current.delete(sid);
@@ -1365,7 +1373,7 @@ export function AgentEntryPortal({
         currentAgency.date > lastSheetDateRef.current
       );
       const effectiveTargetSessions: SessionId[] = isDateAdvancingInSheet
-        ? adminPreviewMode
+        ? canBypassSessionLock
           ? ['1PM', '6PM', '8PM']
           : (['1PM', '6PM', '8PM'] as SessionId[]).filter((sid) => !isSessionEditLockedLive(sid))
         : dirtySessions;
@@ -1576,14 +1584,14 @@ export function AgentEntryPortal({
         }
       }
     },
-    [adminPreviewMode, agencyId, agentId, isSessionEditLockedLive, uid]
+    [adminPreviewMode, agencyId, agentId, canBypassSessionLock, isSessionEditLockedLive, uid]
   );
   flushCloudSaveRef.current = flushCloudSave;
 
   const scheduleCloudSave = useCallback(
     (nextEntries: Record<SessionId, TicketEntryRow[]>, changedSessionId: SessionId, instantDiscrete = false) => {
       if (!agentRef.current || !agencyRef.current) return;
-      if (!adminPreviewMode && isSessionEditLockedLive(changedSessionId)) return;
+      if (!canBypassSessionLock && isSessionEditLockedLive(changedSessionId)) return;
       const clean1 = sanitizeSheetEntriesForCloud(nextEntries['1PM'], undefined, AGENT_SHEET_MAX_ROWS);
       const clean6 = sanitizeSheetEntriesForCloud(nextEntries['6PM'], undefined, AGENT_SHEET_MAX_ROWS);
       const clean8 = sanitizeSheetEntriesForCloud(nextEntries['8PM'], undefined, AGENT_SHEET_MAX_ROWS);
@@ -1636,13 +1644,13 @@ export function AgentEntryPortal({
         const targetDate = entriesDateRef.current || curAgency.date;
         if (curAgency.date && targetDate && targetDate < curAgency.date) return;
         const rawSentSessions = Array.from(pendingDirtySessionsRef.current);
-        const sentSessions = adminPreviewMode
+        const sentSessions = canBypassSessionLock
           ? rawSentSessions
           : rawSentSessions.filter((sid) => !isSessionEditLockedLive(sid));
         const finalSentSessions =
           sentSessions.length > 0
             ? sentSessions
-            : adminPreviewMode || !isSessionEditLockedLive(changedSessionId)
+            : canBypassSessionLock || !isSessionEditLockedLive(changedSessionId)
               ? [changedSessionId]
               : [];
         if (finalSentSessions.length === 0) return;
@@ -2340,6 +2348,41 @@ export function AgentEntryPortal({
               {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
             </button>
 
+            {adminPreviewMode &&
+              (sessionLockMap['1PM'].isLocked ||
+                sessionLockMap['6PM'].isLocked ||
+                sessionLockMap['8PM'].isLocked) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    setAdminEditUnlocked((v) => !v);
+                  }}
+                  title={
+                    adminEditUnlocked
+                      ? 'Main Admin Edit Unlocked — tap to lock back to View-Only preview'
+                      : 'Viewing exact Share Admin View-Only lock — tap to unlock Main Admin edit/delete'
+                  }
+                  className={`inline-flex items-center gap-1 h-9 px-2.5 text-[11px] font-extrabold rounded-xl border cursor-pointer transition-colors ${
+                    adminEditUnlocked
+                      ? 'bg-amber-400 text-slate-950 border-amber-300 hover:bg-amber-300'
+                      : 'bg-rose-500/25 text-rose-100 border-rose-300/45 hover:bg-rose-500/35'
+                  }`}
+                >
+                  {adminEditUnlocked ? (
+                    <>
+                      <Unlock className="w-3.5 h-3.5 shrink-0" />
+                      <span>Admin Edit</span>
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                      <span>Unlock</span>
+                    </>
+                  )}
+                </button>
+              )}
+
             {adminPreviewMode && onExitAdminPreview ? (
               <button
                 type="button"
@@ -2823,28 +2866,59 @@ export function AgentEntryPortal({
                       <div
                         className={`border rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
                           st.isLocked
-                            ? 'bg-rose-50 border-rose-200 text-rose-950'
+                            ? adminEditUnlocked
+                              ? 'bg-amber-50 border-amber-300 text-amber-950'
+                              : 'bg-rose-50 border-rose-200 text-rose-950'
                             : 'bg-amber-50 border-amber-200 text-amber-950'
                         }`}
                       >
                         <span className="inline-flex items-center gap-1.5 font-extrabold">
-                          {st.isLocked ? (
+                          {st.isLocked && !adminEditUnlocked ? (
                             <Lock className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                          ) : st.isLocked && adminEditUnlocked ? (
+                            <Unlock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
                           ) : (
                             <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
                           )}
                           <span>
                             Share Admin Cutoff: {st.cutoffLabel} IST{' '}
-                            {st.isLocked ? '(Share Admin ke liye band)' : `(${st.remainingLabel})`}
+                            {st.isLocked
+                              ? adminEditUnlocked
+                                ? '(Main Admin Edit Unlocked)'
+                                : '(Band — View-Only)'
+                              : `(${st.remainingLabel})`}
                           </span>
                         </span>
-                        <span
-                          className={`text-[11px] font-bold ${
-                            st.isLocked ? 'text-rose-800' : 'text-amber-800'
-                          }`}
-                        >
-                          Admin Preview — Editing Unlocked
-                        </span>
+                        {st.isLocked ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              AppSounds.tap();
+                              setAdminEditUnlocked((v) => !v);
+                            }}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
+                              adminEditUnlocked
+                                ? 'bg-slate-900 text-white hover:bg-slate-800'
+                                : 'bg-rose-600 text-white hover:bg-rose-700'
+                            }`}
+                          >
+                            {adminEditUnlocked ? (
+                              <>
+                                <Lock className="w-3 h-3" />
+                                <span>Lock View-Only</span>
+                              </>
+                            ) : (
+                              <>
+                                <Unlock className="w-3 h-3" />
+                                <span>Admin Unlock Edit</span>
+                              </>
+                            )}
+                          </button>
+                        ) : (
+                          <span className="text-[11px] font-bold text-amber-800">
+                            Admin Preview — Open
+                          </span>
+                        )}
                       </div>
                     );
                   }

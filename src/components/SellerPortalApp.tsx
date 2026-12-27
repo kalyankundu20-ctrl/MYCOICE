@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Send,
   Trophy,
+  Unlock,
   Users,
   X,
 } from 'lucide-react';
@@ -460,10 +461,21 @@ export function SellerPortalApp({
     };
   }, [effectiveBillingDate, nowTick]);
 
+  const [adminEditUnlocked, setAdminEditUnlocked] = useState(false);
+  useEffect(() => {
+    setAdminEditUnlocked(false);
+  }, [partyId]);
+
+  const canBypassSessionLock = adminPreviewMode && adminEditUnlocked;
+  const anySlotLocked =
+    sessionLockMap['1PM'].isLocked ||
+    sessionLockMap['6PM'].isLocked ||
+    sessionLockMap['8PM'].isLocked;
+
   const isSessionEditLocked = useCallback(
     (sid: SessionId): boolean =>
-      isArchiveViewMode || (!adminPreviewMode && sessionLockMap[sid].isLocked),
-    [isArchiveViewMode, adminPreviewMode, sessionLockMap]
+      isArchiveViewMode || (!canBypassSessionLock && sessionLockMap[sid].isLocked),
+    [isArchiveViewMode, canBypassSessionLock, sessionLockMap]
   );
 
   const archiveStorageKey = `kk-party-archives:${agencyId}:${partyId}`;
@@ -1696,22 +1708,26 @@ export function SellerPortalApp({
         '8PM': serializeSheetEntries([], [], clean8),
       };
 
-      const sessionsToSaveSet = new Set<SessionId>(pendingDirtySessionsRef.current);
+      const sessionsToSaveSet = new Set<SessionId>(
+        Array.from(pendingDirtySessionsRef.current).filter(
+          (sid) => canBypassSessionLock || !isSessionEditLocked(sid)
+        )
+      );
       if (!sheetExistsRef.current) {
         // On initial sheet creation, never omit non-empty unlocked sessions from boot cache
-        if (clean1.length > 0 && (adminPreviewMode || !isSessionEditLocked('1PM'))) sessionsToSaveSet.add('1PM');
-        if (clean6.length > 0 && (adminPreviewMode || !isSessionEditLocked('6PM'))) sessionsToSaveSet.add('6PM');
-        if (clean8.length > 0 && (adminPreviewMode || !isSessionEditLocked('8PM'))) sessionsToSaveSet.add('8PM');
+        if (clean1.length > 0 && (canBypassSessionLock || !isSessionEditLocked('1PM'))) sessionsToSaveSet.add('1PM');
+        if (clean6.length > 0 && (canBypassSessionLock || !isSessionEditLocked('6PM'))) sessionsToSaveSet.add('6PM');
+        if (clean8.length > 0 && (canBypassSessionLock || !isSessionEditLocked('8PM'))) sessionsToSaveSet.add('8PM');
       }
       if (sessionsToSaveSet.size === 0) {
-        if (fallbackSessionId && (adminPreviewMode || !isSessionEditLocked(fallbackSessionId))) {
+        if (fallbackSessionId && (canBypassSessionLock || !isSessionEditLocked(fallbackSessionId))) {
           sessionsToSaveSet.add(fallbackSessionId);
         } else {
           // NEVER blindly push untouched unlocked sessions (e.g. 6PM/8PM at 1:30 PM) — only push sessions
           // whose local rows actually differ from the last known Firestore snapshot!
           (['1PM', '6PM', '8PM'] as SessionId[]).forEach((sid) => {
             if (
-              (adminPreviewMode || !isSessionEditLocked(sid)) &&
+              (canBypassSessionLock || !isSessionEditLocked(sid)) &&
               (!lastRemoteSessionSigsRef.current[sid] ||
                 localSessionSigs[sid] !== lastRemoteSessionSigsRef.current[sid])
             ) {
@@ -3472,28 +3488,59 @@ export function SellerPortalApp({
         <div
           className={`border rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
             st.isLocked
-              ? 'bg-rose-50 border-rose-200 text-rose-950'
+              ? adminEditUnlocked
+                ? 'bg-amber-50 border-amber-300 text-amber-950'
+                : 'bg-rose-50 border-rose-200 text-rose-950'
               : 'bg-amber-50 border-amber-200 text-amber-950'
           }`}
         >
           <span className="inline-flex items-center gap-1.5 font-extrabold">
-            {st.isLocked ? (
+            {st.isLocked && !adminEditUnlocked ? (
               <Lock className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+            ) : st.isLocked && adminEditUnlocked ? (
+              <Unlock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
             ) : (
               <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
             )}
             <span>
-              Seller Cutoff: {st.cutoffLabel} IST{' '}
-              {st.isLocked ? '(Sellers ke liye band)' : `(${st.remainingLabel})`}
+              Cutoff: {st.cutoffLabel} IST{' '}
+              {st.isLocked
+                ? adminEditUnlocked
+                  ? '(Main Admin Edit Unlocked)'
+                  : '(Band — View-Only)'
+                : `(${st.remainingLabel})`}
             </span>
           </span>
-          <span
-            className={`text-[11px] font-bold ${
-              st.isLocked ? 'text-rose-800' : 'text-amber-800'
-            }`}
-          >
-            Admin Preview — Editing Unlocked
-          </span>
+          {st.isLocked ? (
+            <button
+              type="button"
+              onClick={() => {
+                AppSounds.tap();
+                setAdminEditUnlocked((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
+                adminEditUnlocked
+                  ? 'bg-slate-900 text-white hover:bg-slate-800'
+                  : 'bg-rose-600 text-white hover:bg-rose-700'
+              }`}
+            >
+              {adminEditUnlocked ? (
+                <>
+                  <Lock className="w-3 h-3" />
+                  <span>Lock View-Only</span>
+                </>
+              ) : (
+                <>
+                  <Unlock className="w-3 h-3" />
+                  <span>Admin Unlock Edit</span>
+                </>
+              )}
+            </button>
+          ) : (
+            <span className="text-[11px] font-bold text-amber-800">
+              Admin Preview — Open
+            </span>
+          )}
         </div>
       );
     }
@@ -3512,8 +3559,8 @@ export function SellerPortalApp({
             </div>
             <p className="text-[11px] font-semibold text-rose-800/90 leading-snug">
               {st.reason === 'past-date'
-                ? 'Purani date ki sheet ab locked hai. Sirf View aur Copy kar sakte hain.'
-                : `${sid} session ka time (${st.cutoffLabel}) khatam ho gaya hai. Ab entry/edit band hai — sirf View aur Copy allowed hai.`}
+                ? 'Purani date ki sheet ab locked hai. Koi bhi data edit ya delete nahi ho sakta — sirf View allowed hai.'
+                : `${sid} slot ka time (${st.cutoffLabel}) band ho gaya hai. Ab koi bhi data edit ya delete nahi ho sakta — sirf View allowed hai. Sirf Main Admin ke paas sab permission hai.`}
             </p>
           </div>
         </div>
@@ -3717,32 +3764,61 @@ export function SellerPortalApp({
           </div>
         )}
         {adminPreviewMode && onExitAdminPreview && (
-          <div className="mb-3 bg-amber-400 text-slate-950 rounded-2xl px-3.5 py-2 flex items-center justify-between gap-2 text-xs font-extrabold border border-amber-500/40 shadow-xs">
+          <div className="mb-3 bg-amber-400 text-slate-950 rounded-2xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold border border-amber-500/40 shadow-xs">
             <span className="truncate">
-              Admin Preview: {party.name} ({isSubSeller ? 'Sub-Seller' : isMasterSeller ? 'Master Seller' : 'Seller'}) · Editing Unlocked
+              Admin Preview: {party.name} ({isSubSeller ? 'Sub-Seller' : isMasterSeller ? 'Master Seller' : 'Seller'}) ·{' '}
+              {anySlotLocked && !adminEditUnlocked ? 'View-Only (Slot Band)' : 'Admin Edit Unlocked'}
             </span>
-            <button
-              type="button"
-              onClick={async () => {
-                AppSounds.tap();
-                if (pendingSaveTimerRef.current !== null) {
-                  window.clearTimeout(pendingSaveTimerRef.current);
-                  pendingSaveTimerRef.current = null;
-                }
-                if (dirtyLocalRef.current) {
-                  try {
-                    await flushCloudSave(latestEntriesRef.current);
-                  } catch {
-                    // exit cleanly even if offline
+            <div className="flex items-center gap-1.5 shrink-0">
+              {anySlotLocked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    setAdminEditUnlocked((v) => !v);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer ${
+                    adminEditUnlocked
+                      ? 'bg-white text-slate-950 hover:bg-slate-100'
+                      : 'bg-rose-600 text-white hover:bg-rose-700'
+                  }`}
+                >
+                  {adminEditUnlocked ? (
+                    <>
+                      <Lock className="w-3 h-3" />
+                      <span>Lock View-Only</span>
+                    </>
+                  ) : (
+                    <>
+                      <Unlock className="w-3 h-3" />
+                      <span>Unlock Edit</span>
+                    </>
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={async () => {
+                  AppSounds.tap();
+                  if (pendingSaveTimerRef.current !== null) {
+                    window.clearTimeout(pendingSaveTimerRef.current);
+                    pendingSaveTimerRef.current = null;
                   }
-                }
-                onExitAdminPreview();
-              }}
-              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-950 text-white text-[11px] font-extrabold cursor-pointer hover:bg-slate-800"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to Admin</span>
-            </button>
+                  if (dirtyLocalRef.current) {
+                    try {
+                      await flushCloudSave(latestEntriesRef.current);
+                    } catch {
+                      // exit cleanly even if offline
+                    }
+                  }
+                  onExitAdminPreview();
+                }}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-950 text-white text-[11px] font-extrabold cursor-pointer hover:bg-slate-800"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to Admin</span>
+              </button>
+            </div>
           </div>
         )}
         {syncState === 'error' && syncErrorMsg && (
@@ -4079,12 +4155,7 @@ export function SellerPortalApp({
                     config={sellerConfig}
                     adminPreviewMode={adminPreviewMode}
                     readOnly={isArchiveViewMode}
-                    disableDelete={
-                      !adminPreviewMode &&
-                      (sessionLockMap['1PM'].isLocked ||
-                        sessionLockMap['6PM'].isLocked ||
-                        sessionLockMap['8PM'].isLocked)
-                    }
+                    disableDelete={!canBypassSessionLock && anySlotLocked}
                     onPreviewSubParty={
                       adminPreviewMode && !isArchiveViewMode ? onPreviewSubParty : undefined
                     }
@@ -4117,7 +4188,7 @@ export function SellerPortalApp({
                       adminPreviewMode && !isArchiveViewMode ? onPreviewSubParty : undefined
                     }
                     onEditChainRow={
-                      adminPreviewMode && !isArchiveViewMode
+                      adminPreviewMode && !isArchiveViewMode && !isSessionEditLocked(activeTab)
                         ? (subPartyId, sid, rawRowId, patch) => {
                             const targetParty = (
                               effectiveAllChainParties.length > 0
@@ -4170,7 +4241,7 @@ export function SellerPortalApp({
                         : undefined
                     }
                     onDeleteChainRow={
-                      adminPreviewMode && !isArchiveViewMode
+                      adminPreviewMode && !isArchiveViewMode && !isSessionEditLocked(activeTab)
                         ? (subPartyId, sid, rawRowId) => {
                             const targetParty = (
                               effectiveAllChainParties.length > 0
@@ -4332,12 +4403,7 @@ export function SellerPortalApp({
                 config={sellerConfig}
                 adminPreviewMode={adminPreviewMode}
                 readOnly={isArchiveViewMode}
-                disableDelete={
-                  !adminPreviewMode &&
-                  (sessionLockMap['1PM'].isLocked ||
-                    sessionLockMap['6PM'].isLocked ||
-                    sessionLockMap['8PM'].isLocked)
-                }
+                disableDelete={!canBypassSessionLock && anySlotLocked}
                 onPreviewSubParty={
                   adminPreviewMode && !isArchiveViewMode ? onPreviewSubParty : undefined
                 }
@@ -4407,12 +4473,14 @@ export function SellerPortalApp({
                   onArchiveNow={() => void handleSavePartyArchive()}
                   onRestoreSnapshot={handleRestorePartySnapshot}
                   onUpdateSnapshotDate={
-                    adminPreviewMode
+                    adminPreviewMode && (!anySlotLocked || adminEditUnlocked)
                       ? (id, nextDate) => void handleUpdatePartyArchiveDate(id, nextDate)
                       : undefined
                   }
                   onDeleteSnapshot={
-                    adminPreviewMode ? (id) => void handleDeletePartyArchive(id) : undefined
+                    adminPreviewMode && (!anySlotLocked || adminEditUnlocked)
+                      ? (id) => void handleDeletePartyArchive(id)
+                      : undefined
                   }
                   title={`${party.name} — Daily Archive (${
                     restoredSnapshot
