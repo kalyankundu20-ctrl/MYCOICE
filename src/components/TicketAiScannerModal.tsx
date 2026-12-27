@@ -3,10 +3,13 @@ import {
   Camera,
   Check,
   ChevronDown,
+  ClipboardPaste,
   Copy,
+  ExternalLink,
   Loader2,
   Plus,
   RefreshCw,
+  Share2,
   Sparkles,
   Square,
   Trash2,
@@ -72,6 +75,16 @@ function getSessionPrefixLetter(sessionId: SessionId): TicketPrefixLetter {
   return 'M';
 }
 
+function buildDirectGeminiPrompt(prefixLetter: TicketPrefixLetter): string {
+  return [
+    `Extract all lottery ticket rows from these photos top-to-bottom (left col then right col on 2-col slips) as plain 3-column tab-separated text ONLY inside a plaintext code block (no explanations):`,
+    `Col1: ${prefixLetter}5 / ${prefixLetter}10 / ${prefixLetter}15 / ${prefixLetter}20 from explicit row prefix (5*65871->${prefixLetter}5, 10-87986->${prefixLetter}10, E(5)->${prefixLetter}5); carry down from above row when omitted (start ${prefixLetter}5).`,
+    `Col2: Full 5-digit ticket number (separate lines = separate rows).`,
+    `Col3: Same-line range suffix only (53680-89 -> 89, 13400 to 13409 -> 09), empty if single number.`,
+    `Exclude crossed lines, =50ps, /5, /10, BOX, BOOK, headers, draw digits (1/6/8), and standalone totals.`,
+  ].join('\n');
+}
+
 function applyBulkItemToTsv(tsv: string, newItem: string): string {
   if (!tsv.trim() || !newItem) return tsv;
   return tsv
@@ -130,6 +143,7 @@ export function TicketAiScannerModal({
   const [elapsedMs, setElapsedMs] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [geminiStatusMsg, setGeminiStatusMsg] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -582,6 +596,7 @@ export function TicketAiScannerModal({
     setProgress(null);
     setElapsedMs(null);
     setErrorMsg(null);
+    setGeminiStatusMsg(null);
   };
 
   const isOnlyImageFilename = (text: string): boolean => {
@@ -1113,14 +1128,12 @@ export function TicketAiScannerModal({
     }
   };
 
-  const handleCopyTsv = async () => {
-    const cleanText = outputTsv.trim();
-    if (!cleanText) return;
+  const copyPlainTextReliable = async (text: string): Promise<void> => {
     try {
-      await navigator.clipboard.writeText(cleanText);
+      await navigator.clipboard.writeText(text);
     } catch {
       const ta = document.createElement('textarea');
-      ta.value = cleanText;
+      ta.value = text;
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
@@ -1128,9 +1141,74 @@ export function TicketAiScannerModal({
       document.execCommand('copy');
       document.body.removeChild(ta);
     }
+  };
+
+  const handleCopyTsv = async () => {
+    const cleanText = outputTsv.trim();
+    if (!cleanText) return;
+    await copyPlainTextReliable(cleanText);
     AppSounds.success();
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleOpenDirectGemini = () => {
+    AppSounds.tap();
+    const promptText = buildDirectGeminiPrompt(activePrefixLetter);
+    void copyPlainTextReliable(promptText);
+    setGeminiStatusMsg(
+      'Prompt copy ho gaya! Gemini app me photos + Paste karein, phir result Copy karke yahan "Paste Result" dabayein.'
+    );
+  };
+
+  const handleSharePhotosToGemini = async () => {
+    if (photos.length === 0) return;
+    AppSounds.tap();
+    const promptText = buildDirectGeminiPrompt(activePrefixLetter);
+    await copyPlainTextReliable(promptText);
+    const filesToShare = photos.map((p) => p.file);
+    try {
+      if (
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        typeof navigator.canShare === 'function' &&
+        navigator.canShare({ files: filesToShare })
+      ) {
+        await navigator.share({
+          files: filesToShare,
+          text: promptText,
+        });
+        setGeminiStatusMsg(
+          'Photos share kiye gaye + prompt copy ho gaya! Gemini ka result Copy karke yahan "Paste Result" dabayein.'
+        );
+        return;
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+    }
+    setGeminiStatusMsg(
+      'Prompt copy ho gaya! "Direct Gemini" dabayein, Gemini me photos + Paste karein, phir result yahan Paste karein.'
+    );
+  };
+
+  const handlePasteFromGemini = async () => {
+    AppSounds.tap();
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+        const clip = (await navigator.clipboard.readText()).replace(/\r\n?/g, '\n').trim();
+        if (clip) {
+          setRawTextInput((prev) => (prev.trim() ? `${prev}\n${clip}` : clip));
+          setErrorMsg(null);
+          setGeminiStatusMsg('Gemini result paste ho gaya! Check karke Sheet me Add karein.');
+          AppSounds.success();
+          return;
+        }
+      }
+    } catch {
+      // iOS Safari may require direct tap-and-paste into the input box
+    }
+    pasteBoxRef.current?.focus();
+    setGeminiStatusMsg('Upar wale box par long-press karke "Paste" dabayein.');
   };
 
   const handleAddToSheet = () => {
@@ -1171,6 +1249,7 @@ export function TicketAiScannerModal({
     setProgress(null);
     setElapsedMs(null);
     setErrorMsg(null);
+    setGeminiStatusMsg(null);
     onClose();
   };
 
@@ -1221,6 +1300,50 @@ export function TicketAiScannerModal({
 
         {/* Scrollable Body — Clean Single Paste Text / Photo Workflow */}
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+          {/* Direct Gemini 1-Tap Fast Bar (copies exact session prompt + opens Gemini app directly + 1-tap Paste Result) */}
+          <div className="rounded-2xl border border-indigo-200/90 dark:border-indigo-500/30 bg-gradient-to-r from-indigo-50/90 via-sky-50/70 to-teal-50/80 dark:from-indigo-950/40 dark:via-slate-900 dark:to-teal-950/30 p-2 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <a
+                href="https://gemini.google.com/app"
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={handleOpenDirectGemini}
+                className="flex-1 min-w-[140px] h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-extrabold shadow-xs transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>Direct Gemini</span>
+                <ExternalLink className="w-3 h-3 shrink-0 opacity-90" />
+              </a>
+
+              {photos.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleSharePhotosToGemini()}
+                  className="h-9 inline-flex items-center justify-center gap-1 px-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-xs font-extrabold cursor-pointer shadow-xs"
+                  title="Attached photos direct Gemini app me share karein"
+                >
+                  <Share2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Share ({photos.length})</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handlePasteFromGemini()}
+                className="flex-1 min-w-[125px] h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shadow-xs transition-colors"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+                <span>Paste Result</span>
+              </button>
+            </div>
+
+            {geminiStatusMsg && (
+              <div className="text-[11px] font-bold text-indigo-900 dark:text-indigo-200 leading-snug px-1">
+                {geminiStatusMsg}
+              </div>
+            )}
+          </div>
+
           {/* Minimal Toolbar: Re-Scan / Stop / Clear */}
           {(photos.length > 0 || scanning || Boolean(rawTextInput) || Boolean(outputTsv)) && (
             <div className="flex flex-wrap items-center justify-between gap-2">
