@@ -2636,7 +2636,7 @@ export function AgentEntryPortal({
                         Main Admin / Team Already Entered ({activeSession})
                       </div>
                       <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 font-mono-tabular">
-                        {teamPreviewRows.length} rows · {teamTotalQty} qty (Duplicate paste check ON)
+                        {teamPreviewRows.length} rows · {teamTotalQty} qty
                       </div>
                     </div>
                   </div>

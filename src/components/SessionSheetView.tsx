@@ -712,28 +712,6 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
   );
 });
 
-function buildTicketDupKey(
-  name: string,
-  item: string,
-  start: string,
-  end: string
-): string {
-  const rawStart = String(start || '').replace(/\D/g, '');
-  if (!rawStart) return '';
-  const cleanName = String(name || '').trim().toUpperCase();
-  const cleanItem = String(item || '').trim().toUpperCase();
-  const rawEnd = String(end || '').replace(/\D/g, '');
-  const startInt = parseInt(rawStart, 10);
-  if (Number.isFinite(startInt) && startInt >= 0 && startInt <= 99999) {
-    const normStart = pad5(startInt);
-    const normEnd = rawEnd
-      ? pad5(getRangeEndInt(startInt, rawEnd, 0))
-      : normStart;
-    return `${cleanName}|${cleanItem}|${normStart}|${normEnd}`;
-  }
-  return `${cleanName}|${cleanItem}|${rawStart}|${rawEnd || rawStart}`;
-}
-
 export interface TeamPreviewEntryLike {
   name: string;
   item: string;
@@ -827,7 +805,6 @@ export const SessionSheetView = memo(function SessionSheetView({
   readOnly = false,
   allowReadOnlyRangeDrag = false,
   lockNotice,
-  teamExistingRows,
   highlightMasterPortalRows = false,
   agencyWhatsappNumber,
   enableAiScanner = false,
@@ -970,14 +947,6 @@ export const SessionSheetView = memo(function SessionSheetView({
     qty: number;
     detail?: string;
   } | null>(null);
-  const [pendingPasteConfirm, setPendingPasteConfirm] = useState<{
-    allEntries: Array<Omit<TicketEntryRow, 'id'>>;
-    uniqueEntries: Array<Omit<TicketEntryRow, 'id'>>;
-    duplicateEntries: Array<Omit<TicketEntryRow, 'id'>>;
-    targetRowId?: string;
-    fromBulkBox?: boolean;
-    sampleLabel: string;
-  } | null>(null);
   const pasteTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   const sumEntriesQty = useCallback((entries: Array<Omit<TicketEntryRow, 'id'>>) => {
@@ -990,25 +959,6 @@ export const SessionSheetView = memo(function SessionSheetView({
     }
     return Math.round(total * 100) / 100;
   }, []);
-
-  const existingTicketDupKeys = useMemo(() => {
-    const keys = new Set<string>();
-    for (let i = 0; i < computation.rows.length; i++) {
-      const r = computation.rows[i];
-      if (!r || r.statusType === 'empty') continue;
-      const k = buildTicketDupKey(r.resolvedName || r.name, r.item, r.start, r.end);
-      if (k) keys.add(k);
-    }
-    if (Array.isArray(teamExistingRows)) {
-      for (let i = 0; i < teamExistingRows.length; i++) {
-        const t = teamExistingRows[i];
-        if (!t) continue;
-        const k = buildTicketDupKey(t.name, t.item, t.start, t.end);
-        if (k) keys.add(k);
-      }
-    }
-    return keys;
-  }, [computation.rows, teamExistingRows]);
 
   const sessionPrefix =
     (computation.prefix || (sessionId === '1PM' ? 'M' : sessionId === '6PM' ? 'D' : 'E'))
@@ -1051,7 +1001,6 @@ export const SessionSheetView = memo(function SessionSheetView({
     setBulkEditValue('');
     setRangeAnchor(null);
     setRangeFocus(null);
-    setPendingPasteConfirm(null);
     setTopCopyPasteBanner(null);
     lastCheckedIdxRef.current = null;
   }, [sessionId, sessionDefaultItem]);
@@ -1565,50 +1514,23 @@ export const SessionSheetView = memo(function SessionSheetView({
         ...entry,
         item: normalizeSessionItem(entry.item, sessionPrefix, true),
       }));
-      const uniqueEntries: Array<Omit<TicketEntryRow, 'id'>> = [];
-      const duplicateEntries: Array<Omit<TicketEntryRow, 'id'>> = [];
-      for (let i = 0; i < entries.length; i++) {
-        const e = entries[i];
-        const k = buildTicketDupKey(e.name, e.item, e.start, e.end);
-        if (k && existingTicketDupKeys.has(k)) {
-          duplicateEntries.push(e);
-        } else {
-          uniqueEntries.push(e);
-        }
-      }
-
-      if (duplicateEntries.length === 0) {
-        const addedQty = sumEntriesQty(entries);
-        AppSounds.success();
-        onBulkAddEntries(entries, targetRowId);
-        setTopCopyPasteBanner({
-          mode: 'paste',
-          rows: entries.length,
-          qty: addedQty,
-        });
-        showPasteNotice(
-          `Pasted ${entries.length} row${entries.length > 1 ? 's' : ''} · Count: ${formatINR(addedQty)}`
-        );
-        if (fromBulkBox) {
-          setPasteText('');
-          setPastePanelOpen(false);
-        }
-        return;
-      }
-
-      const firstDup = duplicateEntries[0];
-      const sampleLabel = `${firstDup.name ? `${firstDup.name} ` : ''}${firstDup.item} ${firstDup.start}${firstDup.end ? `-${firstDup.end}` : ''}`.trim();
-      AppSounds.tap();
-      setPendingPasteConfirm({
-        allEntries: entries,
-        uniqueEntries,
-        duplicateEntries,
-        targetRowId,
-        fromBulkBox,
-        sampleLabel,
+      const addedQty = sumEntriesQty(entries);
+      AppSounds.success();
+      onBulkAddEntries(entries, targetRowId);
+      setTopCopyPasteBanner({
+        mode: 'paste',
+        rows: entries.length,
+        qty: addedQty,
       });
+      showPasteNotice(
+        `Pasted ${entries.length} row${entries.length > 1 ? 's' : ''} · Count: ${formatINR(addedQty)}`
+      );
+      if (fromBulkBox) {
+        setPasteText('');
+        setPastePanelOpen(false);
+      }
     },
-    [existingTicketDupKeys, onBulkAddEntries, sumEntriesQty, showPasteNotice, sessionPrefix]
+    [onBulkAddEntries, sumEntriesQty, showPasteNotice, sessionPrefix]
   );
 
   const handleApplyBulkPaste = () => {
@@ -4086,102 +4008,6 @@ export const SessionSheetView = memo(function SessionSheetView({
         </div>
       )}
 
-      {/* Duplicate Entry Warning Alert (Prevents Admin + Agent Double Entry) */}
-      {pendingPasteConfirm && !readOnly && (
-        <div className="bg-amber-50 dark:bg-amber-500/15 border-2 border-amber-400 dark:border-amber-400/65 rounded-2xl p-3.5 space-y-2.5 shadow-sm">
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-300 shrink-0 mt-0.5" />
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="text-xs sm:text-sm font-extrabold text-amber-950 dark:text-amber-100">
-                Duplicate Entry Alert — {pendingPasteConfirm.duplicateEntries.length} entry pehle se maujood hai
-              </div>
-              <div className="text-[11px] sm:text-xs font-medium text-amber-900 dark:text-amber-200">
-                Jaise: <span className="font-mono-tabular font-extrabold">{pendingPasteConfirm.sampleLabel}</span> (aur {pendingPasteConfirm.duplicateEntries.length} match) {sessionId} sheet / team me pehle se enter ho chuka hai.
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                AppSounds.tap();
-                setPendingPasteConfirm(null);
-              }}
-              className="p-1 text-amber-800 dark:text-amber-200 hover:bg-amber-200/50 dark:hover:bg-white/10 rounded-lg cursor-pointer"
-              aria-label="Cancel paste"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {pendingPasteConfirm.uniqueEntries.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const addedQty = sumEntriesQty(pendingPasteConfirm.uniqueEntries);
-                  AppSounds.success();
-                  onBulkAddEntries(
-                    pendingPasteConfirm.uniqueEntries,
-                    pendingPasteConfirm.targetRowId
-                  );
-                  setTopCopyPasteBanner({
-                    mode: 'paste',
-                    rows: pendingPasteConfirm.uniqueEntries.length,
-                    qty: addedQty,
-                  });
-                  showPasteNotice(
-                    `Skipped ${pendingPasteConfirm.duplicateEntries.length} duplicates · Added ${pendingPasteConfirm.uniqueEntries.length} rows · Count: ${formatINR(addedQty)}`
-                  );
-                  if (pendingPasteConfirm.fromBulkBox) {
-                    setPasteText('');
-                    setPastePanelOpen(false);
-                  }
-                  setPendingPasteConfirm(null);
-                }}
-                className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold cursor-pointer shadow-xs"
-              >
-                Skip {pendingPasteConfirm.duplicateEntries.length} Duplicates &amp; Add {pendingPasteConfirm.uniqueEntries.length} New
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                const addedQty = sumEntriesQty(pendingPasteConfirm.allEntries);
-                AppSounds.success();
-                onBulkAddEntries(
-                  pendingPasteConfirm.allEntries,
-                  pendingPasteConfirm.targetRowId
-                );
-                setTopCopyPasteBanner({
-                  mode: 'paste',
-                  rows: pendingPasteConfirm.allEntries.length,
-                  qty: addedQty,
-                });
-                showPasteNotice(
-                  `Pasted ${pendingPasteConfirm.allEntries.length} rows · Count: ${formatINR(addedQty)}`
-                );
-                if (pendingPasteConfirm.fromBulkBox) {
-                  setPasteText('');
-                  setPastePanelOpen(false);
-                }
-                setPendingPasteConfirm(null);
-              }}
-              className="px-3 py-1.5 rounded-xl bg-amber-600/15 dark:bg-amber-400/20 border border-amber-500/50 text-amber-950 dark:text-amber-100 hover:bg-amber-600/25 text-xs font-bold cursor-pointer"
-            >
-              Paste All {pendingPasteConfirm.allEntries.length} Anyway
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                AppSounds.tap();
-                setPendingPasteConfirm(null);
-              }}
-              className="px-3 py-1.5 rounded-xl bg-white dark:bg-white/10 border border-slate-200 dark:border-white/15 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Non-sticky Fixed-Docked Search & Match Bar (immune to iOS WebKit sticky-input scroll jumps) */}
       <div
         ref={searchSlotRef}
@@ -5648,16 +5474,11 @@ export const SessionSheetView = memo(function SessionSheetView({
           availableNames={availableNames}
           readOnly={readOnly}
           authContext={aiScannerAuth}
-          existingSheetRows={computation.rows}
           onAddEntriesToSheet={(entries) => {
             if (readOnly || entries.length === 0) return;
             const targetId =
               selectedRowIds.size === 1 ? Array.from(selectedRowIds)[0] : undefined;
             commitParsedEntriesWithDupGuard(entries, targetId, false);
-          }}
-          onDeleteRowsFromSheet={(rowIds) => {
-            if (readOnly || rowIds.length === 0) return;
-            onDeleteRows(rowIds);
           }}
         />
       )}

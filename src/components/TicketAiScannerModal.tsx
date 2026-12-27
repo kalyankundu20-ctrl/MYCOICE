@@ -46,15 +46,6 @@ interface QueuedPhoto {
   hasData?: boolean;
 }
 
-interface ExistingSheetRowLite {
-  id: string;
-  resolvedName: string;
-  item: string;
-  start: string;
-  end: string;
-  qty: number;
-}
-
 interface TicketAiScannerModalProps {
   open: boolean;
   onClose: () => void;
@@ -62,9 +53,7 @@ interface TicketAiScannerModalProps {
   availableNames: string[];
   readOnly?: boolean;
   authContext: AiScannerAuthContext;
-  existingSheetRows?: ExistingSheetRowLite[];
   onAddEntriesToSheet: (entries: Array<Omit<TicketEntryRow, 'id'>>) => void;
-  onDeleteRowsFromSheet?: (rowIds: string[]) => void;
 }
 
 function getSessionPrefixLetter(sessionId: SessionId): TicketPrefixLetter {
@@ -101,9 +90,7 @@ export function TicketAiScannerModal({
   availableNames,
   readOnly = false,
   authContext,
-  existingSheetRows = [],
   onAddEntriesToSheet,
-  onDeleteRowsFromSheet,
 }: TicketAiScannerModalProps) {
   const activePrefixLetter: TicketPrefixLetter = getSessionPrefixLetter(sessionId);
 
@@ -113,8 +100,6 @@ export function TicketAiScannerModal({
   const [outputTsv, setOutputTsv] = useState('');
   const [sellerName, setSellerName] = useState('');
   const [bulkItemOverride, setBulkItemOverride] = useState('');
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [deletedBannerMsg, setDeletedBannerMsg] = useState<string | null>(null);
 
   const uniqueSellerNames = useMemo(() => {
     const seen = new Set<string>();
@@ -266,119 +251,6 @@ export function TicketAiScannerModal({
     setOutputTsv(computeBaseTsv(rawTextInput, photoTsv));
   };
 
-  // Detect matching saved rows already present in this session sheet (for re-upload -> delete workflow).
-  // Matches exact (item + start + end) first from bottom-to-top, then (start + end) fallback in case
-  // All Item override (e.g. D20 -> D10) was applied before saving.
-  const sheetMatchInfo = useMemo(() => {
-    if (!existingSheetRows || existingSheetRows.length === 0 || parsedOutput.rows.length === 0) {
-      return null;
-    }
-    const targetSeller = sellerName.trim().toUpperCase();
-    const bySeller = new Map<string, ExistingSheetRowLite[]>();
-    for (let i = existingSheetRows.length - 1; i >= 0; i--) {
-      const r = existingSheetRows[i];
-      const start = (r.start || '').trim();
-      if (!/^\d{5}$/.test(start)) continue;
-      const sName = (r.resolvedName || '').trim().toUpperCase() || 'UNASSIGNED';
-      if (targetSeller && sName !== targetSeller) continue;
-      const bucket = bySeller.get(sName);
-      if (bucket) {
-        bucket.push(r);
-      } else {
-        bySeller.set(sName, [r]);
-      }
-    }
-
-    let best: {
-      seller: string;
-      rowIds: string[];
-      totalQty: number;
-      exactCount: number;
-      fallbackCount: number;
-    } | null = null;
-
-    for (const [sName, candidates] of bySeller.entries()) {
-      const used = new Set<string>();
-      const matchedIds: string[] = [];
-      let totalQty = 0;
-      let exactCount = 0;
-      let fallbackCount = 0;
-      const unmatchedScannedIndices: number[] = [];
-
-      // Pass 1: exact item + start + end
-      for (let idx = 0; idx < parsedOutput.rows.length; idx++) {
-        const sr = parsedOutput.rows[idx];
-        const sItem = sr.prefix.trim().toUpperCase();
-        const sNum = sr.number.trim();
-        const sEnd = sr.range.trim();
-        const hit = candidates.find(
-          (c) =>
-            !used.has(c.id) &&
-            (c.item || '').trim().toUpperCase() === sItem &&
-            (c.start || '').trim() === sNum &&
-            (c.end || '').trim() === sEnd
-        );
-        if (hit) {
-          used.add(hit.id);
-          matchedIds.push(hit.id);
-          totalQty += Number(hit.qty) || 0;
-          exactCount++;
-        } else {
-          unmatchedScannedIndices.push(idx);
-        }
-      }
-
-      // Pass 2: fallback start + end (covers slips saved after clicking D5/D10/D15/D20 override)
-      for (const idx of unmatchedScannedIndices) {
-        const sr = parsedOutput.rows[idx];
-        const sNum = sr.number.trim();
-        const sEnd = sr.range.trim();
-        const hit = candidates.find(
-          (c) =>
-            !used.has(c.id) &&
-            (c.start || '').trim() === sNum &&
-            (c.end || '').trim() === sEnd
-        );
-        if (hit) {
-          used.add(hit.id);
-          matchedIds.push(hit.id);
-          totalQty += Number(hit.qty) || 0;
-          fallbackCount++;
-        }
-      }
-
-      if (matchedIds.length === 0) continue;
-      if (
-        !best ||
-        matchedIds.length > best.rowIds.length ||
-        (matchedIds.length === best.rowIds.length && exactCount > best.exactCount)
-      ) {
-        best = {
-          seller: sName,
-          rowIds: matchedIds,
-          totalQty,
-          exactCount,
-          fallbackCount,
-        };
-      }
-    }
-
-    return best;
-  }, [existingSheetRows, parsedOutput.rows, sellerName]);
-
-  const handleConfirmDeleteSaved = () => {
-    if (readOnly || !onDeleteRowsFromSheet || !sheetMatchInfo || sheetMatchInfo.rowIds.length === 0) {
-      return;
-    }
-    const delCount = sheetMatchInfo.rowIds.length;
-    const delSeller = sheetMatchInfo.seller;
-    AppSounds.tap();
-    onDeleteRowsFromSheet(sheetMatchInfo.rowIds);
-    setConfirmDeleteOpen(false);
-    setDeletedBannerMsg(`${delSeller} ke ${delCount} rows ${sessionId} sheet se delete ho gaye.`);
-    window.setTimeout(() => setDeletedBannerMsg(null), 3500);
-  };
-
   const runPhotoScan = useCallback(
     async (targetPhotos: QueuedPhoto[]) => {
       if (targetPhotos.length === 0) {
@@ -395,8 +267,6 @@ export function TicketAiScannerModal({
       setScanning(true);
       setErrorMsg(null);
       setBulkItemOverride('');
-      setConfirmDeleteOpen(false);
-      setDeletedBannerMsg(null);
       setProgress({
         completedPhotos: 0,
         totalPhotos: scannedIds.length,
@@ -540,8 +410,6 @@ export function TicketAiScannerModal({
     setPhotoTsv('');
     setOutputTsv('');
     setBulkItemOverride('');
-    setConfirmDeleteOpen(false);
-    setDeletedBannerMsg(null);
     setProgress(null);
     setElapsedMs(null);
     setErrorMsg(null);
@@ -829,8 +697,6 @@ export function TicketAiScannerModal({
     setPhotoTsv('');
     setOutputTsv('');
     setBulkItemOverride('');
-    setConfirmDeleteOpen(false);
-    setDeletedBannerMsg(null);
     setProgress(null);
     setElapsedMs(null);
     setErrorMsg(null);
@@ -1111,64 +977,6 @@ export function TicketAiScannerModal({
               placeholder={`${activePrefixLetter}5\t53680\t89\n${activePrefixLetter}10\t41484\t`}
               className="w-full px-3 py-2.5 text-xs leading-5 font-mono-tabular rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-emerald-300 placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-teal-500 whitespace-pre overflow-x-auto [tab-size:10]"
             />
-
-            {deletedBannerMsg && (
-              <div className="flex items-center gap-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-500/40 px-3 py-2 text-xs font-extrabold text-emerald-800 dark:text-emerald-200">
-                <Check className="w-4 h-4 shrink-0" />
-                <span>{deletedBannerMsg}</span>
-              </div>
-            )}
-
-            {!readOnly && onDeleteRowsFromSheet && sheetMatchInfo && !scanning && (
-              <div className="rounded-xl bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                {confirmDeleteOpen ? (
-                  <>
-                    <span className="text-xs font-extrabold text-rose-900 dark:text-rose-200">
-                      {sheetMatchInfo.seller} ke {sheetMatchInfo.rowIds.length} saved rows ({sessionId}) delete karein?
-                    </span>
-                    <div className="flex items-center gap-1.5 ml-auto">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          AppSounds.tap();
-                          setConfirmDeleteOpen(false);
-                        }}
-                        className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleConfirmDeleteSaved}
-                        className="h-7 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold cursor-pointer"
-                      >
-                        Yes, Delete
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="text-[11px] font-bold text-rose-900 dark:text-rose-200 min-w-0">
-                      <span className="font-black">Sheet me saved mila:</span>{' '}
-                      {sheetMatchInfo.rowIds.length}/{parsedOutput.rows.length} rows ·{' '}
-                      <span className="font-black uppercase">{sheetMatchInfo.seller}</span> · Qty{' '}
-                      {formatINR(sheetMatchInfo.totalQty)}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        AppSounds.tap();
-                        setConfirmDeleteOpen(true);
-                      }}
-                      className="h-7 inline-flex items-center gap-1 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold cursor-pointer shrink-0 ml-auto"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      <span>Delete {sheetMatchInfo.rowIds.length} Saved</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
           </div>
         </div>
 
@@ -1189,7 +997,6 @@ export function TicketAiScannerModal({
                   onChange={(e) => {
                     AppSounds.tap();
                     setSellerName(e.target.value);
-                    setConfirmDeleteOpen(false);
                   }}
                   className="w-full h-9 pl-3 pr-8 text-xs font-extrabold uppercase rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 appearance-none cursor-pointer"
                 >
