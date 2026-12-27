@@ -50,14 +50,12 @@ import {
   CloudPartySheetDoc,
   CloudPublicAnnouncement,
   dedupePartyArchivesByDate,
-  deletePartyArchiveCloud,
   fetchAgencyDocOnce,
   fetchPartyArchivesOnce,
   fetchSellerPartyAndSheetOnce,
   getFirestoreTimestampMs,
   isPartyArchiveExpired,
   makeUniquePartyArchiveId,
-  pushAdminSheetRowsForParty,
   recordPartyAppCloseKeepalive,
   recordPartyAppOpen,
   sanitizeSheetEntriesForCloud,
@@ -66,7 +64,6 @@ import {
   serializeSheetEntries,
   subscribeMasterSubChain,
   subscribeSellerPortal,
-  updatePartyArchiveDateCloud,
 } from '../services/cloudSync';
 import {
   connectPartyLiveRelay,
@@ -465,12 +462,9 @@ export function SellerPortalApp({
     sessionLockMap['6PM'].isLocked ||
     sessionLockMap['8PM'].isLocked;
 
-  const canBypassSessionLock = adminPreviewMode;
-
   const isSessionEditLocked = useCallback(
-    (sid: SessionId): boolean =>
-      isArchiveViewMode || (!canBypassSessionLock && sessionLockMap[sid].isLocked),
-    [isArchiveViewMode, canBypassSessionLock, sessionLockMap]
+    (sid: SessionId): boolean => isArchiveViewMode || sessionLockMap[sid].isLocked,
+    [isArchiveViewMode, sessionLockMap]
   );
 
   const archiveStorageKey = `kk-party-archives:${agencyId}:${partyId}`;
@@ -1705,24 +1699,24 @@ export function SellerPortalApp({
 
       const sessionsToSaveSet = new Set<SessionId>(
         Array.from(pendingDirtySessionsRef.current).filter(
-          (sid) => canBypassSessionLock || !isSessionEditLocked(sid)
+          (sid) => !isSessionEditLocked(sid)
         )
       );
       if (!sheetExistsRef.current) {
         // On initial sheet creation, never omit non-empty unlocked sessions from boot cache
-        if (clean1.length > 0 && (canBypassSessionLock || !isSessionEditLocked('1PM'))) sessionsToSaveSet.add('1PM');
-        if (clean6.length > 0 && (canBypassSessionLock || !isSessionEditLocked('6PM'))) sessionsToSaveSet.add('6PM');
-        if (clean8.length > 0 && (canBypassSessionLock || !isSessionEditLocked('8PM'))) sessionsToSaveSet.add('8PM');
+        if (clean1.length > 0 && !isSessionEditLocked('1PM')) sessionsToSaveSet.add('1PM');
+        if (clean6.length > 0 && !isSessionEditLocked('6PM')) sessionsToSaveSet.add('6PM');
+        if (clean8.length > 0 && !isSessionEditLocked('8PM')) sessionsToSaveSet.add('8PM');
       }
       if (sessionsToSaveSet.size === 0) {
-        if (fallbackSessionId && (canBypassSessionLock || !isSessionEditLocked(fallbackSessionId))) {
+        if (fallbackSessionId && !isSessionEditLocked(fallbackSessionId)) {
           sessionsToSaveSet.add(fallbackSessionId);
         } else {
           // NEVER blindly push untouched unlocked sessions (e.g. 6PM/8PM at 1:30 PM) — only push sessions
           // whose local rows actually differ from the last known Firestore snapshot!
           (['1PM', '6PM', '8PM'] as SessionId[]).forEach((sid) => {
             if (
-              (canBypassSessionLock || !isSessionEditLocked(sid)) &&
+              !isSessionEditLocked(sid) &&
               (!lastRemoteSessionSigsRef.current[sid] ||
                 localSessionSigs[sid] !== lastRemoteSessionSigsRef.current[sid])
             ) {
@@ -1901,7 +1895,7 @@ export function SellerPortalApp({
         const targetDate = entriesDateRef.current || curAgency.date;
         if (curAgency.date && targetDate && targetDate < curAgency.date) return;
         const sentSessions = Array.from(pendingDirtySessionsRef.current).filter(
-          (s) => adminPreviewMode || !isSessionEditLocked(s)
+          (s) => !isSessionEditLocked(s)
         );
         if (sentSessions.length === 0) return;
         void relayPushPartySheet({
@@ -2010,7 +2004,7 @@ export function SellerPortalApp({
       const targetDate = entriesDateRef.current || curAgency.date;
       if (!(curAgency.date && targetDate && targetDate < curAgency.date)) {
         const sentSessions = Array.from(pendingDirtySessionsRef.current).filter(
-          (s) => adminPreviewMode || !isSessionEditLocked(s)
+          (s) => !isSessionEditLocked(s)
         );
         if (sentSessions.length > 0) {
           void relayPushPartySheet(
@@ -3422,40 +3416,6 @@ export function SellerPortalApp({
     }
   };
 
-  const handleUpdatePartyArchiveDate = async (snapshotId: string, newDate: string) => {
-    const target = partyArchives.find((s) => s.id === snapshotId);
-    if (!target) return;
-    const nextList = partyArchives.map((s) =>
-      s.id === snapshotId ? { ...s, date: newDate } : s
-    );
-    persistLocalPartyArchives(nextList);
-    if (restoredSnapshot?.id === snapshotId) {
-      setRestoredSnapshot((prev) => (prev ? { ...prev, date: newDate } : null));
-    }
-    try {
-      await updatePartyArchiveDateCloud(agencyId, target, newDate);
-    } catch {
-      // Keep local update visible
-    }
-  };
-
-  const handleDeletePartyArchive = async (snapshotId: string) => {
-    const target = partyArchives.find((s) => s.id === snapshotId);
-    const nextList = partyArchives.filter((s) => s.id !== snapshotId);
-    persistLocalPartyArchives(nextList);
-    if (target) {
-      showArchiveNotice(`${formatDateDDMMYYYY(target.date)} archive delete ho gaya`);
-    }
-    if (restoredSnapshot?.id === snapshotId) {
-      setRestoredSnapshot(null);
-    }
-    try {
-      await deletePartyArchiveCloud(agencyId, snapshotId);
-    } catch {
-      // Keep local delete visible
-    }
-  };
-
   const renderSessionLockNotice = (sid: SessionId) => {
     if (isArchiveViewMode && restoredSnapshot) {
       return (
@@ -3478,21 +3438,6 @@ export function SellerPortalApp({
       );
     }
     const st = sessionLockMap[sid];
-    if (adminPreviewMode) {
-      return (
-        <div className="bg-amber-50 border border-amber-200 text-amber-950 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="inline-flex items-center gap-1.5 font-extrabold">
-            <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-            <span>
-              Cutoff: {st.cutoffLabel} IST {st.isLocked ? '(Slot Band — Admin Open)' : `(${st.remainingLabel})`}
-            </span>
-          </span>
-          <span className="text-[11px] font-bold text-amber-800">
-            Admin Preview — Full Access
-          </span>
-        </div>
-      );
-    }
 
     if (st.isLocked) {
       return (
@@ -3715,7 +3660,7 @@ export function SellerPortalApp({
         {adminPreviewMode && onExitAdminPreview && (
           <div className="mb-3 bg-amber-400 text-slate-950 rounded-2xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold border border-amber-500/40 shadow-xs">
             <span className="truncate">
-              Admin Preview: {party.name} ({isSubSeller ? 'Sub-Seller' : isMasterSeller ? 'Master Seller' : 'Seller'}) — Full Access
+              Admin Preview: {party.name} ({isSubSeller ? 'Sub-Seller' : isMasterSeller ? 'Master Seller' : 'Seller'}) — Same as Login View
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
@@ -4077,7 +4022,7 @@ export function SellerPortalApp({
                     config={sellerConfig}
                     adminPreviewMode={adminPreviewMode}
                     readOnly={isArchiveViewMode}
-                    disableDelete={!canBypassSessionLock && anySlotLocked}
+                    disableDelete={anySlotLocked}
                     onPreviewSubParty={
                       adminPreviewMode && !isArchiveViewMode ? onPreviewSubParty : undefined
                     }
@@ -4108,110 +4053,6 @@ export function SellerPortalApp({
                     defaultExpanded={true}
                     onPreviewChainParty={
                       adminPreviewMode && !isArchiveViewMode ? onPreviewSubParty : undefined
-                    }
-                    onEditChainRow={
-                      adminPreviewMode && !isArchiveViewMode && !isSessionEditLocked(activeTab)
-                        ? (subPartyId, sid, rawRowId, patch) => {
-                            const targetParty = (
-                              effectiveAllChainParties.length > 0
-                                ? effectiveAllChainParties
-                                : effectiveSubParties
-                            ).find((p) => p.partyId === subPartyId);
-                            const targetSheet = effectiveSubSheets.find(
-                              (s) => s.partyId === subPartyId
-                            );
-                            if (!targetParty || !targetSheet) return;
-                            const updateList = (list: TicketEntryRow[]) =>
-                              sanitizeSheetEntriesForCloud(
-                                list.map((r) =>
-                                  r.id === rawRowId ? { ...r, ...patch, name: targetParty.name } : r
-                                ),
-                                targetParty.name
-                              );
-                            const next1 =
-                              sid === '1PM'
-                                ? updateList(targetSheet.entries1PM || [])
-                                : sanitizeSheetEntriesForCloud(
-                                    targetSheet.entries1PM || [],
-                                    targetParty.name
-                                  );
-                            const next6 =
-                              sid === '6PM'
-                                ? updateList(targetSheet.entries6PM || [])
-                                : sanitizeSheetEntriesForCloud(
-                                    targetSheet.entries6PM || [],
-                                    targetParty.name
-                                  );
-                            const next8 =
-                              sid === '8PM'
-                                ? updateList(targetSheet.entries8PM || [])
-                                : sanitizeSheetEntriesForCloud(
-                                    targetSheet.entries8PM || [],
-                                    targetParty.name
-                                  );
-                            void pushAdminSheetRowsForParty(
-                              uid,
-                              targetParty,
-                              targetSheet.date || effectiveBillingDate,
-                              next1,
-                              next6,
-                              next8,
-                              true,
-                              [sid]
-                            );
-                          }
-                        : undefined
-                    }
-                    onDeleteChainRow={
-                      adminPreviewMode && !isArchiveViewMode && !isSessionEditLocked(activeTab)
-                        ? (subPartyId, sid, rawRowId) => {
-                            const targetParty = (
-                              effectiveAllChainParties.length > 0
-                                ? effectiveAllChainParties
-                                : effectiveSubParties
-                            ).find((p) => p.partyId === subPartyId);
-                            const targetSheet = effectiveSubSheets.find(
-                              (s) => s.partyId === subPartyId
-                            );
-                            if (!targetParty || !targetSheet) return;
-                            const removeRow = (list: TicketEntryRow[]) =>
-                              sanitizeSheetEntriesForCloud(
-                                list.filter((r) => r.id !== rawRowId),
-                                targetParty.name
-                              );
-                            const next1 =
-                              sid === '1PM'
-                                ? removeRow(targetSheet.entries1PM || [])
-                                : sanitizeSheetEntriesForCloud(
-                                    targetSheet.entries1PM || [],
-                                    targetParty.name
-                                  );
-                            const next6 =
-                              sid === '6PM'
-                                ? removeRow(targetSheet.entries6PM || [])
-                                : sanitizeSheetEntriesForCloud(
-                                    targetSheet.entries6PM || [],
-                                    targetParty.name
-                                  );
-                            const next8 =
-                              sid === '8PM'
-                                ? removeRow(targetSheet.entries8PM || [])
-                                : sanitizeSheetEntriesForCloud(
-                                    targetSheet.entries8PM || [],
-                                    targetParty.name
-                                  );
-                            void pushAdminSheetRowsForParty(
-                              uid,
-                              targetParty,
-                              targetSheet.date || effectiveBillingDate,
-                              next1,
-                              next6,
-                              next8,
-                              true,
-                              [sid]
-                            );
-                          }
-                        : undefined
                     }
                   />
                 )}
@@ -4261,9 +4102,7 @@ export function SellerPortalApp({
                     const currRows = latestEntriesRef.current[activeTab];
                     pushUndoSnapshot(activeTab, currRows);
                     setRecentlyPastedIds((prev) => ({ ...prev, [activeTab]: [] }));
-                    const keptAdminRows = adminPreviewMode
-                      ? []
-                      : currRows.filter((r) => r.id.startsWith('admin::'));
+                    const keptAdminRows = currRows.filter((r) => r.id.startsWith('admin::'));
                     commitSessionRows(activeTab, keptAdminRows, true);
                   }}
                   onPreviewMessage={(title, subtitle, message, waUrl) =>
@@ -4325,7 +4164,7 @@ export function SellerPortalApp({
                 config={sellerConfig}
                 adminPreviewMode={adminPreviewMode}
                 readOnly={isArchiveViewMode}
-                disableDelete={!canBypassSessionLock && anySlotLocked}
+                disableDelete={anySlotLocked}
                 onPreviewSubParty={
                   adminPreviewMode && !isArchiveViewMode ? onPreviewSubParty : undefined
                 }
@@ -4394,16 +4233,6 @@ export function SellerPortalApp({
                   })()}
                   onArchiveNow={() => void handleSavePartyArchive()}
                   onRestoreSnapshot={handleRestorePartySnapshot}
-                  onUpdateSnapshotDate={
-                    adminPreviewMode
-                      ? (id, nextDate) => void handleUpdatePartyArchiveDate(id, nextDate)
-                      : undefined
-                  }
-                  onDeleteSnapshot={
-                    adminPreviewMode
-                      ? (id) => void handleDeletePartyArchive(id)
-                      : undefined
-                  }
                   title={`${party.name} — Daily Archive (${
                     restoredSnapshot
                       ? partyArchives.filter(

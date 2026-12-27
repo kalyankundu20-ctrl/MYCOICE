@@ -101,7 +101,6 @@ export function MasterChainTab({
   subSheets,
   subBillsByPartyId,
   config,
-  adminPreviewMode,
   readOnly = false,
   disableDelete = false,
   onPreviewSubParty,
@@ -489,14 +488,6 @@ export function MasterChainTab({
             </div>
           </div>
         </section>
-      )}
-
-      {adminPreviewMode && !billSheetOnly && (
-        <div className="bg-amber-50 border border-amber-200 text-amber-950 rounded-2xl px-4 py-2.5 text-xs font-bold">
-          {isLocked
-            ? `Archive View (${masterParty.name}): Archived date me edits locked hain.`
-            : `Admin Control (${masterParty.name}): Aap yahan se sabhi Sub-Sellers ka data, Rate, Joma/Due, ID/Pass aur Sheet directly edit ya delete kar sakte hain.`}
-        </div>
       )}
 
       {errorMsg && (
