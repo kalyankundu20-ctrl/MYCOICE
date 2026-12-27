@@ -357,7 +357,7 @@ async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/
     outCtx.imageSmoothingQuality = 'high';
     outCtx.drawImage(source, 0, srcCropY, safeOrigW, srcCropH, EDGE_PAD, EDGE_PAD, outW, outH);
 
-    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.72);
+    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.68);
     const commaIdx = dataUrl.indexOf(',');
     return {
       mimeType: 'image/jpeg',
@@ -423,7 +423,7 @@ async function callAiExtractBatch(params: {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let accumulated = '';
-    let lastEmitLen = 0;
+    let lastEmitAt = 0;
 
     while (true) {
       const { value, done } = await reader.read();
@@ -432,11 +432,9 @@ async function callAiExtractBatch(params: {
         const chunk = decoder.decode(value, { stream: true });
         if (chunk) {
           accumulated += chunk;
-          if (
-            params.onPartialText &&
-            (chunk.includes('\n') || accumulated.length - lastEmitLen >= 4)
-          ) {
-            lastEmitLen = accumulated.length;
+          const now = performance.now();
+          if (params.onPartialText && chunk.includes('\n') && now - lastEmitAt >= 90) {
+            lastEmitAt = now;
             params.onPartialText(accumulated);
           }
         }
@@ -584,10 +582,10 @@ async function scanPhotosWithAiVision(params: {
   onProgress?: (progress: PhotoBatchProgress) => void;
 }) {
   const totalPhotos = params.files.length;
-  // Always 1 photo per request (up to 8 concurrent) for instant 1-2s per-photo speed,
-  // zero timeouts, and exact per-photo TSV + failed-photo retry.
+  // Always 1 photo per request (up to 16 concurrent over HTTP/2) so 1-2 photos finish
+  // in ~1.5-2.5s and 30-50 photos finish in just 2-4 waves instead of 7+ waves.
   const batchSize = 1;
-  const maxConcurrency = 8;
+  const maxConcurrency = 16;
 
   const batches: Array<{ batchIndex: number; startPhotoIdx: number; files: File[] }> = [];
   for (let i = 0; i < totalPhotos; i += batchSize) {
@@ -678,37 +676,31 @@ async function scanPhotosWithAiVision(params: {
       emitProgress();
     };
 
-    try {
-      return await callAiExtractBatch({
-        images: compressed,
-        prefixLetter: params.prefixLetter,
-        initialPrefix: params.initialPrefix,
-        authContext: params.authContext,
-        token,
-        signal: params.signal,
-        onPartialText: handleLivePartial,
-      });
-    } catch (firstErr: unknown) {
-      if (params.signal?.aborted) throw firstErr;
-      const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-      if (isHardAuthError(firstMsg) || !isTransientError(firstMsg)) {
-        throw firstErr;
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await callAiExtractBatch({
+          images: compressed,
+          prefixLetter: params.prefixLetter,
+          initialPrefix: params.initialPrefix,
+          authContext: params.authContext,
+          token,
+          signal: params.signal,
+          onPartialText: handleLivePartial,
+        });
+      } catch (err: unknown) {
+        if (params.signal?.aborted) throw err;
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isHardAuthError(msg) || !isTransientError(msg) || attempt === 2) {
+          throw err;
+        }
+        const delayMs = 250 + Math.round(Math.random() * 350) + attempt * 250;
+        await new Promise((r) => setTimeout(r, delayMs));
+        if (params.signal?.aborted) throw err;
       }
-
-      // Automatic retry on transient 504/502/500/429/network hiccup
-      await new Promise((r) => setTimeout(r, 400));
-      if (params.signal?.aborted) throw firstErr;
-
-      return await callAiExtractBatch({
-        images: compressed,
-        prefixLetter: params.prefixLetter,
-        initialPrefix: params.initialPrefix,
-        authContext: params.authContext,
-        token,
-        signal: params.signal,
-        onPartialText: handleLivePartial,
-      });
     }
+    throw lastErr;
   };
 
   let nextBatchCursor = 0;

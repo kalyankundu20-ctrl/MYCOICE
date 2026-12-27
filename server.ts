@@ -2106,9 +2106,8 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     firstTokenTimeoutMs?: number;
     thinkingLevel?: 'minimal' | 'low';
   }> = [
-    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 4_000, firstTokenTimeoutMs: 2_500, thinkingLevel: 'minimal' },
-    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 4_500, thinkingLevel: 'minimal' },
-    { name: 'gemini-helium', stream: true, timeoutMs: 7_500, firstTokenTimeoutMs: 5_500, thinkingLevel: 'minimal' },
+    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 9_000, firstTokenTimeoutMs: 5_500, thinkingLevel: 'minimal' },
+    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 8_000, thinkingLevel: 'minimal' },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;
@@ -2868,6 +2867,7 @@ async function startServer(): Promise<void> {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`[KK Agency] Live Relay + App server running on http://0.0.0.0:${PORT}`);
+    void fetchGooglePublicCerts().catch(() => {});
   });
 }
 
