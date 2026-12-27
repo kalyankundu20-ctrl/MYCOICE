@@ -261,6 +261,50 @@ export function TicketAiScannerModal({
     return { rows, totalQty };
   }, [outputTsv, activePrefixLetter, bulkItemOverride]);
 
+  // Separate Text vs Photo breakdown so user sees exact Text count, Photo count, and Total
+  const sourceBreakdown = useMemo(() => {
+    const sumRows = (rows: Array<{ prefix: string; number: string; range: string }>) => {
+      let qty = 0;
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        const effPrefix = bulkItemOverride || r.prefix;
+        const calc = computeRowQtyAndRange({
+          id: `brk_${i}`,
+          name: '',
+          item: effPrefix,
+          start: r.number,
+          end: r.range,
+          qtyOverride: '',
+          rangeOverride: '',
+        });
+        qty += calc.qty;
+      }
+      return { rows: rows.length, qty };
+    };
+
+    let carryPrefix = `${activePrefixLetter}5`;
+    let textStats = { rows: 0, qty: 0 };
+    if (rawTextInput.trim().length > 0) {
+      const textRes = extractTicketsToTsv(rawTextInput, {
+        prefixLetter: activePrefixLetter,
+        initialPrefix: carryPrefix,
+      });
+      carryPrefix = textRes.lastPrefix;
+      textStats = sumRows(textRes.rows);
+    }
+
+    let photoStats = { rows: 0, qty: 0 };
+    if (photoTsv.trim().length > 0) {
+      const photoRes = extractTicketsToTsv(photoTsv, {
+        prefixLetter: activePrefixLetter,
+        initialPrefix: carryPrefix,
+      });
+      photoStats = sumRows(photoRes.rows);
+    }
+
+    return { text: textStats, photo: photoStats };
+  }, [rawTextInput, photoTsv, activePrefixLetter, bulkItemOverride]);
+
   const handleApplyBulkItem = (code: string) => {
     AppSounds.tap();
     setErrorMsg(null);
@@ -1342,13 +1386,8 @@ export function TicketAiScannerModal({
           {/* Clean 3-Column Tab-Separated Plaintext Output */}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-2">
-                <span>Clean 3-Column Tab Output</span>
-                {parsedOutput.rows.length > 0 && (
-                  <span className="px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 text-[11px] font-mono-tabular font-extrabold">
-                    {parsedOutput.rows.length} rows · Qty {formatINR(parsedOutput.totalQty)}
-                  </span>
-                )}
+              <div className="text-xs font-black text-slate-900 dark:text-white">
+                Clean 3-Column Tab Output
               </div>
               {elapsedMs !== null && !scanning && (
                 <span className="text-[11px] font-mono-tabular font-bold text-slate-500 dark:text-slate-400">
@@ -1356,6 +1395,37 @@ export function TicketAiScannerModal({
                 </span>
               )}
             </div>
+
+            {(parsedOutput.rows.length > 0 || rawTextInput.trim().length > 0 || photos.length > 0) && (
+              <div className="grid grid-cols-3 gap-1.5">
+                <div className="rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-950/30 px-2.5 py-1.5">
+                  <div className="text-[10px] font-extrabold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">
+                    Text
+                  </div>
+                  <div className="text-[11px] font-mono-tabular font-black text-indigo-950 dark:text-indigo-100 leading-tight mt-0.5">
+                    {sourceBreakdown.text.rows} · Qty {formatINR(sourceBreakdown.text.qty)}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-teal-200 dark:border-teal-500/30 bg-teal-50/80 dark:bg-teal-950/30 px-2.5 py-1.5">
+                  <div className="text-[10px] font-extrabold uppercase tracking-wide text-teal-700 dark:text-teal-300">
+                    Photo{photos.length > 0 ? ` (${photos.length})` : ''}
+                  </div>
+                  <div className="text-[11px] font-mono-tabular font-black text-teal-950 dark:text-teal-100 leading-tight mt-0.5">
+                    {sourceBreakdown.photo.rows} · Qty {formatINR(sourceBreakdown.photo.qty)}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-emerald-300 dark:border-emerald-500/40 bg-emerald-100/90 dark:bg-emerald-500/20 px-2.5 py-1.5">
+                  <div className="text-[10px] font-extrabold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                    Total
+                  </div>
+                  <div className="text-[11px] font-mono-tabular font-black text-emerald-950 dark:text-emerald-100 leading-tight mt-0.5">
+                    {parsedOutput.rows.length} · Qty {formatINR(parsedOutput.totalQty)}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {outputTsv.trim().length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/80 px-2 py-1.5">
