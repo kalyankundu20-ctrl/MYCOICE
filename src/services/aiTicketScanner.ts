@@ -384,30 +384,49 @@ async function callAiExtractBatch(params: {
     token = await user.getIdToken();
   }
 
-  const res = await fetch('/api/ai/extract-tickets', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      agencyId: params.authContext.agencyId,
-      agentId: params.authContext.agentId || '',
-      accessKey: params.authContext.accessKey || '',
-      prefixLetter: params.prefixLetter,
-      initialPrefix: params.initialPrefix,
-      images: params.images,
-    }),
-    signal: params.signal,
-  });
+  const reqController = new AbortController();
+  const onParentAbort = () => reqController.abort();
+  if (params.signal) {
+    if (params.signal.aborted) reqController.abort();
+    else params.signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), 12_000);
+
+  let res: Response;
+  try {
+    res = await fetch('/api/ai/extract-tickets', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        agencyId: params.authContext.agencyId,
+        agentId: params.authContext.agentId || '',
+        accessKey: params.authContext.accessKey || '',
+        prefixLetter: params.prefixLetter,
+        initialPrefix: params.initialPrefix,
+        images: params.images,
+      }),
+      signal: reqController.signal,
+    });
+  } catch (err: unknown) {
+    window.clearTimeout(timeoutTimer);
+    if (params.signal) params.signal.removeEventListener('abort', onParentAbort);
+    if (reqController.signal.aborted && !params.signal?.aborted) {
+      throw new Error('Request timeout (12s)');
+    }
+    throw err;
+  }
 
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
 
-  if (!res.ok) {
-    const json = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(json.error || `AI scan failed (HTTP ${res.status})`);
-  }
+  try {
+    if (!res.ok) {
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(json.error || `AI scan failed (HTTP ${res.status})`);
+    }
 
   if (contentType.includes('application/json')) {
     const json = (await res.json().catch(() => ({}))) as { text?: string };
@@ -448,11 +467,15 @@ async function callAiExtractBatch(params: {
     return accumulated;
   }
 
-  const plainText = await res.text();
-  if (plainText && params.onPartialText) {
-    params.onPartialText(plainText);
+    const plainText = await res.text();
+    if (plainText && params.onPartialText) {
+      params.onPartialText(plainText);
+    }
+    return plainText;
+  } finally {
+    window.clearTimeout(timeoutTimer);
+    if (params.signal) params.signal.removeEventListener('abort', onParentAbort);
   }
-  return plainText;
 }
 
 async function scanPhotosWithLocalOcr(params: {
@@ -582,12 +605,10 @@ async function scanPhotosWithAiVision(params: {
   onProgress?: (progress: PhotoBatchProgress) => void;
 }) {
   const totalPhotos = params.files.length;
-  // Smart adaptive batching:
-  // - 1-3 photos: 1/call (parallel ~1.5-2.5s)
-  // - 4-12 photos: 3/call, max 2 concurrent (2-4 calls total, zero 429 burst!)
-  // - 13-50 photos: 4/call, max 3 concurrent (e.g. 28 photos = only 7 API calls -> ~5-8s total!)
-  const batchSize = totalPhotos <= 3 ? 1 : totalPhotos <= 12 ? 3 : 4;
-  const maxConcurrency = totalPhotos <= 3 ? 3 : totalPhotos <= 12 ? 2 : 3;
+  // Always 1 photo per request with 4 steady concurrent workers (safe under 429 RPM &
+  // finishes 1-4 photos in ~1.5-2.5s while streaming 28-50 photos continuously 1-by-1).
+  const batchSize = 1;
+  const maxConcurrency = 4;
 
   const batches: Array<{ batchIndex: number; startPhotoIdx: number; files: File[] }> = [];
   for (let i = 0; i < totalPhotos; i += batchSize) {
@@ -721,7 +742,7 @@ async function scanPhotosWithAiVision(params: {
     };
 
     let lastErr: unknown = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       try {
         return await callAiExtractBatch({
           images: compressed,
@@ -736,13 +757,13 @@ async function scanPhotosWithAiVision(params: {
         if (params.signal?.aborted) throw err;
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err);
-        if (isHardAuthError(msg) || !isTransientError(msg) || attempt === 2) {
+        if (isHardAuthError(msg) || !isTransientError(msg) || attempt === 1) {
           throw err;
         }
         const isRateLimit = /\b429\b|RESOURCE_EXHAUSTED|quota/i.test(msg);
         const delayMs = isRateLimit
-          ? 1_400 + attempt * 1_600 + Math.round(Math.random() * 600)
-          : 350 + attempt * 400 + Math.round(Math.random() * 350);
+          ? 2_000 + Math.round(Math.random() * 500)
+          : 400 + Math.round(Math.random() * 300);
         await new Promise((r) => setTimeout(r, delayMs));
         if (params.signal?.aborted) throw err;
       }
@@ -751,7 +772,10 @@ async function scanPhotosWithAiVision(params: {
   };
 
   let nextBatchCursor = 0;
-  const worker = async () => {
+  const worker = async (workerIdx: number) => {
+    if (workerIdx > 0) {
+      await new Promise((r) => setTimeout(r, workerIdx * 120));
+    }
     while (nextBatchCursor < totalBatches) {
       if (params.signal?.aborted) return;
       const myIdx = nextBatchCursor++;
@@ -815,7 +839,8 @@ async function scanPhotosWithAiVision(params: {
     }
   };
 
-  await Promise.all(Array.from({ length: Math.min(maxConcurrency, totalBatches) }, () => worker()));
+  const workerCount = Math.min(maxConcurrency, totalBatches);
+  await Promise.all(Array.from({ length: workerCount }, (_, idx) => worker(idx)));
   const finalResult = rebuildOrderedOutput();
   return {
     rows: finalResult.rows,

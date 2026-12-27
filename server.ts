@@ -2097,7 +2097,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   inputBlocks.push({
     type: 'text',
     text: isMulti
-      ? `Extract ALL rows from each Photo 1..${validatedImages.length} in order as raw 3-col TSV (${prefixLetter}5\t53680\t89). Start each photo with a single line ===PHOTO N=== (===PHOTO 1===, ===PHOTO 2===, ...). Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (15, 10).`
+      ? `Extract ALL rows from each Photo 1..${validatedImages.length} in order as raw 3-col TSV (${prefixLetter}5\t53680\t89). Start each photo with ===PHOTO N===. Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (15, 10).`
       : `Extract ALL rows top-to-bottom as raw 3-col TSV (${prefixLetter}5\t53680\t89). Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (15, 10).`,
   });
 
@@ -2109,8 +2109,8 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     firstTokenTimeoutMs?: number;
     thinkingLevel?: 'minimal' | 'low';
   }> = [
-    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: isMulti ? 16_000 : 9_000, firstTokenTimeoutMs: isMulti ? 8_000 : 5_500, thinkingLevel: 'minimal' },
-    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: isMulti ? 14_000 : 8_000, thinkingLevel: 'minimal' },
+    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: isMulti ? 12_000 : 8_500, firstTokenTimeoutMs: isMulti ? 7_000 : 5_000, thinkingLevel: 'minimal' },
+    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 6_500, thinkingLevel: 'minimal' },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;
@@ -2177,7 +2177,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
 
   for (const plan of modelPlan) {
     const generationConfig = {
-      max_output_tokens: 4096,
+      max_output_tokens: isMulti ? 2048 : 1024,
       ...(plan.thinkingLevel ? { thinking_level: plan.thinkingLevel } : {}),
     };
     {
