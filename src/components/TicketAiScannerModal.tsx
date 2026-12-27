@@ -44,6 +44,15 @@ interface QueuedPhoto {
   file: File;
   previewUrl: string;
   hasData?: boolean;
+  failed?: boolean;
+  extractedTsv?: string;
+}
+
+function combinePhotoTsvs(list: QueuedPhoto[]): string {
+  return list
+    .map((p) => (p.extractedTsv || '').trim())
+    .filter(Boolean)
+    .join('\n');
 }
 
 interface TicketAiScannerModalProps {
@@ -251,14 +260,21 @@ export function TicketAiScannerModal({
     setOutputTsv(computeBaseTsv(rawTextInput, photoTsv));
   };
 
+  const failedPhotos = useMemo(
+    () => photos.filter((p) => p.failed === true || p.hasData !== true),
+    [photos]
+  );
+
   const runPhotoScan = useCallback(
-    async (targetPhotos: QueuedPhoto[]) => {
+    async (targetPhotos: QueuedPhoto[], basePhotosSnapshot?: QueuedPhoto[]) => {
+      const currentList = basePhotosSnapshot ?? photosRef.current;
       if (targetPhotos.length === 0) {
-        setPhotoTsv('');
+        setPhotoTsv(combinePhotoTsvs(currentList));
         return;
       }
-      const targetFiles = targetPhotos.map((p) => p.file);
-      const scannedIds = targetPhotos.slice(0, MAX_SCANNER_PHOTOS).map((p) => p.id);
+      const cappedTargets = targetPhotos.slice(0, MAX_SCANNER_PHOTOS);
+      const targetFiles = cappedTargets.map((p) => p.file);
+      const scannedIds = cappedTargets.map((p) => p.id);
 
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -271,21 +287,47 @@ export function TicketAiScannerModal({
         completedPhotos: 0,
         totalPhotos: scannedIds.length,
         completedBatches: 0,
-        totalBatches: 1,
+        totalBatches: scannedIds.length,
         rowsSoFar: [],
         tsvSoFar: '',
         failedBatches: 0,
       });
 
-      const applyPhotoHasData = (flags?: boolean[]) => {
-        if (!flags || flags.length === 0) return;
-        const mapById = new Map<string, boolean>();
-        for (let i = 0; i < scannedIds.length && i < flags.length; i++) {
-          mapById.set(scannedIds[i], Boolean(flags[i]));
+      const applyScanSnapshot = (
+        hasDataFlags?: boolean[],
+        failedFlags?: boolean[],
+        perPhotoTsvs?: string[],
+        isFinal = false
+      ): QueuedPhoto[] => {
+        const idxById = new Map<string, number>();
+        for (let i = 0; i < scannedIds.length; i++) {
+          idxById.set(scannedIds[i], i);
         }
-        setPhotos((prev) =>
-          prev.map((p) => (mapById.has(p.id) ? { ...p, hasData: mapById.get(p.id) } : p))
-        );
+        const sourceList = photosRef.current.length > 0 ? photosRef.current : currentList;
+        const updatedList = sourceList.map((p) => {
+          const idx = idxById.get(p.id);
+          if (idx === undefined) return p;
+          const nextTsv =
+            perPhotoTsvs && idx < perPhotoTsvs.length ? perPhotoTsvs[idx] : p.extractedTsv;
+          const nextFailed =
+            failedFlags && idx < failedFlags.length ? Boolean(failedFlags[idx]) : p.failed;
+          const nextHasData =
+            hasDataFlags && idx < hasDataFlags.length
+              ? Boolean(hasDataFlags[idx])
+              : isFinal
+                ? Boolean((nextTsv || '').trim())
+                : p.hasData;
+          return {
+            ...p,
+            extractedTsv: nextTsv,
+            failed: nextFailed,
+            hasData: nextHasData,
+          };
+        });
+        photosRef.current = updatedList;
+        setPhotos(updatedList);
+        setPhotoTsv(combinePhotoTsvs(updatedList));
+        return updatedList;
       };
 
       const startedAt = performance.now();
@@ -298,35 +340,55 @@ export function TicketAiScannerModal({
           signal: controller.signal,
           onProgress: (prog) => {
             setProgress(prog);
-            if (prog.tsvSoFar) {
-              setPhotoTsv(prog.tsvSoFar);
-            }
-            if (prog.photoHasData) {
-              applyPhotoHasData(prog.photoHasData);
+            if (prog.photoTsvs || prog.photoHasData || prog.photoFailed) {
+              applyScanSnapshot(prog.photoHasData, prog.photoFailed, prog.photoTsvs, false);
             }
           },
         });
 
         if (controller.signal.aborted) return;
 
-        applyPhotoHasData(result.photoHasData);
-        setPhotoTsv(result.tsv);
+        const updatedAll = applyScanSnapshot(
+          result.photoHasData,
+          result.photoFailed,
+          result.photoTsvs,
+          true
+        );
         setElapsedMs(Math.max(1, Math.round(performance.now() - startedAt)));
 
-        if (result.errors.length > 0) {
+        const failedNumbers: string[] = [];
+        const zeroRowNumbers: string[] = [];
+        updatedAll.forEach((p, i) => {
+          if (p.failed === true) failedNumbers.push(`#${i + 1}`);
+          else if (p.hasData === false) zeroRowNumbers.push(`#${i + 1}`);
+        });
+
+        const totalCombinedTsv = combinePhotoTsvs(updatedAll);
+        if (failedNumbers.length > 0) {
+          const detail = result.errors[0] ? ` (${result.errors[0]})` : '';
           setErrorMsg(
-            result.rows.length > 0
-              ? `Kuch photo batch fail hue (${result.failedBatches}): ${result.errors[0]}`
-              : result.errors[0]
+            `${failedNumbers.length} photo fail hue (${failedNumbers.join(', ')})${detail} — sirf fail photo dobara scan karne ke liye "Re-Scan Failed" dabayein.`
           );
-        } else if (result.rows.length === 0) {
+        } else if (!totalCombinedTsv.trim()) {
           setErrorMsg('Photo me koi 5-digit ticket number nahi mila.');
+        } else if (zeroRowNumbers.length > 0 && result.rows.length === 0) {
+          setErrorMsg(
+            `Photo ${zeroRowNumbers.join(', ')} me koi 5-digit ticket number nahi mila.`
+          );
         } else {
+          setErrorMsg(null);
           AppSounds.success();
         }
       } catch (err: unknown) {
         if (controller.signal.aborted) return;
         const msg = err instanceof Error ? err.message : 'Photo scan failed.';
+        // Mark targeted photos as failed so user can immediately retry just those
+        const targetIdSet = new Set(scannedIds);
+        const marked = photosRef.current.map((p) =>
+          targetIdSet.has(p.id) ? { ...p, failed: true, hasData: false } : p
+        );
+        photosRef.current = marked;
+        setPhotos(marked);
         setErrorMsg(msg);
       } finally {
         if (!controller.signal.aborted) {
@@ -355,9 +417,12 @@ export function TicketAiScannerModal({
         id: `${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
         file,
         previewUrl: URL.createObjectURL(file),
+        failed: false,
+        extractedTsv: '',
       }));
 
       const combined = [...photosRef.current, ...nextQueued];
+      photosRef.current = combined;
       setPhotos(combined);
       setErrorMsg(
         imageFiles.length > remainingSlots
@@ -366,7 +431,8 @@ export function TicketAiScannerModal({
       );
 
       if (autoScan) {
-        void runPhotoScan(combined);
+        // Scan ONLY the newly added photos without re-scanning already succeeded photos
+        void runPhotoScan(nextQueued, combined);
       }
     },
     [runPhotoScan]
@@ -388,13 +454,17 @@ export function TicketAiScannerModal({
     const nextPhotos = photosRef.current.filter((p) => p.id !== photoId);
     const target = photosRef.current.find((p) => p.id === photoId);
     if (target) URL.revokeObjectURL(target.previewUrl);
+    photosRef.current = nextPhotos;
     setPhotos(nextPhotos);
     if (nextPhotos.length === 0) {
       setPhotoTsv('');
       setProgress(null);
       setErrorMsg(null);
     } else {
-      void runPhotoScan(nextPhotos);
+      setPhotoTsv(combinePhotoTsvs(nextPhotos));
+      if (!nextPhotos.some((p) => p.failed === true)) {
+        setErrorMsg(null);
+      }
     }
   };
 
@@ -691,12 +761,13 @@ export function TicketAiScannerModal({
     setScanning(false);
     const remainingFailedPhotos: QueuedPhoto[] = [];
     for (const p of photosRef.current) {
-      if (p.hasData === false) {
+      if (p.failed === true || p.hasData === false) {
         remainingFailedPhotos.push(p);
       } else {
         URL.revokeObjectURL(p.previewUrl);
       }
     }
+    photosRef.current = remainingFailedPhotos;
     setPhotos(remainingFailedPhotos);
     setRawTextInput('');
     setPhotoTsv('');
@@ -768,7 +839,21 @@ export function TicketAiScannerModal({
                 <span>Paste Text / Photo</span>
               </button>
 
-              {photos.length > 0 && !scanning && (
+              {photos.length > 0 && !scanning && failedPhotos.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    void runPhotoScan(failedPhotos);
+                  }}
+                  className="h-8 inline-flex items-center gap-1 px-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer shadow-xs"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Re-Scan Failed ({failedPhotos.length})</span>
+                </button>
+              )}
+
+              {photos.length > 0 && !scanning && failedPhotos.length === 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -850,31 +935,43 @@ export function TicketAiScannerModal({
           {/* Attached Photos Strip (Sequence #1..#50) */}
           {photos.length > 0 && (
             <div className="flex gap-2 overflow-x-auto pb-1">
-              {photos.map((p, idx) => (
-                <div
-                  key={p.id}
-                  className="relative w-14 h-16 shrink-0 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800"
-                >
-                  <img
-                    src={p.previewUrl}
-                    alt={`Photo ${idx + 1}`}
-                    className="w-full h-full object-cover"
-                  />
-                  <span className="absolute top-0.5 left-0.5 px-1 rounded bg-slate-950/75 text-white text-[9px] font-black font-mono-tabular">
-                    #{idx + 1}
-                  </span>
-                  {!scanning && (
-                    <button
-                      type="button"
-                      onClick={() => handleRemovePhoto(p.id)}
-                      className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-rose-600 text-white flex items-center justify-center cursor-pointer"
-                      aria-label={`Remove photo ${idx + 1}`}
-                    >
-                      <X className="w-2.5 h-2.5" />
-                    </button>
-                  )}
-                </div>
-              ))}
+              {photos.map((p, idx) => {
+                const isFail = !scanning && (p.failed === true || p.hasData !== true);
+                return (
+                  <div
+                    key={p.id}
+                    className={`relative w-14 h-16 shrink-0 rounded-xl overflow-hidden border bg-slate-100 dark:bg-slate-800 ${
+                      isFail
+                        ? 'border-rose-500 ring-2 ring-rose-500/60'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    <img
+                      src={p.previewUrl}
+                      alt={`Photo ${idx + 1}`}
+                      className="w-full h-full object-cover"
+                    />
+                    <span className="absolute top-0.5 left-0.5 px-1 rounded bg-slate-950/75 text-white text-[9px] font-black font-mono-tabular">
+                      #{idx + 1}
+                    </span>
+                    {isFail && !scanning && (
+                      <span className="absolute inset-x-0 bottom-0 bg-rose-600/95 text-white text-[8px] font-black text-center leading-3.5 tracking-wide">
+                        FAIL
+                      </span>
+                    )}
+                    {!scanning && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemovePhoto(p.id)}
+                        className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-rose-600 text-white flex items-center justify-center cursor-pointer"
+                        aria-label={`Remove photo ${idx + 1}`}
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -886,13 +983,10 @@ export function TicketAiScannerModal({
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>
                     Scanning {progress.completedPhotos}/{progress.totalPhotos} photos
-                    {progress.totalBatches > 1
-                      ? ` (Batch ${progress.completedBatches}/${progress.totalBatches})`
-                      : ''}
                   </span>
                 </span>
                 <span className="font-mono-tabular">
-                  {progress.rowsSoFar.length} rows ready
+                  {parsedOutput.rows.length} rows ready
                 </span>
               </div>
               <div className="h-1.5 w-full rounded-full bg-indigo-200/70 dark:bg-slate-800 overflow-hidden">
@@ -912,9 +1006,24 @@ export function TicketAiScannerModal({
           )}
 
           {errorMsg && (
-            <div className="flex items-start gap-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/40 px-3 py-2 text-xs font-bold text-rose-800 dark:text-rose-200">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/40 px-3 py-2 text-xs font-bold text-rose-800 dark:text-rose-200">
+              <div className="flex items-start gap-2 flex-1 min-w-0">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{errorMsg}</span>
+              </div>
+              {failedPhotos.length > 0 && !scanning && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    AppSounds.tap();
+                    void runPhotoScan(failedPhotos);
+                  }}
+                  className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Re-Scan Failed ({failedPhotos.length})</span>
+                </button>
+              )}
             </div>
           )}
 

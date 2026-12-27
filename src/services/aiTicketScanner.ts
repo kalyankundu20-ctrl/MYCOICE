@@ -24,6 +24,8 @@ export interface PhotoBatchProgress {
   tsvSoFar: string;
   failedBatches: number;
   photoHasData?: boolean[];
+  photoFailed?: boolean[];
+  photoTsvs?: string[];
 }
 
 export const MAX_SCANNER_PHOTOS = 50;
@@ -464,7 +466,9 @@ async function scanPhotosWithLocalOcr(params: {
   const totalPhotos = params.files.length;
   const poolSize = getTargetPoolSize(totalPhotos);
   const photoTexts: Array<string | null> = new Array(totalPhotos).fill(null);
+  const photoTsvs: string[] = new Array(totalPhotos).fill('');
   const photoHasData: boolean[] = new Array(totalPhotos).fill(false);
+  const photoFailed: boolean[] = new Array(totalPhotos).fill(false);
   const errors: string[] = [];
   let failedPhotos = 0;
   let completedPhotos = 0;
@@ -504,6 +508,7 @@ async function scanPhotosWithLocalOcr(params: {
         });
 
         let foundRows = check1.rows.length;
+        let finalPhotoTsv = check1.tsv;
 
         // Second-pass fallback with SINGLE_BLOCK if AUTO missed rows
         if (foundRows === 0) {
@@ -518,15 +523,20 @@ async function scanPhotosWithLocalOcr(params: {
           if (check2.rows.length > 0) {
             repairedText = repaired2;
             foundRows = check2.rows.length;
+            finalPhotoTsv = check2.tsv;
           }
         }
 
         photoTexts[photoIdx] = repairedText;
+        photoTsvs[photoIdx] = finalPhotoTsv;
         photoHasData[photoIdx] = foundRows > 0;
+        photoFailed[photoIdx] = false;
       } catch (err: unknown) {
         if (params.signal?.aborted) return;
         failedPhotos++;
+        photoTsvs[photoIdx] = '';
         photoHasData[photoIdx] = false;
+        photoFailed[photoIdx] = true;
         const msg = err instanceof Error ? err.message : 'OCR failed';
         errors.push(`Photo #${photoIdx + 1}: ${msg}`);
       } finally {
@@ -542,6 +552,8 @@ async function scanPhotosWithLocalOcr(params: {
             tsvSoFar: merged.tsv,
             failedBatches: failedPhotos,
             photoHasData: [...photoHasData],
+            photoFailed: [...photoFailed],
+            photoTsvs: [...photoTsvs],
           });
         }
       }
@@ -557,6 +569,8 @@ async function scanPhotosWithLocalOcr(params: {
     failedBatches: failedPhotos,
     errors,
     photoHasData,
+    photoFailed,
+    photoTsvs,
   };
 }
 
@@ -569,7 +583,9 @@ async function scanPhotosWithAiVision(params: {
   onProgress?: (progress: PhotoBatchProgress) => void;
 }) {
   const totalPhotos = params.files.length;
-  const batchSize = totalPhotos <= 6 ? 1 : totalPhotos <= 18 ? 2 : 3;
+  // Always 1 photo per request (up to 6 concurrent) for fastest per-photo speed, fewer timeouts,
+  // and exact per-photo TSV + failed-photo tracking so only failed photos need re-scanning.
+  const batchSize = 1;
   const maxConcurrency = 6;
 
   const batches: Array<{ batchIndex: number; startPhotoIdx: number; files: File[] }> = [];
@@ -583,8 +599,10 @@ async function scanPhotosWithAiVision(params: {
 
   const totalBatches = batches.length;
   const batchRawTexts: Array<string | null> = new Array(totalBatches).fill(null);
+  const photoTsvs: string[] = new Array(totalPhotos).fill('');
   const batchDoneCounts: number[] = new Array(totalBatches).fill(0);
   const photoHasData: boolean[] = new Array(totalPhotos).fill(false);
+  const photoFailed: boolean[] = new Array(totalPhotos).fill(false);
   const errors: string[] = [];
   let failedBatches = 0;
   let completedBatches = 0;
@@ -592,14 +610,20 @@ async function scanPhotosWithAiVision(params: {
   const markBatchPhotoHasData = (batchIdx: number, rawText: string) => {
     const b = batches[batchIdx];
     if (!b) return;
-    const hasRows =
-      rawText.trim().length > 0 &&
-      extractTicketsToTsv(rawText, {
-        prefixLetter: params.prefixLetter,
-        initialPrefix: params.initialPrefix,
-      }).rows.length > 0;
+    const parsed = rawText.trim().length > 0
+      ? extractTicketsToTsv(rawText, {
+          prefixLetter: params.prefixLetter,
+          initialPrefix: params.initialPrefix,
+        })
+      : { rows: [], tsv: '' };
+    const hasRows = parsed.rows.length > 0;
     for (let k = 0; k < b.files.length; k++) {
-      photoHasData[b.startPhotoIdx + k] = hasRows;
+      const pIdx = b.startPhotoIdx + k;
+      photoHasData[pIdx] = hasRows;
+      photoTsvs[pIdx] = k === 0 ? parsed.tsv : '';
+      if (hasRows) {
+        photoFailed[pIdx] = false;
+      }
     }
   };
 
@@ -626,6 +650,8 @@ async function scanPhotosWithAiVision(params: {
       tsvSoFar: merged.tsv,
       failedBatches,
       photoHasData: [...photoHasData],
+      photoFailed: [...photoFailed],
+      photoTsvs: [...photoTsvs],
     });
   };
 
@@ -672,38 +698,15 @@ async function scanPhotosWithAiVision(params: {
       await new Promise((r) => setTimeout(r, 400));
       if (params.signal?.aborted) throw firstErr;
 
-      if (compressed.length === 1) {
-        return await callAiExtractBatch({
-          images: compressed,
-          prefixLetter: params.prefixLetter,
-          initialPrefix: params.initialPrefix,
-          authContext: params.authContext,
-          token,
-          signal: params.signal,
-          onPartialText: handleLivePartial,
-        });
-      }
-
-      // Split multi-photo batch into 1-photo retries so each finishes super fast
-      const parts: string[] = [];
-      for (const singleImg of compressed) {
-        if (params.signal?.aborted) break;
-        const singleText = await callAiExtractBatch({
-          images: [singleImg],
-          prefixLetter: params.prefixLetter,
-          initialPrefix: params.initialPrefix,
-          authContext: params.authContext,
-          token,
-          signal: params.signal,
-          onPartialText: (p) => {
-            batchRawTexts[batchIdx] = [...parts, p].join('\n');
-            markBatchPhotoHasData(batchIdx, batchRawTexts[batchIdx] || '');
-            emitProgress();
-          },
-        });
-        if (singleText.trim()) parts.push(singleText.trim());
-      }
-      return parts.join('\n');
+      return await callAiExtractBatch({
+        images: compressed,
+        prefixLetter: params.prefixLetter,
+        initialPrefix: params.initialPrefix,
+        authContext: params.authContext,
+        token,
+        signal: params.signal,
+        onPartialText: handleLivePartial,
+      });
     }
   };
 
@@ -717,11 +720,14 @@ async function scanPhotosWithAiVision(params: {
         const rawText = await extractBatchWithRetry(myIdx, batch.files);
         batchRawTexts[myIdx] = rawText;
         markBatchPhotoHasData(myIdx, rawText);
+        for (let k = 0; k < batch.files.length; k++) {
+          photoFailed[batch.startPhotoIdx + k] = false;
+        }
       } catch (err: unknown) {
         if (params.signal?.aborted) return;
-        const msg = err instanceof Error ? err.message : 'AI batch failed';
+        const msg = err instanceof Error ? err.message : 'AI photo scan failed';
 
-        // Per-batch local OCR safety net if AI timed out / failed on typed screenshots
+        // Per-photo local OCR safety net if AI timed out / failed on typed screenshots
         let rescuedByLocal = false;
         if (isTransientError(msg) || isHardAuthError(msg)) {
           try {
@@ -734,7 +740,10 @@ async function scanPhotosWithAiVision(params: {
             if (localFallback.rows.length > 0 && localFallback.tsv.trim()) {
               batchRawTexts[myIdx] = localFallback.tsv;
               for (let k = 0; k < batch.files.length; k++) {
-                photoHasData[batch.startPhotoIdx + k] = Boolean(localFallback.photoHasData[k]);
+                const pIdx = batch.startPhotoIdx + k;
+                photoHasData[pIdx] = Boolean(localFallback.photoHasData[k]);
+                photoTsvs[pIdx] = localFallback.photoTsvs[k] || '';
+                photoFailed[pIdx] = false;
               }
               rescuedByLocal = true;
             }
@@ -745,7 +754,13 @@ async function scanPhotosWithAiVision(params: {
 
         if (!rescuedByLocal) {
           failedBatches++;
-          errors.push(`Batch ${myIdx + 1}: ${msg}`);
+          for (let k = 0; k < batch.files.length; k++) {
+            const pIdx = batch.startPhotoIdx + k;
+            photoFailed[pIdx] = true;
+            photoHasData[pIdx] = false;
+            photoTsvs[pIdx] = '';
+          }
+          errors.push(`Photo #${batch.startPhotoIdx + 1}: ${msg}`);
         }
       } finally {
         batchDoneCounts[myIdx] = batch.files.length;
@@ -763,6 +778,8 @@ async function scanPhotosWithAiVision(params: {
     failedBatches,
     errors,
     photoHasData,
+    photoFailed,
+    photoTsvs,
   };
 }
 
@@ -783,10 +800,20 @@ export async function scanPhotosInSequence(params: {
   failedBatches: number;
   errors: string[];
   photoHasData: boolean[];
+  photoFailed: boolean[];
+  photoTsvs: string[];
 }> {
   const limitedFiles = params.files.slice(0, MAX_SCANNER_PHOTOS);
   if (limitedFiles.length === 0) {
-    return { rows: [], tsv: '', failedBatches: 0, errors: [], photoHasData: [] };
+    return {
+      rows: [],
+      tsv: '',
+      failedBatches: 0,
+      errors: [],
+      photoHasData: [],
+      photoFailed: [],
+      photoTsvs: [],
+    };
   }
   const initialPrefix = params.initialPrefix || `${params.prefixLetter}5`;
 
