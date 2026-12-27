@@ -2093,9 +2093,12 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
       data: validatedImages[i].data,
     });
   }
+  const isMulti = validatedImages.length > 1;
   inputBlocks.push({
     type: 'text',
-    text: `Extract ALL rows top-to-bottom as raw 3-col TSV (${prefixLetter}5\t53680\t89). Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (15, 10).`,
+    text: isMulti
+      ? `Extract ALL rows from each Photo 1..${validatedImages.length} in order as raw 3-col TSV (${prefixLetter}5\t53680\t89). Start each photo with a single line ===PHOTO N=== (===PHOTO 1===, ===PHOTO 2===, ...). Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (15, 10).`
+      : `Extract ALL rows top-to-bottom as raw 3-col TSV (${prefixLetter}5\t53680\t89). Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (15, 10).`,
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
@@ -2106,8 +2109,8 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     firstTokenTimeoutMs?: number;
     thinkingLevel?: 'minimal' | 'low';
   }> = [
-    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 9_000, firstTokenTimeoutMs: 5_500, thinkingLevel: 'minimal' },
-    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 8_000, thinkingLevel: 'minimal' },
+    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: isMulti ? 16_000 : 9_000, firstTokenTimeoutMs: isMulti ? 8_000 : 5_500, thinkingLevel: 'minimal' },
+    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: isMulti ? 14_000 : 8_000, thinkingLevel: 'minimal' },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;
@@ -2174,7 +2177,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
 
   for (const plan of modelPlan) {
     const generationConfig = {
-      max_output_tokens: 768,
+      max_output_tokens: 4096,
       ...(plan.thinkingLevel ? { thinking_level: plan.thinkingLevel } : {}),
     };
     {
@@ -2277,7 +2280,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
         lastError = err;
         const errMsg = err instanceof Error ? err.message : '';
         lastStatus = /MODEL_TIMEOUT/i.test(errMsg) ? 504 : getHttpStatusFromGenAiError(err);
-        if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
+        if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403 || lastStatus === 429) {
           break;
         }
         continue;

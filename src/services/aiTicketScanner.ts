@@ -582,10 +582,12 @@ async function scanPhotosWithAiVision(params: {
   onProgress?: (progress: PhotoBatchProgress) => void;
 }) {
   const totalPhotos = params.files.length;
-  // Always 1 photo per request (up to 16 concurrent over HTTP/2) so 1-2 photos finish
-  // in ~1.5-2.5s and 30-50 photos finish in just 2-4 waves instead of 7+ waves.
-  const batchSize = 1;
-  const maxConcurrency = 16;
+  // Smart adaptive batching:
+  // - 1-3 photos: 1/call (parallel ~1.5-2.5s)
+  // - 4-12 photos: 3/call, max 2 concurrent (2-4 calls total, zero 429 burst!)
+  // - 13-50 photos: 4/call, max 3 concurrent (e.g. 28 photos = only 7 API calls -> ~5-8s total!)
+  const batchSize = totalPhotos <= 3 ? 1 : totalPhotos <= 12 ? 3 : 4;
+  const maxConcurrency = totalPhotos <= 3 ? 3 : totalPhotos <= 12 ? 2 : 3;
 
   const batches: Array<{ batchIndex: number; startPhotoIdx: number; files: File[] }> = [];
   for (let i = 0; i < totalPhotos; i += batchSize) {
@@ -606,9 +608,51 @@ async function scanPhotosWithAiVision(params: {
   let failedBatches = 0;
   let completedBatches = 0;
 
-  const markBatchPhotoHasData = (batchIdx: number, rawText: string) => {
+  const splitBatchRawByPhoto = (rawText: string, expectedCount: number): string[] | null => {
+    if (expectedCount <= 1) return [rawText];
+    const markerRegex =
+      /^[ \t]*(?:\*\*|#+[ \t]*)?(?:={2,}[ \t]*PHOTO[ \t]*(\d+)[ \t]*={2,}|PHOTO[ \t]*(\d+)[ \t]*:?)[ \t]*(?:\*\*)?[ \t]*$/gim;
+    const matches: Array<{ idx: number; end: number; num: number }> = [];
+    let m: RegExpExecArray | null;
+    while ((m = markerRegex.exec(rawText)) !== null) {
+      const num = parseInt(m[1] || m[2], 10);
+      if (num >= 1 && num <= expectedCount) {
+        matches.push({ idx: m.index, end: m.index + m[0].length, num });
+      }
+    }
+    if (matches.length === 0) return null;
+    const sections = new Array<string>(expectedCount).fill('');
+    for (let i = 0; i < matches.length; i++) {
+      const cur = matches[i];
+      const nextStart = i + 1 < matches.length ? matches[i + 1].idx : rawText.length;
+      const body = rawText.slice(cur.end, nextStart).trim();
+      sections[cur.num - 1] = sections[cur.num - 1] ? `${sections[cur.num - 1]}\n${body}` : body;
+    }
+    return sections;
+  };
+
+  const markBatchPhotoHasData = (batchIdx: number, rawText: string, isFinal = false) => {
     const b = batches[batchIdx];
     if (!b) return;
+    const sections = splitBatchRawByPhoto(rawText, b.files.length);
+    if (sections) {
+      for (let k = 0; k < b.files.length; k++) {
+        const pIdx = b.startPhotoIdx + k;
+        const sec = sections[k] || '';
+        const parsed = sec.trim().length > 0
+          ? extractTicketsToTsv(sec, {
+              prefixLetter: params.prefixLetter,
+              initialPrefix: params.initialPrefix,
+            })
+          : { rows: [], tsv: '' };
+        const hasRows = parsed.rows.length > 0;
+        photoHasData[pIdx] = hasRows;
+        photoTsvs[pIdx] = parsed.tsv;
+        if (hasRows) photoFailed[pIdx] = false;
+      }
+      return;
+    }
+
     const parsed = rawText.trim().length > 0
       ? extractTicketsToTsv(rawText, {
           prefixLetter: params.prefixLetter,
@@ -618,7 +662,7 @@ async function scanPhotosWithAiVision(params: {
     const hasRows = parsed.rows.length > 0;
     for (let k = 0; k < b.files.length; k++) {
       const pIdx = b.startPhotoIdx + k;
-      photoHasData[pIdx] = hasRows;
+      photoHasData[pIdx] = isFinal ? hasRows : hasRows && k === 0;
       photoTsvs[pIdx] = k === 0 ? parsed.tsv : '';
       if (hasRows) {
         photoFailed[pIdx] = false;
@@ -655,7 +699,7 @@ async function scanPhotosWithAiVision(params: {
   };
 
   const isTransientError = (msg: string) =>
-    /\b(504|502|503|500|429|408)\b|timeout|network|failed to fetch|load failed/i.test(msg);
+    /\b(504|502|503|500|429|408)\b|timeout|network|failed to fetch|load failed|RESOURCE_EXHAUSTED|quota/i.test(msg);
 
   const isHardAuthError = (msg: string) =>
     /\b(401|402|403|405)\b|billing|credits|API key|UNAUTHENTICATED|ADMIN_ONLY/i.test(msg);
@@ -672,7 +716,7 @@ async function scanPhotosWithAiVision(params: {
 
     const handleLivePartial = (partial: string) => {
       batchRawTexts[batchIdx] = partial;
-      markBatchPhotoHasData(batchIdx, partial);
+      markBatchPhotoHasData(batchIdx, partial, false);
       emitProgress();
     };
 
@@ -695,7 +739,10 @@ async function scanPhotosWithAiVision(params: {
         if (isHardAuthError(msg) || !isTransientError(msg) || attempt === 2) {
           throw err;
         }
-        const delayMs = 250 + Math.round(Math.random() * 350) + attempt * 250;
+        const isRateLimit = /\b429\b|RESOURCE_EXHAUSTED|quota/i.test(msg);
+        const delayMs = isRateLimit
+          ? 1_400 + attempt * 1_600 + Math.round(Math.random() * 600)
+          : 350 + attempt * 400 + Math.round(Math.random() * 350);
         await new Promise((r) => setTimeout(r, delayMs));
         if (params.signal?.aborted) throw err;
       }
@@ -712,7 +759,7 @@ async function scanPhotosWithAiVision(params: {
       try {
         const rawText = await extractBatchWithRetry(myIdx, batch.files);
         batchRawTexts[myIdx] = rawText;
-        markBatchPhotoHasData(myIdx, rawText);
+        markBatchPhotoHasData(myIdx, rawText, true);
         for (let k = 0; k < batch.files.length; k++) {
           photoFailed[batch.startPhotoIdx + k] = false;
         }
@@ -720,9 +767,10 @@ async function scanPhotosWithAiVision(params: {
         if (params.signal?.aborted) return;
         const msg = err instanceof Error ? err.message : 'AI photo scan failed';
 
-        // Per-photo local OCR safety net if AI timed out / failed on typed screenshots
+        // Only fall back to Tesseract local OCR when AI service is unconfigured/unpaid (401/402/403),
+        // NEVER on 429/timeout (which would freeze the phone running WASM OCR on 20+ handwritten slips!).
         let rescuedByLocal = false;
-        if (isTransientError(msg) || isHardAuthError(msg)) {
+        if (isHardAuthError(msg)) {
           try {
             const localFallback = await scanPhotosWithLocalOcr({
               files: batch.files,
@@ -753,7 +801,11 @@ async function scanPhotosWithAiVision(params: {
             photoHasData[pIdx] = false;
             photoTsvs[pIdx] = '';
           }
-          errors.push(`Photo #${batch.startPhotoIdx + 1}: ${msg}`);
+          const rangeLabel =
+            batch.files.length === 1
+              ? `Photo #${batch.startPhotoIdx + 1}`
+              : `Photos #${batch.startPhotoIdx + 1}-${batch.startPhotoIdx + batch.files.length}`;
+          errors.push(`${rangeLabel}: ${msg}`);
         }
       } finally {
         batchDoneCounts[myIdx] = batch.files.length;
