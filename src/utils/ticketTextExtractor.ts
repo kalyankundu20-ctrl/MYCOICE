@@ -333,9 +333,16 @@ function parseTicketLine(
     }
     if (cols.length >= 2) {
       const c0 = cols[0].replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-      const c1 = cols[1].replace(/\D/g, '');
+      let c1 = cols[1].replace(/\D/g, '');
       const c2 = (cols[2] || '').replace(/\D/g, '');
       const pMatch = c0.match(/^[A-Z]*(\d{1,3})$/);
+      if (pMatch) {
+        const mult = parseInt(pMatch[1], 10);
+        // Recover glued multiplier + cursive "=" misread as "2" (e.g. "5=51510" -> "D5\t5251510\t")
+        if (VALID_MULTIPLIERS.has(mult) && c1.length === String(mult).length + 6 && c1.startsWith(`${mult}2`)) {
+          c1 = c1.slice(String(mult).length + 1);
+        }
+      }
       if (pMatch && /^\d{5}$/.test(c1)) {
         const mult = parseInt(pMatch[1], 10);
         const normPrefix = VALID_MULTIPLIERS.has(mult) ? `${prefixLetter}${mult}` : currentPrefix;

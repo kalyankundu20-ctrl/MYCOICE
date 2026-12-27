@@ -333,23 +333,26 @@ async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/
       srcCropH = safeOrigH;
     }
 
-    // Single direct drawImage from full-res cropped paper region to sharp 1024px JPEG (crisp crossed-7/0 digits + fast upload)
+    // Single direct drawImage from full-res cropped paper region to sharp 1024px JPEG with
+    // a small white border margin so lines flush against the very top/bottom edge (e.g. first row)
+    // are never overlooked or split across vision patch boundaries.
     const MAX_OUT_DIM = 1024;
+    const EDGE_PAD = 16;
     const outScale = Math.min(1, MAX_OUT_DIM / Math.max(safeOrigW, srcCropH));
     const outW = Math.max(1, Math.round(safeOrigW * outScale));
     const outH = Math.max(1, Math.round(srcCropH * outScale));
 
     const outCanvas = document.createElement('canvas');
-    outCanvas.width = outW;
-    outCanvas.height = outH;
+    outCanvas.width = outW + EDGE_PAD * 2;
+    outCanvas.height = outH + EDGE_PAD * 2;
     const outCtx = outCanvas.getContext('2d');
     if (!outCtx) throw new Error('Browser canvas unavailable.');
 
     outCtx.fillStyle = '#ffffff';
-    outCtx.fillRect(0, 0, outW, outH);
+    outCtx.fillRect(0, 0, outCanvas.width, outCanvas.height);
     outCtx.imageSmoothingEnabled = true;
     outCtx.imageSmoothingQuality = 'high';
-    outCtx.drawImage(source, 0, srcCropY, safeOrigW, srcCropH, 0, 0, outW, outH);
+    outCtx.drawImage(source, 0, srcCropY, safeOrigW, srcCropH, EDGE_PAD, EDGE_PAD, outW, outH);
 
     const dataUrl = outCanvas.toDataURL('image/jpeg', 0.8);
     const commaIdx = dataUrl.indexOf(',');
