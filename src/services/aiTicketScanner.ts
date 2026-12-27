@@ -340,10 +340,10 @@ async function compressPhotoForAiVision(
       }
     }
 
-    // Keep final canvas <= 768px (exact Gemini Vision 1-tile boundary = 258 tokens, maximum crispness)
-    // and JPEG 0.68 (~38-50KB/photo -> 3 photos = ~140KB upload!).
-    const EDGE_PAD = 10;
-    const MAX_INNER_DIM = 768 - EDGE_PAD * 2;
+    // Keep final canvas <= 640px & JPEG 0.62 (~22-34KB/photo -> 3 photos = ~85KB total upload on 5G+!)
+    // Still crisp for handwritten 5-digit numbers and always 1 single Gemini Vision tile.
+    const EDGE_PAD = 8;
+    const MAX_INNER_DIM = 640 - EDGE_PAD * 2;
     const outScale = Math.min(1, MAX_INNER_DIM / Math.max(safeOrigW, srcCropH));
     const outW = Math.max(1, Math.round(safeOrigW * outScale));
     const outH = Math.max(1, Math.round(srcCropH * outScale));
@@ -360,7 +360,7 @@ async function compressPhotoForAiVision(
     outCtx.imageSmoothingQuality = 'high';
     outCtx.drawImage(source, 0, srcCropY, safeOrigW, srcCropH, EDGE_PAD, EDGE_PAD, outW, outH);
 
-    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.68);
+    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.62);
     const commaIdx = dataUrl.indexOf(',');
     return {
       mimeType: 'image/jpeg',
@@ -414,6 +414,7 @@ async function callAiExtractBatch(params: {
   authContext: AiScannerAuthContext;
   token?: string;
   signal?: AbortSignal;
+  tag?: string;
   onPartialText?: (accumulatedText: string) => void;
 }): Promise<string> {
   let token = params.token || '';
@@ -429,19 +430,22 @@ async function callAiExtractBatch(params: {
     if (params.signal.aborted) reqController.abort();
     else params.signal.addEventListener('abort', onParentAbort, { once: true });
   }
-  const firstByteTimeoutMs = params.images.length > 1 ? 28_000 : 19_000;
-  const idleChunkTimeoutMs = 15_000;
+  const firstByteTimeoutMs = params.images.length > 1 ? 21_000 : 15_000;
+  const idleChunkTimeoutMs = 12_000;
   let timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), firstByteTimeoutMs);
   const bumpInactivityTimer = (ms: number) => {
     window.clearTimeout(timeoutTimer);
     timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), ms);
   };
 
+  const fetchStartMs = performance.now();
+  const qs = params.tag ? `?_t=${encodeURIComponent(params.tag)}_${Date.now()}` : `?_t=${Date.now()}`;
   let res: Response;
   try {
-    res = await fetch('/api/ai/extract-tickets', {
+    res = await fetch(`/api/ai/extract-tickets${qs}`, {
       method: 'POST',
       credentials: 'same-origin',
+      cache: 'no-store',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
@@ -459,10 +463,12 @@ async function callAiExtractBatch(params: {
   } catch (err: unknown) {
     window.clearTimeout(timeoutTimer);
     if (params.signal) params.signal.removeEventListener('abort', onParentAbort);
+    const sec = ((performance.now() - fetchStartMs) / 1000).toFixed(1);
     if (reqController.signal.aborted && !params.signal?.aborted) {
-      throw new Error('Request timeout');
+      throw new Error(`Request timeout (${sec}s)`);
     }
-    throw err;
+    const baseMsg = err instanceof Error ? err.message : 'Network error';
+    throw new Error(`${baseMsg} (${sec}s)`);
   }
 
   bumpInactivityTimer(idleChunkTimeoutMs);
@@ -652,19 +658,21 @@ async function scanPhotosWithAiVision(params: {
   onProgress?: (progress: PhotoBatchProgress) => void;
 }) {
   const totalPhotos = params.files.length;
-  // Fast parallel micro-batching tuned for both speed (<5-10s) AND Gemini Free Tier RPM safety (<=9 calls even for 50 photos):
-  // - 1-2 photos   => 1 call (1-2/call)       -> ~2-3s
-  // - 3-6 photos   => 2 parallel calls (2-3)  -> ~3-4s
-  // - 7-9 photos   => 3 parallel calls (3)    -> ~4-6s (rows appear live at ~3s!)
-  // - 10-16 photos => 4 parallel calls (3-4)  -> ~5-7s
-  // - 17-25 photos => 5 parallel calls (4-5)  -> ~6-8s
-  // - 26-30 photos => 6 calls (5/call, 5x)    -> ~7-9s
-  // - 31-40 photos => 7 calls (5-6/call, 5x)  -> ~8-10s
-  // - 41-50 photos => 9 calls (5-6/call, 5x)  -> ~9-11s (still < 10 RPM!)
+  // Fast parallel micro-batching tuned for instant 2-3s first rows, mobile 5G+ stability, & <=9 API calls for 50 photos:
+  // - 1-2 photos   => 1 call (1-2/call)           -> ~1.5-2.5s
+  // - 3-4 photos   => 2 parallel calls (2, 1-2)   -> ~2.5-3.5s
+  // - 5-9 photos   => 3 parallel calls (2 first!) -> first rows in ~2s, all 9 done in ~4-5s!
+  // - 10-16 photos => 4 calls (3-4/call)          -> ~5-7s
+  // - 17-25 photos => 5 calls (4-5/call)          -> ~6-8s
+  // - 26-30 photos => 6 calls (5/call)            -> ~7-9s
+  // - 31-40 photos => 7 calls (5-6/call)          -> ~8-10s
+  // - 41-50 photos => 9 calls (5-6/call)          -> ~9-11s (still < 10 RPM!)
+  const isMobile =
+    typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
   const targetBatches =
     totalPhotos <= 2
       ? 1
-      : totalPhotos <= 6
+      : totalPhotos <= 4
         ? 2
         : totalPhotos <= 9
           ? 3
@@ -677,14 +685,18 @@ async function scanPhotosWithAiVision(params: {
                 : totalPhotos <= 40
                   ? 7
                   : 9;
-  const maxConcurrency = Math.min(5, targetBatches);
+  const maxConcurrency = Math.min(isMobile ? (totalPhotos > 16 ? 4 : 3) : 5, targetBatches);
 
   const batches: Array<{ batchIndex: number; startPhotoIdx: number; files: File[] }> = [];
   let cursorPhoto = 0;
   for (let bIdx = 0; bIdx < targetBatches && cursorPhoto < totalPhotos; bIdx++) {
     const remainingPhotos = totalPhotos - cursorPhoto;
     const remainingBatches = targetBatches - bIdx;
-    const count = Math.ceil(remainingPhotos / remainingBatches);
+    // Make Batch #0 smaller (2 photos) on 5-12 photo sets so first rows appear in ~2 seconds!
+    const count =
+      bIdx === 0 && totalPhotos >= 5 && totalPhotos <= 12
+        ? 2
+        : Math.ceil(remainingPhotos / remainingBatches);
     batches.push({
       batchIndex: bIdx,
       startPhotoIdx: cursorPhoto,
@@ -840,6 +852,7 @@ async function scanPhotosWithAiVision(params: {
           authContext: params.authContext,
           token,
           signal: params.signal,
+          tag: `b${batchIdx}_a${attempt}`,
           onPartialText: handleLivePartial,
         });
       } catch (err: unknown) {
@@ -850,9 +863,48 @@ async function scanPhotosWithAiVision(params: {
           throw err;
         }
         const isRateLimit = /\b429\b|RESOURCE_EXHAUSTED|quota/i.test(msg);
+        // If a multi-photo batch dropped or timed out on Attempt 0 (non-429), split into two smaller halves!
+        if (!isRateLimit && compressed.length >= 2) {
+          const mid = Math.ceil(compressed.length / 2);
+          const leftImgs = compressed.slice(0, mid);
+          const rightImgs = compressed.slice(mid);
+          const [leftText, rightText] = await Promise.all([
+            callAiExtractBatch({
+              images: leftImgs,
+              prefixLetter: params.prefixLetter,
+              initialPrefix: params.initialPrefix,
+              authContext: params.authContext,
+              token,
+              signal: params.signal,
+              tag: `b${batchIdx}_L`,
+            }),
+            callAiExtractBatch({
+              images: rightImgs,
+              prefixLetter: params.prefixLetter,
+              initialPrefix: params.initialPrefix,
+              authContext: params.authContext,
+              token,
+              signal: params.signal,
+              tag: `b${batchIdx}_R`,
+            }),
+          ]);
+          const renumberMarkers = (txt: string, offset: number, count: number): string => {
+            if (count === 1) return `===PHOTO ${offset + 1}===\n${txt.trim()}`;
+            return txt.replace(
+              /^[ \t]*(?:\*\*|#+[ \t]*)?(?:={2,}[ \t]*PHOTO[ \t]*(\d+)[ \t]*={2,}|PHOTO[ \t]*(\d+)[ \t]*:?)[ \t]*(?:\*\*)?[ \t]*$/gim,
+              (_m, n1, n2) => `===PHOTO ${parseInt(n1 || n2, 10) + offset}===`
+            );
+          };
+          return [
+            renumberMarkers(leftText, 0, leftImgs.length),
+            renumberMarkers(rightText, mid, rightImgs.length),
+          ]
+            .filter(Boolean)
+            .join('\n');
+        }
         const delayMs = isRateLimit
-          ? 2_000 + Math.round(Math.random() * 500)
-          : 400 + Math.round(Math.random() * 300);
+          ? 1_800 + Math.round(Math.random() * 500)
+          : 350 + Math.round(Math.random() * 250);
         await new Promise((r) => setTimeout(r, delayMs));
         if (params.signal?.aborted) throw err;
       }
@@ -863,7 +915,7 @@ async function scanPhotosWithAiVision(params: {
   let nextBatchCursor = 0;
   const worker = async (workerIdx: number) => {
     if (workerIdx > 0) {
-      await new Promise((r) => setTimeout(r, workerIdx * 100));
+      await new Promise((r) => setTimeout(r, workerIdx * 180));
     }
     while (nextBatchCursor < totalBatches) {
       if (params.signal?.aborted) return;

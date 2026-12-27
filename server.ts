@@ -1953,6 +1953,7 @@ const MAX_IMAGES_PER_BATCH = 12;
 const MAX_IMAGE_BASE64_CHARS = 3_500_000; // ~2.6MB decoded per compressed image
 
 let cachedGenAiClient: GoogleGenAI | null = null;
+let ticketFlashLiteCooldownUntil = 0;
 function getGenAiClient(): GoogleGenAI | null {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) return null;
@@ -2102,21 +2103,34 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
+  const skipFlashLite = Date.now() < ticketFlashLiteCooldownUntil;
   const modelPlan: Array<{
     name: 'gemini-3.5-flash-lite' | 'gemini-helium';
     timeoutMs: number;
     thinkingLevel?: 'minimal';
-  }> = [
-    {
-      name: 'gemini-3.5-flash-lite',
-      timeoutMs: isMulti ? 11_000 : 7_500,
-    },
-    {
-      name: 'gemini-helium',
-      timeoutMs: isMulti ? 14_000 : 9_500,
-      thinkingLevel: 'minimal',
-    },
-  ];
+  }> = skipFlashLite
+    ? [
+        {
+          name: 'gemini-helium',
+          timeoutMs: isMulti ? 11_000 : 7_500,
+          thinkingLevel: 'minimal',
+        },
+        {
+          name: 'gemini-3.5-flash-lite',
+          timeoutMs: isMulti ? 8_000 : 5_500,
+        },
+      ]
+    : [
+        {
+          name: 'gemini-3.5-flash-lite',
+          timeoutMs: isMulti ? 8_000 : 5_500,
+        },
+        {
+          name: 'gemini-helium',
+          timeoutMs: isMulti ? 10_500 : 7_500,
+          thinkingLevel: 'minimal',
+        },
+      ];
 
   const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -2164,28 +2178,60 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     return parts.join('').trim();
   };
 
+  const extractGoogleErrorDetail = (err: unknown): string => {
+    if (!err || typeof err !== 'object') return '';
+    const e = err as { body?: unknown; message?: unknown };
+    const bodyStr = typeof e.body === 'string' ? e.body.trim() : '';
+    if (bodyStr) {
+      try {
+        const parsed = JSON.parse(bodyStr) as
+          | { error?: { message?: string } }
+          | Array<{ error?: { message?: string } }>;
+        const first = Array.isArray(parsed) ? parsed[0] : parsed;
+        if (typeof first?.error?.message === 'string' && first.error.message.trim()) {
+          return first.error.message.trim().slice(0, 180);
+        }
+      } catch {
+        // Ignore parse failure
+      }
+    }
+    return typeof e.message === 'string' ? e.message.trim().slice(0, 180) : '';
+  };
+
   let lastStatus = 500;
   let lastError: unknown = null;
   const attemptNotes: string[] = [];
   const startedAt = Date.now();
 
   for (const plan of modelPlan) {
+    const ac = new AbortController();
+    const abortTimer = setTimeout(() => ac.abort(), plan.timeoutMs);
     try {
       const interaction = await withTimeout(
-        ai.interactions.create({
-          model: plan.name,
-          store: false,
-          system_instruction: systemInstruction,
-          ...(plan.thinkingLevel
-            ? { generation_config: { thinking_level: plan.thinkingLevel } }
-            : {}),
-          input: inputBlocks,
-        }),
-        plan.timeoutMs
+        ai.interactions.create(
+          {
+            model: plan.name,
+            store: false,
+            system_instruction: systemInstruction,
+            ...(plan.thinkingLevel
+              ? { generation_config: { thinking_level: plan.thinkingLevel } }
+              : {}),
+            input: inputBlocks,
+          },
+          {
+            timeout_ms: plan.timeoutMs,
+            retries: { strategy: 'none' },
+            signal: ac.signal,
+          }
+        ),
+        plan.timeoutMs + 400
       );
 
       const text = extractInteractionText(interaction);
       if (text || plan === modelPlan[modelPlan.length - 1]) {
+        if (plan.name === 'gemini-3.5-flash-lite') {
+          ticketFlashLiteCooldownUntil = 0;
+        }
         res.setHeader('X-Ai-Model', plan.name);
         res.setHeader('X-Ai-Ms', String(Date.now() - startedAt));
         res.json({ ok: true, text, model: plan.name });
@@ -2196,21 +2242,29 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     } catch (err: unknown) {
       lastError = err;
       const errMsg = err instanceof Error ? err.message : '';
-      lastStatus = /MODEL_TIMEOUT/i.test(errMsg) ? 504 : getHttpStatusFromGenAiError(err);
+      const isAbortOrTimeout =
+        ac.signal.aborted || /MODEL_TIMEOUT|AbortError|aborted|timeout/i.test(errMsg);
+      lastStatus = isAbortOrTimeout ? 504 : getHttpStatusFromGenAiError(err);
       attemptNotes.push(`${plan.name}:${lastStatus}`);
+      if (
+        plan.name === 'gemini-3.5-flash-lite' &&
+        (lastStatus === 404 || lastStatus === 429 || lastStatus === 503 || lastStatus === 504)
+      ) {
+        ticketFlashLiteCooldownUntil = Date.now() + 60_000;
+      }
       if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
         break;
       }
       continue;
+    } finally {
+      clearTimeout(abortTimer);
     }
   }
 
   const errObj = lastError as { body?: unknown; message?: unknown } | null;
   const bodyStr = typeof errObj?.body === 'string' ? errObj.body : '';
-  let message =
-    lastError instanceof Error && lastError.message
-      ? lastError.message.slice(0, 200)
-      : 'AI photo extraction failed.';
+  const detail = extractGoogleErrorDetail(lastError);
+  let message = detail || 'AI photo extraction failed.';
   if (lastStatus === 402 || /prepayment credits|billing/i.test(bodyStr + message)) {
     message =
       'GEMINI_API_KEY wale project par prepaid credits khatam hain (402). aistudio.google.com/apikey se bina billing wala Free Tier API key set karein.';

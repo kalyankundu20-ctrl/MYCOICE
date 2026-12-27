@@ -331,6 +331,29 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
   }
 }
 
+let flashLiteCooldownUntil = 0;
+
+function extractGoogleErrorDetail(err: unknown): string {
+  if (!err || typeof err !== 'object') return '';
+  const e = err as { body?: unknown; message?: unknown };
+  const bodyStr = typeof e.body === 'string' ? e.body.trim() : '';
+  if (bodyStr) {
+    try {
+      const parsed = JSON.parse(bodyStr) as
+        | { error?: { message?: string; status?: string } }
+        | Array<{ error?: { message?: string; status?: string } }>;
+      const first = Array.isArray(parsed) ? parsed[0] : parsed;
+      const msg = first?.error?.message;
+      if (typeof msg === 'string' && msg.trim()) {
+        return msg.trim().slice(0, 180);
+      }
+    } catch {
+      // Fall through to raw message
+    }
+  }
+  return typeof e.message === 'string' ? e.message.trim().slice(0, 180) : '';
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (req.method === 'GET') {
     // Lightweight warm-up ping to pre-warm Vercel lambda, Google JWKS certs & Gemini SDK client
@@ -457,22 +480,35 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
+  const skipFlashLite = Date.now() < flashLiteCooldownUntil;
   const modelPlan: Array<{
     name: 'gemini-3.5-flash-lite' | 'gemini-helium';
     timeoutMs: number;
     thinkingLevel?: 'minimal';
-  }> = [
-    {
-      // Omit thinking_level & max_output_tokens on gemini-3.5-flash-lite (minimal thinking is default)
-      name: 'gemini-3.5-flash-lite',
-      timeoutMs: isMulti ? 11_000 : 7_500,
-    },
-    {
-      name: 'gemini-helium',
-      timeoutMs: isMulti ? 14_000 : 9_500,
-      thinkingLevel: 'minimal',
-    },
-  ];
+  }> = skipFlashLite
+    ? [
+        {
+          name: 'gemini-helium',
+          timeoutMs: isMulti ? 11_000 : 7_500,
+          thinkingLevel: 'minimal',
+        },
+        {
+          name: 'gemini-3.5-flash-lite',
+          timeoutMs: isMulti ? 8_000 : 5_500,
+        },
+      ]
+    : [
+        {
+          // Omit thinking_level & max_output_tokens on gemini-3.5-flash-lite (minimal thinking is default)
+          name: 'gemini-3.5-flash-lite',
+          timeoutMs: isMulti ? 8_000 : 5_500,
+        },
+        {
+          name: 'gemini-helium',
+          timeoutMs: isMulti ? 10_500 : 7_500,
+          thinkingLevel: 'minimal',
+        },
+      ];
 
   const extractInteractionText = (inter: unknown): string => {
     if (!inter || typeof inter !== 'object') return '';
@@ -512,22 +548,35 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   const startedAt = Date.now();
 
   for (const plan of modelPlan) {
+    const ac = new AbortController();
+    const abortTimer = setTimeout(() => ac.abort(), plan.timeoutMs);
     try {
+      // CRITICAL: disable @google/genai's hidden 30s 4-retry backoff so failures switch models in <200ms!
       const interaction = await withTimeout(
-        ai.interactions.create({
-          model: plan.name,
-          store: false,
-          system_instruction: systemInstruction,
-          ...(plan.thinkingLevel
-            ? { generation_config: { thinking_level: plan.thinkingLevel } }
-            : {}),
-          input: inputBlocks,
-        }),
-        plan.timeoutMs
+        ai.interactions.create(
+          {
+            model: plan.name,
+            store: false,
+            system_instruction: systemInstruction,
+            ...(plan.thinkingLevel
+              ? { generation_config: { thinking_level: plan.thinkingLevel } }
+              : {}),
+            input: inputBlocks,
+          },
+          {
+            timeout_ms: plan.timeoutMs,
+            retries: { strategy: 'none' },
+            signal: ac.signal,
+          }
+        ),
+        plan.timeoutMs + 400
       );
 
       const text = extractInteractionText(interaction);
       if (text || plan === modelPlan[modelPlan.length - 1]) {
+        if (plan.name === 'gemini-3.5-flash-lite') {
+          flashLiteCooldownUntil = 0;
+        }
         res.setHeader('X-Ai-Model', plan.name);
         res.setHeader('X-Ai-Ms', String(Date.now() - startedAt));
         sendJson(res, 200, { ok: true, text, model: plan.name });
@@ -538,23 +587,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     } catch (err: unknown) {
       lastError = err;
       const errMsg = err instanceof Error ? err.message : '';
-      lastStatus = /MODEL_TIMEOUT/i.test(errMsg) ? 504 : getHttpStatusFromGenAiError(err);
+      const isAbortOrTimeout =
+        ac.signal.aborted || /MODEL_TIMEOUT|AbortError|aborted|timeout/i.test(errMsg);
+      lastStatus = isAbortOrTimeout ? 504 : getHttpStatusFromGenAiError(err);
       attemptNotes.push(`${plan.name}:${lastStatus}`);
+      if (
+        plan.name === 'gemini-3.5-flash-lite' &&
+        (lastStatus === 404 || lastStatus === 429 || lastStatus === 503 || lastStatus === 504)
+      ) {
+        flashLiteCooldownUntil = Date.now() + 60_000;
+      }
       // Auth/billing/permission failures won't be fixed by switching models — fail fast
       if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
         break;
       }
       // On timeout, 429 (separate model quota bucket), 404, 500 -> immediately try fallback model
       continue;
+    } finally {
+      clearTimeout(abortTimer);
     }
   }
 
   const errObj = lastError as { body?: unknown; message?: unknown } | null;
   const bodyStr = typeof errObj?.body === 'string' ? errObj.body : '';
-  let message =
-    lastError instanceof Error && lastError.message
-      ? lastError.message.slice(0, 200)
-      : 'AI photo extraction failed.';
+  const detail = extractGoogleErrorDetail(lastError);
+  let message = detail || 'AI photo extraction failed.';
   if (lastStatus === 402 || /prepayment credits|billing/i.test(bodyStr + message)) {
     message =
       'Vercel GEMINI_API_KEY wale project par prepaid credits khatam hain (402). aistudio.google.com/apikey se bina billing wala Free Tier API key lagakar Redeploy karein.';
