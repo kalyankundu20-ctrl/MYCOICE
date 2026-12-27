@@ -333,8 +333,8 @@ async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/
       srcCropH = safeOrigH;
     }
 
-    // Single direct drawImage from full-res cropped paper region to crisp 896px JPEG (ultra-fast upload & AI tokenization)
-    const MAX_OUT_DIM = 896;
+    // Single direct drawImage from full-res cropped paper region to sharp 1024px JPEG (crisp crossed-7/0 digits + fast upload)
+    const MAX_OUT_DIM = 1024;
     const outScale = Math.min(1, MAX_OUT_DIM / Math.max(safeOrigW, srcCropH));
     const outW = Math.max(1, Math.round(safeOrigW * outScale));
     const outH = Math.max(1, Math.round(srcCropH * outScale));
@@ -351,7 +351,7 @@ async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/
     outCtx.imageSmoothingQuality = 'high';
     outCtx.drawImage(source, 0, srcCropY, safeOrigW, srcCropH, 0, 0, outW, outH);
 
-    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.72);
+    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.8);
     const commaIdx = dataUrl.indexOf(',');
     return {
       mimeType: 'image/jpeg',

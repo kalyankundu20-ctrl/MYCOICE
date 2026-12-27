@@ -134,6 +134,177 @@ function reconcilePrefixWithRangeTotal(
   return `${prefixLetter}${derivedMult}`;
 }
 
+function resolveEnd5FromSuffix(start5: string, normRange: string): string {
+  const cleanEnd = normRange.replace(/\D/g, '');
+  if (!/^\d{5}$/.test(start5) || cleanEnd.length < 2 || cleanEnd.length > 5) return '';
+  if (cleanEnd.length === 5) return cleanEnd;
+  const startInt = parseInt(start5, 10);
+  const candidateInt = parseInt(start5.slice(0, 5 - cleanEnd.length) + cleanEnd, 10);
+  if (candidateInt > startInt && candidateInt - startInt <= 999) {
+    return String(candidateInt).padStart(5, '0');
+  }
+  if (cleanEnd.length === 2 && cleanEnd.startsWith('0')) {
+    const wrapped = candidateInt + 100;
+    if (wrapped > startInt && wrapped - startInt <= 19) {
+      return String(wrapped).padStart(5, '0');
+    }
+  }
+  return '';
+}
+
+function getDigitDiffInfo(a: string, b: string): { dist: number; fromChar: string; toChar: string } {
+  if (a.length !== b.length) return { dist: 99, fromChar: '', toChar: '' };
+  let dist = 0;
+  let fromChar = '';
+  let toChar = '';
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      dist++;
+      fromChar = a[i];
+      toChar = b[i];
+    }
+  }
+  return { dist, fromChar, toChar };
+}
+
+/**
+ * Higher score = more common handwritten OCR misread direction (fromChar misread instead of true toChar).
+ * E.g. Indian crossed "7" is very frequently misread as "2" inside crowded 5-digit start numbers ("58876" -> "58826").
+ */
+function ocrRepairDirectionScore(misreadChar: string, trueChar: string): number {
+  const pair = `${misreadChar}->${trueChar}`;
+  if (pair === '2->7' || pair === '9->0' || pair === '1->7') return 4;
+  if (pair === '7->1' || pair === '0->9' || pair === '5->6' || pair === '6->5' || pair === '3->8' || pair === '8->3') {
+    return 2;
+  }
+  if (pair === '7->2') return 1;
+  return 1;
+}
+
+/**
+ * Mathematically reconcile a parsed row (prefix, start5, normRange) against an explicit written total qty
+ * (e.g. Col4 from AI or "- 5" / "- 10" / "= 50" on the line).
+ *
+ * 1. If actualCount * validMult === rawTotal, reconcile Col1 multiplier (e.g. E10 58870-8879=50 -> E5).
+ * 2. Otherwise, when actualCount contradicts rawTotal (e.g. "58826 - 876 - 5" gives 51 tickets = 255 qty
+ *    even though written qty is 5 -> expectedCount = 1!), deterministically repair the 1-digit OCR slip
+ *    using the exact equation (end - start + 1) * mult === rawTotal:
+ *    - "58826", "876", total 5 -> "58876", "" (single ticket, qty 5!)
+ *    - "68822", "873", total 10 -> "68872", "873" (2 tickets, qty 10!)
+ */
+function reconcileRowWithTotal(
+  prefixLetter: TicketPrefixLetter,
+  currentRowPrefix: string,
+  start5: string,
+  normRange: string,
+  rawTotal: number
+): { prefix: string; number: string; range: string } {
+  if (!normRange || !Number.isFinite(rawTotal) || rawTotal <= 0) {
+    return { prefix: currentRowPrefix, number: start5, range: normRange };
+  }
+
+  const currentMult = parseInt(currentRowPrefix.replace(/\D/g, ''), 10) || 5;
+  const actualCount = getRangeTicketCount(start5, normRange);
+
+  // Already mathematically exact
+  if (actualCount * currentMult === rawTotal) {
+    return { prefix: currentRowPrefix, number: start5, range: normRange };
+  }
+
+  // Case A: Only the multiplier carried over wrongly (e.g. E10 58870-8879=50 -> E5)
+  const reconciledPrefix = reconcilePrefixWithRangeTotal(
+    prefixLetter,
+    currentRowPrefix,
+    start5,
+    normRange,
+    rawTotal
+  );
+  if (reconciledPrefix !== currentRowPrefix) {
+    return { prefix: reconciledPrefix, number: start5, range: normRange };
+  }
+
+  // Case B: Mathematical contradiction between range span and written total qty!
+  if (rawTotal % currentMult !== 0) {
+    return { prefix: currentRowPrefix, number: start5, range: normRange };
+  }
+
+  const expectedCount = rawTotal / currentMult;
+  if (expectedCount < 1 || expectedCount > 50 || expectedCount === actualCount) {
+    return { prefix: currentRowPrefix, number: start5, range: normRange };
+  }
+
+  const end5 = resolveEnd5FromSuffix(start5, normRange);
+  if (!end5) {
+    return { prefix: currentRowPrefix, number: start5, range: expectedCount === 1 ? '' : normRange };
+  }
+
+  const startInt = parseInt(start5, 10);
+  const endInt = parseInt(end5, 10);
+
+  // Single ticket written in "START - END - MULT" format (e.g. "58876 - 876 - 5" misread as "58826 - 876 - 5")
+  if (expectedCount === 1) {
+    const diff = getDigitDiffInfo(start5, end5);
+    if (diff.dist === 1) {
+      const fixStartScore =
+        ocrRepairDirectionScore(diff.fromChar, diff.toChar) + (normRange.length >= 3 ? 1 : 0);
+      const keepStartScore = ocrRepairDirectionScore(diff.toChar, diff.fromChar);
+      if (fixStartScore >= keepStartScore) {
+        return { prefix: currentRowPrefix, number: end5, range: '' };
+      }
+    }
+    // Never emit a multi-ticket range when written total qty proves it is a single ticket
+    return { prefix: currentRowPrefix, number: start5, range: '' };
+  }
+
+  // Multi-ticket range (expectedCount >= 2): check 1-digit repair on Start vs 1-digit repair on End
+  const candStartInt = endInt - (expectedCount - 1);
+  const candEndInt = startInt + (expectedCount - 1);
+  const candStart5 =
+    candStartInt >= 0 && candStartInt <= 99999 ? String(candStartInt).padStart(5, '0') : '';
+  const candEnd5 =
+    candEndInt >= 0 && candEndInt <= 99999 ? String(candEndInt).padStart(5, '0') : '';
+
+  const startDiff = candStart5
+    ? getDigitDiffInfo(start5, candStart5)
+    : { dist: 99, fromChar: '', toChar: '' };
+  const endDiff = candEnd5
+    ? getDigitDiffInfo(end5, candEnd5)
+    : { dist: 99, fromChar: '', toChar: '' };
+
+  if (startDiff.dist === 1 && endDiff.dist > 1 && candStart5) {
+    const repairedRange = normalizeRangeSuffix(candStart5, end5);
+    if (repairedRange && getRangeTicketCount(candStart5, repairedRange) === expectedCount) {
+      return { prefix: currentRowPrefix, number: candStart5, range: repairedRange };
+    }
+  }
+
+  if (endDiff.dist === 1 && startDiff.dist > 1 && candEnd5) {
+    const repairedRange = normalizeRangeSuffix(start5, candEnd5);
+    if (repairedRange && getRangeTicketCount(start5, repairedRange) === expectedCount) {
+      return { prefix: currentRowPrefix, number: start5, range: repairedRange };
+    }
+  }
+
+  if (startDiff.dist === 1 && endDiff.dist === 1 && candStart5 && candEnd5) {
+    const fixStartScore =
+      ocrRepairDirectionScore(startDiff.fromChar, startDiff.toChar) + (normRange.length >= 3 ? 1 : 0);
+    const fixEndScore = ocrRepairDirectionScore(endDiff.fromChar, endDiff.toChar);
+    if (fixStartScore >= fixEndScore) {
+      const repairedRange = normalizeRangeSuffix(candStart5, end5);
+      if (repairedRange && getRangeTicketCount(candStart5, repairedRange) === expectedCount) {
+        return { prefix: currentRowPrefix, number: candStart5, range: repairedRange };
+      }
+    } else {
+      const repairedRange = normalizeRangeSuffix(start5, candEnd5);
+      if (repairedRange && getRangeTicketCount(start5, repairedRange) === expectedCount) {
+        return { prefix: currentRowPrefix, number: start5, range: repairedRange };
+      }
+    }
+  }
+
+  return { prefix: currentRowPrefix, number: start5, range: normRange };
+}
+
 /**
  * Recover a genuine range suffix when handwritten "=" between the range suffix and total qty
  * gets misread as "2" or omitted (e.g. "m10 - 19600 - 04 = 50" -> "04250" or "0450";
@@ -374,38 +545,44 @@ function parseTicketLine(
             resolvedPrefix = recovered.prefix;
           }
         }
-        // Optional 4th column from AI OCR carrying written total qty on a range line (e.g. "E10\t58870\t8879\t50")
+        // Optional 4th column from AI OCR carrying written total qty (e.g. "E10\t58870\t8879\t50" or "M5\t58826\t876\t5")
         const rawTotalCol =
           cols.length >= 4 ? parseInt((cols[3] || '').replace(/\D/g, ''), 10) || 0 : 0;
-        const finalPrefix =
+        const reconciled =
           normRange && rawTotalCol > 0
-            ? reconcilePrefixWithRangeTotal(prefixLetter, resolvedPrefix, c1, normRange, rawTotalCol)
-            : resolvedPrefix;
+            ? reconcileRowWithTotal(prefixLetter, resolvedPrefix, c1, normRange, rawTotalCol)
+            : { prefix: resolvedPrefix, number: c1, range: normRange };
         return {
-          rows: [{ prefix: finalPrefix, number: c1, range: normRange }],
-          nextPrefix: finalPrefix,
-          hadExplicitPrefix: VALID_MULTIPLIERS.has(mult) || finalPrefix !== currentPrefix,
+          rows: [reconciled],
+          nextPrefix: reconciled.prefix,
+          hadExplicitPrefix: VALID_MULTIPLIERS.has(mult) || reconciled.prefix !== currentPrefix,
         };
       }
-      // Also handle blank Col1 with autofill: "\t53680\t89"
+      // Also handle blank Col1 with autofill: "\t53680\t89" or "\t58826\t876\t5"
       if (!c0 && /^\d{5}$/.test(c1)) {
         const effectiveMult = parseInt(currentPrefix.replace(/\D/g, ''), 10) || 5;
         let normRange =
           c2 && !isLikelyQuantityNotRange(c1, c2, effectiveMult, '-')
             ? normalizeRangeSuffix(c1, c2)
             : '';
-        let finalPrefix = currentPrefix;
+        let resolvedPrefix = currentPrefix;
         if (!normRange && c2.length >= 4) {
           const recovered = recoverGluedRangeWithTotal(c1, c2, currentPrefix, prefixLetter, false);
           if (recovered) {
             normRange = recovered.range;
-            finalPrefix = recovered.prefix;
+            resolvedPrefix = recovered.prefix;
           }
         }
+        const rawTotalCol =
+          cols.length >= 4 ? parseInt((cols[3] || '').replace(/\D/g, ''), 10) || 0 : 0;
+        const reconciled =
+          normRange && rawTotalCol > 0
+            ? reconcileRowWithTotal(prefixLetter, resolvedPrefix, c1, normRange, rawTotalCol)
+            : { prefix: resolvedPrefix, number: c1, range: normRange };
         return {
-          rows: [{ prefix: finalPrefix, number: c1, range: normRange }],
-          nextPrefix: finalPrefix,
-          hadExplicitPrefix: finalPrefix !== currentPrefix,
+          rows: [reconciled],
+          nextPrefix: reconciled.prefix,
+          hadExplicitPrefix: reconciled.prefix !== currentPrefix,
         };
       }
     }
@@ -607,25 +784,21 @@ function parseSingleSegment(
   if (toMatch) {
     const normRange = normalizeRangeSuffix(start5, toMatch[1]);
     const totalVal = explicitTotalQty || (toMatch[2] ? parseInt(toMatch[2], 10) : 0);
-    const finalPrefix =
-      normRange && totalVal > 0
-        ? reconcilePrefixWithRangeTotal(prefixLetter, segPrefix, start5, normRange, totalVal)
-        : segPrefix;
-    return { prefix: finalPrefix, number: start5, range: normRange };
+    return normRange && totalVal > 0
+      ? reconcileRowWithTotal(prefixLetter, segPrefix, start5, normRange, totalVal)
+      : { prefix: segPrefix, number: start5, range: normRange };
   }
 
-  // Case 2: Two trailing numbers: "- 19 - 50", "-455=10", "=89=25", "/83=20", "- 09 - 20", "=8879=50"
-  // First is range, second is total quantity (reconciles Col1 multiplier, excluded from Col3).
-  const twoTrailing = afterStart.match(/^[-/_+=\s]+(\d{1,5})\s*[=-]\s*(\d{1,5})/);
+  // Case 2: Two trailing numbers: "- 19 - 50", "-455=10", "=89=25", "/83=20", "- 876 - 5", "- 809 5", "- 884 10"
+  // First is range suffix, second is total quantity (verifies & reconciles start/range/mult, excluded from Col3).
+  const twoTrailing = afterStart.match(/^[-/_+=\s]+(\d{1,5})(?:\s*[=-]\s*|\s+)(\d{1,5})\b/);
   if (twoTrailing) {
     const rawRange = twoTrailing[1];
     const normRange = normalizeRangeSuffix(start5, rawRange);
     const totalVal = explicitTotalQty || parseInt(twoTrailing[2], 10) || 0;
-    const finalPrefix =
-      normRange && totalVal > 0
-        ? reconcilePrefixWithRangeTotal(prefixLetter, segPrefix, start5, normRange, totalVal)
-        : segPrefix;
-    return { prefix: finalPrefix, number: start5, range: normRange };
+    return normRange && totalVal > 0
+      ? reconcileRowWithTotal(prefixLetter, segPrefix, start5, normRange, totalVal)
+      : { prefix: segPrefix, number: start5, range: normRange };
   }
 
   // Case 3: Trailing "=N" (e.g. "53680=10" -> M10, "E5=41484=5" -> qty excluded, "5=65985=89" -> range 89)
