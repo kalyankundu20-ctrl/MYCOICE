@@ -51,12 +51,14 @@ import {
   saveAgentOwnSheet,
   serializeSheetEntries,
   subscribeAgentPortal,
+  toggleAgentEditUnlockedCloud,
   unpackAgentPreviewString,
 } from '../services/cloudSync';
 import {
   connectAgentLiveRelay,
   relayPushAgentSheet,
   relayReportQuotaUsage,
+  relayToggleAgentEditUnlocked,
 } from '../services/liveRelay';
 import {
   AgencyConfig,
@@ -399,6 +401,7 @@ export function AgentEntryPortal({
         : []
     )
   );
+  const sellerOnlyDirtySessionsRef = useRef<Set<SessionId>>(new Set());
   const inFlightSaveRef = useRef<boolean>(false);
   const inFlightStartedAtRef = useRef<number>(0);
   const saveTokenRef = useRef<number>(0);
@@ -437,12 +440,37 @@ export function AgentEntryPortal({
     };
   }, [effectiveBillingDate, nowTick]);
 
-  const [adminEditUnlocked, setAdminEditUnlocked] = useState(false);
-  useEffect(() => {
-    setAdminEditUnlocked(false);
-  }, [agentId]);
+  const [unlockToggleBusy, setUnlockToggleBusy] = useState(false);
+  const isUnlockedByAdmin = Boolean(agent?.editUnlockedAfterCutoff);
+  const canBypassSessionLock = isUnlockedByAdmin;
 
-  const canBypassSessionLock = adminPreviewMode && adminEditUnlocked;
+  const handleToggleAdminEditUnlocked = useCallback(async () => {
+    const currentAgent = agentRef.current;
+    if (!adminPreviewMode || !currentAgent || unlockToggleBusy) return;
+    const nextUnlocked = !Boolean(currentAgent.editUnlockedAfterCutoff);
+    AppSounds.tap();
+    setUnlockToggleBusy(true);
+    const optimisticAgent: CloudAgentDoc = {
+      ...currentAgent,
+      editUnlockedAfterCutoff: nextUnlocked,
+    };
+    agentRef.current = optimisticAgent;
+    setAgent(optimisticAgent);
+    try {
+      await Promise.allSettled([
+        relayToggleAgentEditUnlocked({
+          agencyId,
+          agentId,
+          unlocked: nextUnlocked,
+        }),
+        isFirestoreQuotaCooldownActive()
+          ? Promise.resolve()
+          : toggleAgentEditUnlockedCloud(currentAgent, nextUnlocked),
+      ]);
+    } finally {
+      setUnlockToggleBusy(false);
+    }
+  }, [adminPreviewMode, agencyId, agentId, unlockToggleBusy]);
 
   const isSessionEditLocked = useCallback(
     (sid: SessionId): boolean => !canBypassSessionLock && sessionLockMap[sid].isLocked,
@@ -663,10 +691,11 @@ export function AgentEntryPortal({
         latestEntriesRef.current = blank;
         entriesDateRef.current = '';
         setLoading(true);
-        dirtyLocalRef.current = false;
-        lastLocalEditAtRef.current = 0;
-        pendingDirtySessionsRef.current.clear();
-        lastLocalEditAtBySessionRef.current = { '1PM': 0, '6PM': 0, '8PM': 0 };
+      dirtyLocalRef.current = false;
+      lastLocalEditAtRef.current = 0;
+      pendingDirtySessionsRef.current.clear();
+      sellerOnlyDirtySessionsRef.current.clear();
+      lastLocalEditAtBySessionRef.current = { '1PM': 0, '6PM': 0, '8PM': 0 };
       }
       setRecentlyPastedIds({ '1PM': [], '6PM': [], '8PM': [] });
       setSessionHistory({
@@ -714,6 +743,7 @@ export function AgentEntryPortal({
         autoRetryTimerRef.current = null;
       }
       pendingDirtySessionsRef.current.clear();
+      sellerOnlyDirtySessionsRef.current.clear();
       dirtyLocalRef.current = false;
       lastLocalEditAtRef.current = 0;
       lastLocalEditAtBySessionRef.current = { '1PM': 0, '6PM': 0, '8PM': 0 };
@@ -1291,6 +1321,7 @@ export function AgentEntryPortal({
         (!entriesDateRef.current || entriesDateRef.current < currentAgency.date)
       ) {
         pendingDirtySessionsRef.current.clear();
+        sellerOnlyDirtySessionsRef.current.clear();
         dirtyLocalRef.current = false;
         firstPendingEditAtRef.current = 0;
         queuedFlushAfterFlightRef.current = false;
@@ -1339,16 +1370,18 @@ export function AgentEntryPortal({
                 localSessionSigs[sid] !== lastRemoteSessionSigsRef.current[sid]
             );
 
-      // Strict IST cutoff guard: Share Admin can NEVER push/edit/delete closed slots (Main Admin must explicitly unlock)
-      const dirtySessions: SessionId[] = canBypassSessionLock
-        ? rawDirtySessions
-        : rawDirtySessions.filter((sid) => !isSessionEditLockedLive(sid));
+      const isSessionAllowedToSync = (sid: SessionId): boolean =>
+        canBypassSessionLock ||
+        !isSessionEditLockedLive(sid) ||
+        sellerOnlyDirtySessionsRef.current.has(sid);
 
-      if (!canBypassSessionLock) {
-        for (const sid of rawDirtySessions) {
-          if (isSessionEditLockedLive(sid)) {
-            pendingDirtySessionsRef.current.delete(sid);
-          }
+      // Strict IST cutoff guard: Share Admin can only push open slots, unlocked slots, or Seller-Name-only autofill changes
+      const dirtySessions: SessionId[] = rawDirtySessions.filter(isSessionAllowedToSync);
+
+      for (const sid of rawDirtySessions) {
+        if (!isSessionAllowedToSync(sid)) {
+          pendingDirtySessionsRef.current.delete(sid);
+          sellerOnlyDirtySessionsRef.current.delete(sid);
         }
       }
 
@@ -1373,9 +1406,7 @@ export function AgentEntryPortal({
         currentAgency.date > lastSheetDateRef.current
       );
       const effectiveTargetSessions: SessionId[] = isDateAdvancingInSheet
-        ? canBypassSessionLock
-          ? ['1PM', '6PM', '8PM']
-          : (['1PM', '6PM', '8PM'] as SessionId[]).filter((sid) => !isSessionEditLockedLive(sid))
+        ? (['1PM', '6PM', '8PM'] as SessionId[]).filter(isSessionAllowedToSync)
         : dirtySessions;
       if (effectiveTargetSessions.length === 0) {
         dirtyLocalRef.current = false;
@@ -1383,6 +1414,11 @@ export function AgentEntryPortal({
         setSyncState('synced');
         return;
       }
+      // Firestore rejects writes to locked slots when editUnlockedAfterCutoff is false;
+      // seller-name-only updates on closed slots are validated and persisted via Live Relay.
+      const firestoreTargetSessions: SessionId[] = canBypassSessionLock
+        ? effectiveTargetSessions
+        : effectiveTargetSessions.filter((sid) => !isSessionEditLockedLive(sid));
       inFlightSaveRef.current = true;
       inFlightStartedAtRef.current = Date.now();
       firstPendingEditAtRef.current = 0;
@@ -1397,7 +1433,7 @@ export function AgentEntryPortal({
         // 1. INSTANT LIVE RELAY (0 Firestore Reads / 0 Firestore Writes):
         // Fire in parallel with Firestore when not already delivered by scheduleCloudSave's 80ms/350ms relay!
         const relayPromise = relayDelivered
-          ? Promise.resolve<{ ok: boolean; paused?: boolean }>({ ok: true })
+          ? Promise.resolve<{ ok: boolean; paused?: boolean; slotClosed?: boolean }>({ ok: true })
           : relayPushAgentSheet({
               agencyId,
               agentId: currentAgent.agentId,
@@ -1409,30 +1445,31 @@ export function AgentEntryPortal({
               changedSessions: effectiveTargetSessions,
             });
 
-        // 2. Permanent Firestore persistence in parallel when Firestore quota is available
-        const firestorePromise: Promise<unknown> | null = !isFirestoreQuotaCooldownActive()
-          ? Promise.race([
-              saveAgentOwnSheet(
-                uid,
-                agencyId,
-                currentAgent,
-                targetDate,
-                sellerNamesRef.current,
-                itemOptionsRef.current,
-                limitThresholdRef.current,
-                clean1,
-                clean6,
-                clean8,
-                sheetExistsRef.current,
-                effectiveTargetSessions
-              ),
-              new Promise<never>((_, reject) => {
-                timeoutHandle = window.setTimeout(() => {
-                  reject(new Error('Save timed out'));
-                }, 12000);
-              }),
-            ])
-          : null;
+        // 2. Permanent Firestore persistence in parallel when Firestore quota is available & writable
+        const firestorePromise: Promise<unknown> | null =
+          firestoreTargetSessions.length > 0 && !isFirestoreQuotaCooldownActive()
+            ? Promise.race([
+                saveAgentOwnSheet(
+                  uid,
+                  agencyId,
+                  currentAgent,
+                  targetDate,
+                  sellerNamesRef.current,
+                  itemOptionsRef.current,
+                  limitThresholdRef.current,
+                  clean1,
+                  clean6,
+                  clean8,
+                  sheetExistsRef.current,
+                  firestoreTargetSessions
+                ),
+                new Promise<never>((_, reject) => {
+                  timeoutHandle = window.setTimeout(() => {
+                    reject(new Error('Save timed out'));
+                  }, 12000);
+                }),
+              ])
+            : null;
 
         const [relayRes, fsResult] = await Promise.all([
           relayPromise,
@@ -1447,6 +1484,14 @@ export function AgentEntryPortal({
         if (relayRes.paused && !adminPreviewMode) {
           setRevokedReason('Admin ne aapka Share Admin link pause kar diya hai.');
           return;
+        }
+        if (relayRes.slotClosed) {
+          for (const s of effectiveTargetSessions) {
+            if (!canBypassSessionLock && isSessionEditLockedLive(s)) {
+              pendingDirtySessionsRef.current.delete(s);
+              sellerOnlyDirtySessionsRef.current.delete(s);
+            }
+          }
         }
         if (relayRes.ok) {
           relayDelivered = true;
@@ -1465,7 +1510,11 @@ export function AgentEntryPortal({
             throw fsResult.err;
           }
         } else if (!firestorePromise && !relayDelivered) {
-          throw new Error('Firebase limit full hai — Live Relay se reconnect ho raha hai.');
+          throw new Error(
+            firestoreTargetSessions.length === 0
+              ? 'Live Relay se seller name update retry ho raha hai.'
+              : 'Firebase limit full hai — Live Relay se reconnect ho raha hai.'
+          );
         }
 
         if (mySaveToken !== saveTokenRef.current) return;
@@ -1482,9 +1531,10 @@ export function AgentEntryPortal({
           '8PM': clean8,
         };
         for (const s of dirtySessions) {
-          // CRITICAL: Only mark session clean if Firestore confirmed (or quota cooldown) AND user didn't edit mid-flight!
+          // CRITICAL: Only mark session clean if Firestore confirmed (or quota cooldown / relay-only closed seller rename) AND user didn't edit mid-flight!
           if (!firestorePendingRetry && sessionEditRevRef.current[s] === sentRevs[s]) {
             pendingDirtySessionsRef.current.delete(s);
+            sellerOnlyDirtySessionsRef.current.delete(s);
             lastRemoteSessionSigsRef.current[s] = localSessionSigs[s];
             lastRemoteRowIdsBySessionRef.current[s] = new Set(cleanBySession[s].map((r) => r.id));
           } else if (sessionEditRevRef.current[s] !== sentRevs[s]) {
@@ -1589,9 +1639,19 @@ export function AgentEntryPortal({
   flushCloudSaveRef.current = flushCloudSave;
 
   const scheduleCloudSave = useCallback(
-    (nextEntries: Record<SessionId, TicketEntryRow[]>, changedSessionId: SessionId, instantDiscrete = false) => {
+    (
+      nextEntries: Record<SessionId, TicketEntryRow[]>,
+      changedSessionId: SessionId,
+      instantDiscrete = false,
+      allowSellerOnlyLocked = false
+    ) => {
       if (!agentRef.current || !agencyRef.current) return;
-      if (!canBypassSessionLock && isSessionEditLockedLive(changedSessionId)) return;
+      const canSaveChangedSession =
+        canBypassSessionLock ||
+        !isSessionEditLockedLive(changedSessionId) ||
+        allowSellerOnlyLocked ||
+        sellerOnlyDirtySessionsRef.current.has(changedSessionId);
+      if (!canSaveChangedSession) return;
       const clean1 = sanitizeSheetEntriesForCloud(nextEntries['1PM'], undefined, AGENT_SHEET_MAX_ROWS);
       const clean6 = sanitizeSheetEntriesForCloud(nextEntries['6PM'], undefined, AGENT_SHEET_MAX_ROWS);
       const clean8 = sanitizeSheetEntriesForCloud(nextEntries['8PM'], undefined, AGENT_SHEET_MAX_ROWS);
@@ -1644,13 +1704,15 @@ export function AgentEntryPortal({
         const targetDate = entriesDateRef.current || curAgency.date;
         if (curAgency.date && targetDate && targetDate < curAgency.date) return;
         const rawSentSessions = Array.from(pendingDirtySessionsRef.current);
-        const sentSessions = canBypassSessionLock
-          ? rawSentSessions
-          : rawSentSessions.filter((sid) => !isSessionEditLockedLive(sid));
+        const canSendSid = (sid: SessionId) =>
+          canBypassSessionLock ||
+          !isSessionEditLockedLive(sid) ||
+          sellerOnlyDirtySessionsRef.current.has(sid);
+        const sentSessions = rawSentSessions.filter(canSendSid);
         const finalSentSessions =
           sentSessions.length > 0
             ? sentSessions
-            : canBypassSessionLock || !isSessionEditLockedLive(changedSessionId)
+            : canSendSid(changedSessionId) || allowSellerOnlyLocked
               ? [changedSessionId]
               : [];
         if (finalSentSessions.length === 0) return;
@@ -1673,9 +1735,18 @@ export function AgentEntryPortal({
             entriesDateRef.current = res.staleDate;
             return;
           }
+          if (res.slotClosed) {
+            for (const sid of finalSentSessions) {
+              if (!canBypassSessionLock && isSessionEditLockedLive(sid)) {
+                pendingDirtySessionsRef.current.delete(sid);
+                sellerOnlyDirtySessionsRef.current.delete(sid);
+              }
+            }
+            return;
+          }
           if (res.ok) {
             lastRelaySigRef.current = liveSig;
-            // Only mark 'synced' here if Firestore is in quota cooldown; otherwise wait for Firestore durability!
+            // Only mark 'synced' here if Firestore is in quota cooldown; otherwise wait for Firestore durability / flush!
             if (isFirestoreQuotaCooldownActive()) {
               const latestNow = latestEntriesRef.current;
               const latestSigNow = serializeSheetEntries(
@@ -1710,7 +1781,7 @@ export function AgentEntryPortal({
         }, debounceMs);
       }
     },
-    [agencyId, adminPreviewMode, flushCloudSave]
+    [agencyId, adminPreviewMode, canBypassSessionLock, flushCloudSave, isSessionEditLockedLive]
   );
 
   // Auto-flush recovered unsaved cache once agency & sheet have hydrated (works via Relay even if Firestore limit is 0!)
@@ -1849,12 +1920,24 @@ export function AgentEntryPortal({
     }));
   };
 
+  const isSellerNameOnlyPatch = (patch: Partial<TicketEntryRow>): boolean => {
+    const keys = Object.keys(patch);
+    return keys.length > 0 && keys.every((k) => k === 'name');
+  };
+
   const commitSessionRows = (
     sessionId: SessionId,
     rawNextRows: TicketEntryRow[],
-    instantDiscrete = false
+    instantDiscrete = false,
+    allowSellerOnlyLocked = false
   ) => {
-    if (isSessionEditLocked(sessionId)) return;
+    const locked = isSessionEditLocked(sessionId);
+    if (locked && !allowSellerOnlyLocked) return;
+    if (locked && allowSellerOnlyLocked) {
+      sellerOnlyDirtySessionsRef.current.add(sessionId);
+    } else {
+      sellerOnlyDirtySessionsRef.current.delete(sessionId);
+    }
     const agencyDate = agencyRef.current?.date || '';
     const localDate = entriesDateRef.current;
     // If Agency already rolled to a new date while old rows were still in state, wipe the other sessions too!
@@ -1904,7 +1987,7 @@ export function AgentEntryPortal({
         },
       });
     }
-    scheduleCloudSave(next, sessionId, instantDiscrete);
+    scheduleCloudSave(next, sessionId, instantDiscrete, allowSellerOnlyLocked);
     setEntries(next);
   };
 
@@ -1913,10 +1996,12 @@ export function AgentEntryPortal({
     rowId: string,
     patch: Partial<TicketEntryRow>
   ) => {
-    if (isSessionEditLocked(sessionId)) return;
+    const sellerOnly = isSellerNameOnlyPatch(patch);
+    const locked = isSessionEditLocked(sessionId);
+    if (locked && !sellerOnly) return;
     const prevRows = latestEntriesRef.current[sessionId];
     const updated = prevRows.map((r) => (r.id === rowId ? { ...r, ...patch } : r));
-    commitSessionRows(sessionId, updated, false);
+    commitSessionRows(sessionId, updated, locked && sellerOnly, sellerOnly);
   };
 
   const handleDeleteSessionRow = (sessionId: SessionId, rowId: string) => {
@@ -1977,17 +2062,21 @@ export function AgentEntryPortal({
     sessionId: SessionId,
     patches: Array<{ rowId: string; patch: Partial<TicketEntryRow> }>
   ) => {
-    if (isSessionEditLocked(sessionId)) return;
+    const sellerOnly = patches.length > 0 && patches.every((p) => isSellerNameOnlyPatch(p.patch));
+    const locked = isSessionEditLocked(sessionId);
+    if (locked && !sellerOnly) return;
     if (patches.length === 0) return;
     const map = new Map(patches.map((p) => [p.rowId, p.patch]));
     const prevRows = latestEntriesRef.current[sessionId];
-    pushUndoSnapshot(sessionId, prevRows);
+    if (!locked) {
+      pushUndoSnapshot(sessionId, prevRows);
+    }
     const updated = prevRows.map((row) => {
       const p = map.get(row.id);
       if (!p) return row;
       return { ...row, ...p };
     });
-    commitSessionRows(sessionId, updated, true);
+    commitSessionRows(sessionId, updated, true, sellerOnly);
   };
 
   const handleAddRows = (sessionId: SessionId, count: number) => {
@@ -2349,27 +2438,28 @@ export function AgentEntryPortal({
             </button>
 
             {adminPreviewMode &&
-              (sessionLockMap['1PM'].isLocked ||
+              (isUnlockedByAdmin ||
+                sessionLockMap['1PM'].isLocked ||
                 sessionLockMap['6PM'].isLocked ||
                 sessionLockMap['8PM'].isLocked) && (
                 <button
                   type="button"
+                  disabled={unlockToggleBusy}
                   onClick={() => {
-                    AppSounds.tap();
-                    setAdminEditUnlocked((v) => !v);
+                    void handleToggleAdminEditUnlocked();
                   }}
                   title={
-                    adminEditUnlocked
-                      ? 'Main Admin Edit Unlocked — tap to lock back to View-Only preview'
-                      : 'Viewing exact Share Admin View-Only lock — tap to unlock Main Admin edit/delete'
+                    isUnlockedByAdmin
+                      ? 'Share Admin Edit Unlocked — tap to lock back to View-Only'
+                      : 'Slot band hai — tap karein to Share Admin bhi edit/delete kar payega'
                   }
-                  className={`inline-flex items-center gap-1 h-9 px-2.5 text-[11px] font-extrabold rounded-xl border cursor-pointer transition-colors ${
-                    adminEditUnlocked
+                  className={`inline-flex items-center gap-1 h-9 px-2.5 text-[11px] font-extrabold rounded-xl border cursor-pointer transition-colors disabled:opacity-60 ${
+                    isUnlockedByAdmin
                       ? 'bg-amber-400 text-slate-950 border-amber-300 hover:bg-amber-300'
                       : 'bg-rose-500/25 text-rose-100 border-rose-300/45 hover:bg-rose-500/35'
                   }`}
                 >
-                  {adminEditUnlocked ? (
+                  {isUnlockedByAdmin ? (
                     <>
                       <Unlock className="w-3.5 h-3.5 shrink-0" />
                       <span>Admin Edit</span>
@@ -2477,7 +2567,7 @@ export function AgentEntryPortal({
             </button>
             {AGENT_SESSION_TABS.map((tab) => {
               const isActive = activeTab === tab.id;
-              const locked = sessionLockMap[tab.id].isLocked;
+              const locked = isSessionEditLocked(tab.id);
               return (
                 <button
                   key={tab.id}
@@ -2525,7 +2615,7 @@ export function AgentEntryPortal({
                   className="kk-brand-gradient kk-kpi-tickets text-white rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] hover:brightness-110 transition-all cursor-pointer overflow-hidden"
                 >
                   <div className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
-                    {sessionLockMap['1PM'].isLocked && (
+                    {isSessionEditLocked('1PM') && (
                       <Lock className="w-2.5 h-2.5 text-rose-300 shrink-0" />
                     )}
                     <span>Morning (1PM)</span>
@@ -2543,7 +2633,7 @@ export function AgentEntryPortal({
                   className="kk-brand-gradient kk-kpi-gross text-white rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] hover:brightness-110 transition-all cursor-pointer overflow-hidden"
                 >
                   <div className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
-                    {sessionLockMap['6PM'].isLocked && (
+                    {isSessionEditLocked('6PM') && (
                       <Lock className="w-2.5 h-2.5 text-rose-300 shrink-0" />
                     )}
                     <span>Day (6PM)</span>
@@ -2561,7 +2651,7 @@ export function AgentEntryPortal({
                   className="kk-brand-gradient kk-kpi-prizes text-white rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-4 sm:py-3 text-center border border-white/15 shadow-[0_3px_10px_-3px_rgba(11,30,71,0.38)] hover:brightness-110 transition-all cursor-pointer overflow-hidden"
                 >
                   <div className="inline-flex items-center justify-center gap-1 text-[10px] sm:text-[11px] leading-none font-bold tracking-wide text-white/80 whitespace-nowrap">
-                    {sessionLockMap['8PM'].isLocked && (
+                    {isSessionEditLocked('8PM') && (
                       <Lock className="w-2.5 h-2.5 text-rose-300 shrink-0" />
                     )}
                     <span>Evening (8PM)</span>
@@ -2853,6 +2943,7 @@ export function AgentEntryPortal({
                 teamExistingRows={teamPreviewRows}
                 readOnly={isSessionEditLocked(activeSession)}
                 allowReadOnlyRangeDrag={true}
+                allowSellerAutofillWhenReadOnly={true}
                 enableAiScanner={true}
                 aiScannerAuth={{
                   agencyId,
@@ -2866,16 +2957,16 @@ export function AgentEntryPortal({
                       <div
                         className={`border rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
                           st.isLocked
-                            ? adminEditUnlocked
+                            ? isUnlockedByAdmin
                               ? 'bg-amber-50 border-amber-300 text-amber-950'
                               : 'bg-rose-50 border-rose-200 text-rose-950'
                             : 'bg-amber-50 border-amber-200 text-amber-950'
                         }`}
                       >
                         <span className="inline-flex items-center gap-1.5 font-extrabold">
-                          {st.isLocked && !adminEditUnlocked ? (
+                          {st.isLocked && !isUnlockedByAdmin ? (
                             <Lock className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                          ) : st.isLocked && adminEditUnlocked ? (
+                          ) : st.isLocked && isUnlockedByAdmin ? (
                             <Unlock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
                           ) : (
                             <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
@@ -2883,26 +2974,26 @@ export function AgentEntryPortal({
                           <span>
                             Share Admin Cutoff: {st.cutoffLabel} IST{' '}
                             {st.isLocked
-                              ? adminEditUnlocked
-                                ? '(Main Admin Edit Unlocked)'
-                                : '(Band — View-Only)'
+                              ? isUnlockedByAdmin
+                                ? '(Unlocked — Share Admin bhi Edit/Delete kar sakta hai)'
+                                : '(Band — View & Seller Name Autofill)'
                               : `(${st.remainingLabel})`}
                           </span>
                         </span>
-                        {st.isLocked ? (
+                        {st.isLocked || isUnlockedByAdmin ? (
                           <button
                             type="button"
+                            disabled={unlockToggleBusy}
                             onClick={() => {
-                              AppSounds.tap();
-                              setAdminEditUnlocked((v) => !v);
+                              void handleToggleAdminEditUnlocked();
                             }}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
-                              adminEditUnlocked
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors disabled:opacity-60 ${
+                              isUnlockedByAdmin
                                 ? 'bg-slate-900 text-white hover:bg-slate-800'
                                 : 'bg-rose-600 text-white hover:bg-rose-700'
                             }`}
                           >
-                            {adminEditUnlocked ? (
+                            {isUnlockedByAdmin ? (
                               <>
                                 <Lock className="w-3 h-3" />
                                 <span>Lock View-Only</span>
@@ -2922,6 +3013,23 @@ export function AgentEntryPortal({
                       </div>
                     );
                   }
+                  if (st.isLocked && isUnlockedByAdmin) {
+                    return (
+                      <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded-2xl px-3.5 py-3 flex items-start gap-2.5 shadow-xs">
+                        <span className="w-8 h-8 rounded-xl bg-amber-100 border border-amber-300 text-amber-700 flex items-center justify-center shrink-0 mt-0.5">
+                          <Unlock className="w-4 h-4" />
+                        </span>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-xs sm:text-sm font-black text-amber-950">
+                            {`${activeSession} Edit Unlocked Hai (Main Admin Permission)`}
+                          </div>
+                          <p className="text-[11px] font-semibold text-amber-900/90 leading-snug">
+                            {`Main Admin ne ${st.cutoffLabel} IST ke baad bhi Edit aur Delete unlock kar diya hai. Jab tak dobara lock na ho aap change/delete kar sakte hain.`}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  }
                   if (st.isLocked) {
                     return (
                       <div className="bg-rose-50 border border-rose-200 text-rose-950 rounded-2xl px-3.5 py-3 flex items-start gap-2.5 shadow-xs">
@@ -2933,7 +3041,7 @@ export function AgentEntryPortal({
                             {`${activeSession} Edit Band Ho Gaya (${st.cutoffLabel} IST Cutoff)`}
                           </div>
                           <p className="text-[11px] font-semibold text-rose-800/90 leading-snug">
-                            {`${activeSession} slot ka time (${st.cutoffLabel}) band ho gaya hai. Ab koi bhi data edit ya delete nahi ho sakta — sirf View allowed hai. Sirf Main Admin ke paas sab permission hai.`}
+                            {`${activeSession} slot ka time (${st.cutoffLabel}) band ho gaya hai. Ticket edit/delete band hai — sirf View aur Seller Name change/autofill allowed hai.`}
                           </p>
                         </div>
                       </div>

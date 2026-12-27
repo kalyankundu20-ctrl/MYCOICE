@@ -2573,6 +2573,7 @@ export default function App() {
       active: a.active !== false,
       accessKey: a.accessKey || '',
       assignedUid: a.assignedUid || '',
+      editUnlockedAfterCutoff: Boolean(a.editUnlockedAfterCutoff),
     }));
     const localSellerByUpper = new Map<string, Seller>();
     for (const s of state.sellers) {

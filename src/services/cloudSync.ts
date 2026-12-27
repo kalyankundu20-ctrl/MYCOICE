@@ -199,6 +199,7 @@ export interface CloudAgentDoc {
   active: boolean;
   accessKey: string;
   assignedUid: string;
+  editUnlockedAfterCutoff?: boolean;
   lastOpenedAt?: unknown;
   lastClosedAt?: unknown;
   openCount?: number;
@@ -8215,6 +8216,7 @@ export async function createAgentAccountCloud(
     active: true,
     accessKey,
     assignedUid: '',
+    editUnlockedAfterCutoff: false,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -8266,7 +8268,23 @@ export async function createAgentAccountCloud(
     active: true,
     accessKey,
     assignedUid: '',
+    editUnlockedAfterCutoff: false,
   };
+}
+
+export async function toggleAgentEditUnlockedCloud(
+  agent: CloudAgentDoc,
+  unlocked: boolean
+): Promise<void> {
+  const path = `agencies/${agent.agencyId}/agents/${agent.agentId}`;
+  try {
+    await updateDoc(doc(db, 'agencies', agent.agencyId, 'agents', agent.agentId), {
+      editUnlockedAfterCutoff: unlocked,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
 }
 
 export async function toggleAgentActiveCloud(

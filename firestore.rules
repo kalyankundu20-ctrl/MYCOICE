@@ -174,6 +174,13 @@ service cloud.firestore {
         );
     }
 
+    function isAgentEditUnlocked(agencyId, agentId) {
+      let agentPath = /databases/$(database)/documents/agencies/$(agencyId)/agents/$(agentId);
+      return exists(agentPath) &&
+        ('editUnlockedAfterCutoff' in get(agentPath).data) &&
+        get(agentPath).data.editUnlockedAfterCutoff == true;
+    }
+
     // Server-clock IST session cutoff check (1PM -> 12:55=775, 6PM -> 17:55=1075, 8PM -> 19:55=1195)
     // Applied strictly to Sellers & Masters; Admin is always exempt.
     // Matches client sessionLock.ts: future date is always open; otherwise follow exact IST cutoff times.
@@ -545,7 +552,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'agencyId', 'agentId', 'name', 'ownerUid', 'adminUids',
-          'active', 'accessKey', 'assignedUid', 'lastOpenedAt', 'lastClosedAt', 'openCount',
+          'active', 'accessKey', 'assignedUid', 'editUnlockedAfterCutoff',
+          'lastOpenedAt', 'lastClosedAt', 'openCount',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.agencyId) &&
@@ -556,6 +564,7 @@ service cloud.firestore {
         data.active is bool &&
         isValidAccessKey(data.accessKey) &&
         isValidOptionalId(data.assignedUid) &&
+        (!('editUnlockedAfterCutoff' in data) || data.editUnlockedAfterCutoff is bool) &&
         (!('lastOpenedAt' in data) || data.lastOpenedAt is timestamp) &&
         (!('lastClosedAt' in data) || data.lastClosedAt is timestamp) &&
         (!('openCount' in data) || (data.openCount is number && data.openCount >= 0 && data.openCount <= 1000000)) &&
@@ -1529,7 +1538,7 @@ service cloud.firestore {
             (
               isExistingDocAdmin() &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'name', 'adminUids', 'active', 'accessKey', 'assignedUid', 'updatedAt'
+                'name', 'adminUids', 'active', 'accessKey', 'assignedUid', 'editUnlockedAfterCutoff', 'updatedAt'
               ])
             ) ||
             (
@@ -1567,7 +1576,7 @@ service cloud.firestore {
             (
               isAgencyAdmin(agencyId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'name', 'adminUids', 'active', 'accessKey', 'assignedUid', 'updatedAt'
+                'name', 'adminUids', 'active', 'accessKey', 'assignedUid', 'editUnlockedAfterCutoff', 'updatedAt'
               ])
             )
           );
@@ -1601,9 +1610,9 @@ service cloud.firestore {
               incoming().assignedUid == request.auth.uid &&
               incoming().ownerUid == get(/databases/$(database)/documents/agencies/$(agencyId)).data.ownerUid &&
               incoming().date == get(/databases/$(database)/documents/agencies/$(agencyId)).data.date &&
-              (incoming().entries1PM.size() == 0 || isSessionAllowedForAgency(agencyId, 780)) &&
-              (incoming().entries6PM.size() == 0 || isSessionAllowedForAgency(agencyId, 1080)) &&
-              (incoming().entries8PM.size() == 0 || isSessionAllowedForAgency(agencyId, 1200))
+              (incoming().entries1PM.size() == 0 || isSessionAllowedForAgency(agencyId, 780) || isAgentEditUnlocked(agencyId, agentId)) &&
+              (incoming().entries6PM.size() == 0 || isSessionAllowedForAgency(agencyId, 1080) || isAgentEditUnlocked(agencyId, agentId)) &&
+              (incoming().entries8PM.size() == 0 || isSessionAllowedForAgency(agencyId, 1200) || isAgentEditUnlocked(agencyId, agentId))
             )
           );
         allow update: if isSignedIn() && isValidId(agencyId) && isValidId(agentId) &&
@@ -1624,7 +1633,7 @@ service cloud.firestore {
               ])
             ) ||
             (
-              // Action 2: Share Admin editing their own sheet (strict 1:00 / 6:00 / 8:00 PM IST cutoffs)
+              // Action 2: Share Admin editing their own sheet (strict 1:00 / 6:00 / 8:00 PM IST cutoffs unless unlocked by Main Admin)
               isAgentLinkMember(agencyId, agentId) &&
               (
                 incoming().date == existing().date ||
@@ -1637,9 +1646,9 @@ service cloud.firestore {
                 'assignedUid', 'date', 'entries1PM', 'entries6PM', 'entries8PM', 'updatedByUid', 'updatedAt'
               ]) &&
               (!incoming().diff(existing()).affectedKeys().hasAny(['assignedUid']) || incoming().assignedUid == request.auth.uid) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries1PM']) || isSheetSessionAllowed(agencyId, existing().date, 780)) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries6PM']) || isSheetSessionAllowed(agencyId, existing().date, 1080)) &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['entries8PM']) || isSheetSessionAllowed(agencyId, existing().date, 1200))
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries1PM']) || isSheetSessionAllowed(agencyId, existing().date, 780) || isAgentEditUnlocked(agencyId, agentId)) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries6PM']) || isSheetSessionAllowed(agencyId, existing().date, 1080) || isAgentEditUnlocked(agencyId, agentId)) &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['entries8PM']) || isSheetSessionAllowed(agencyId, existing().date, 1200) || isAgentEditUnlocked(agencyId, agentId))
             ) ||
             (
               incoming().assignedUid == request.auth.uid &&

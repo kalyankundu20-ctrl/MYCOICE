@@ -185,6 +185,7 @@ interface RelayAgentRecord {
   accessKey: string;
   assignedUid: string;
   assignedUids?: string[];
+  editUnlockedAfterCutoff?: boolean;
   updatedAtMs: number;
 }
 
@@ -377,6 +378,28 @@ function isRelaySessionOpenIST(
   }
   const istMinutes = ist.getUTCHours() * 60 + ist.getUTCMinutes();
   return istMinutes < RELAY_CUTOFF_MINUTES[role][sessionId];
+}
+
+export function isSellerRenameOnlyRows(
+  prevRows: RelayTicketRow[],
+  nextRows: RelayTicketRow[]
+): boolean {
+  if (prevRows.length === 0 || nextRows.length !== prevRows.length) return false;
+  for (let i = 0; i < prevRows.length; i++) {
+    const p = prevRows[i];
+    const n = nextRows[i];
+    if (
+      n.id !== p.id ||
+      n.item !== p.item ||
+      n.start !== p.start ||
+      n.end !== p.end ||
+      n.qtyOverride !== p.qtyOverride ||
+      n.rangeOverride !== p.rangeOverride
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 const ALLOWED_READ_SOURCES = new Set([
@@ -633,6 +656,7 @@ function buildPublicAgentDoc(agent: RelayAgentRecord) {
     active: agent.active,
     accessKey: agent.accessKey,
     assignedUid: agent.assignedUid,
+    editUnlockedAfterCutoff: Boolean(agent.editUnlockedAfterCutoff),
   };
 }
 
@@ -916,6 +940,10 @@ app.post('/api/relay/admin/sync-registry', async (req: Request, res: Response) =
         ? [...prevUids.slice(-19), nextAssignedUid]
         : prevUids;
       const nextName = sanitizeString(a.name, 60, prev?.name || 'SHARE ADMIN');
+      const nextEditUnlocked =
+        typeof a.editUnlockedAfterCutoff === 'boolean'
+          ? a.editUnlockedAfterCutoff
+          : Boolean(prev?.editUnlockedAfterCutoff);
       bucket.agents[agentId] = {
         agencyId,
         agentId,
@@ -926,6 +954,7 @@ app.post('/api/relay/admin/sync-registry', async (req: Request, res: Response) =
         accessKey: nextAccessKey,
         assignedUid: nextAssignedUid,
         assignedUids: nextAssignedUids,
+        editUnlockedAfterCutoff: nextEditUnlocked,
         updatedAtMs: now,
       };
       if (prev && prev.active && !nextActive) {
@@ -1208,6 +1237,51 @@ app.post('/api/relay/admin/agent-sheet', async (req: Request, res: Response) => 
   res.json({ ok: true, updatedAtMs: now });
 });
 
+// 3a. Main Admin locks or unlocks Share Admin post-cutoff edit/delete permission -> instant broadcast
+app.post('/api/relay/admin/agent-unlock', async (req: Request, res: Response) => {
+  const user = await verifyFirebaseIdToken(extractBearerToken(req));
+  if (!user) {
+    res.status(401).json({ error: 'UNAUTHENTICATED' });
+    return;
+  }
+  const body = (req.body || {}) as Record<string, unknown>;
+  const agencyId = sanitizeId(body.agencyId, DEFAULT_AGENCY_ID);
+  const agentId = sanitizeId(body.agentId, '');
+  if (!agentId) {
+    res.status(400).json({ error: 'INVALID_AGENT_ID' });
+    return;
+  }
+  const bucket = getOrCreateBucket(agencyId);
+  if (!isAuthorizedAdmin(user, bucket)) {
+    res.status(403).json({ error: 'ADMIN_ONLY' });
+    return;
+  }
+  const agent = bucket.agents[agentId];
+  if (!agent) {
+    res.status(404).json({ error: 'AGENT_NOT_REGISTERED' });
+    return;
+  }
+  agent.editUnlockedAfterCutoff = Boolean(body.unlocked);
+  agent.updatedAtMs = Date.now();
+  schedulePersist();
+
+  const publicAgent = buildPublicAgentDoc(agent);
+  broadcastToAgent(agencyId, agentId, {
+    type: 'relay:agent-meta',
+    agent: publicAgent,
+  });
+  broadcastToAdmins(
+    agencyId,
+    {
+      type: 'relay:agent-meta',
+      agent: publicAgent,
+    },
+    user.uid
+  );
+
+  res.json({ ok: true, agent: publicAgent });
+});
+
 // 4. Share Admin bootstrap (works even when Firestore Read Limit = 0!)
 app.post('/api/relay/agent/bootstrap', async (req: Request, res: Response) => {
   const user = await verifyFirebaseIdToken(extractBearerToken(req));
@@ -1272,10 +1346,28 @@ app.post('/api/relay/agent/sheet', async (req: Request, res: Response) => {
 
   const changedSessions = sanitizeChangedSessions(body.changedSessions);
   const callerIsAdmin = isAuthorizedAdmin(user, bucket);
+  const isAgentUnlocked = Boolean(agent.editUnlockedAfterCutoff);
   const effectiveDate = incomingDate || bucket.agency.date;
-  const allowedSessions: SessionId[] = callerIsAdmin
-    ? changedSessions
-    : changedSessions.filter((sid) => isRelaySessionOpenIST(effectiveDate, sid, 'agent', now));
+
+  const incoming1PM = sanitizeRows(body.entries1PM);
+  const incoming6PM = sanitizeRows(body.entries6PM);
+  const incoming8PM = sanitizeRows(body.entries8PM);
+
+  const prev1PM = prev?.entries1PM || [];
+  const prev6PM = prev?.entries6PM || [];
+  const prev8PM = prev?.entries8PM || [];
+
+  const allowFull1PM = callerIsAdmin || isAgentUnlocked || isRelaySessionOpenIST(effectiveDate, '1PM', 'agent', now);
+  const allowFull6PM = callerIsAdmin || isAgentUnlocked || isRelaySessionOpenIST(effectiveDate, '6PM', 'agent', now);
+  const allowFull8PM = callerIsAdmin || isAgentUnlocked || isRelaySessionOpenIST(effectiveDate, '8PM', 'agent', now);
+
+  const canAcceptSession = (sid: SessionId): boolean => {
+    if (sid === '1PM') return allowFull1PM || isSellerRenameOnlyRows(prev1PM, incoming1PM);
+    if (sid === '6PM') return allowFull6PM || isSellerRenameOnlyRows(prev6PM, incoming6PM);
+    return allowFull8PM || isSellerRenameOnlyRows(prev8PM, incoming8PM);
+  };
+
+  const allowedSessions: SessionId[] = changedSessions.filter(canAcceptSession);
 
   if (allowedSessions.length === 0) {
     res.status(403).json({
@@ -1298,9 +1390,9 @@ app.post('/api/relay/agent/sheet', async (req: Request, res: Response) => {
     sellerNames: prev?.sellerNames?.length ? prev.sellerNames : bucket.agency.sellerNames,
     itemOptions: prev?.itemOptions?.length ? prev.itemOptions : bucket.agency.itemOptions,
     limitThreshold: prev?.limitThreshold || bucket.agency.limitThreshold || 10,
-    entries1PM: allowedSessions.includes('1PM') ? sanitizeRows(body.entries1PM) : prev?.entries1PM || [],
-    entries6PM: allowedSessions.includes('6PM') ? sanitizeRows(body.entries6PM) : prev?.entries6PM || [],
-    entries8PM: allowedSessions.includes('8PM') ? sanitizeRows(body.entries8PM) : prev?.entries8PM || [],
+    entries1PM: allowedSessions.includes('1PM') ? incoming1PM : prev1PM,
+    entries6PM: allowedSessions.includes('6PM') ? incoming6PM : prev6PM,
+    entries8PM: allowedSessions.includes('8PM') ? incoming8PM : prev8PM,
     updatedByUid: user.uid,
     updatedAtMs: now,
   };

@@ -418,6 +418,7 @@
         "active": { "type": "boolean" },
         "accessKey": { "type": "string", "minLength": 16, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "assignedUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "editUnlockedAfterCutoff": { "type": "boolean" },
         "lastOpenedAt": { "type": "string", "format": "date-time" },
         "lastClosedAt": { "type": "string", "format": "date-time" },
         "openCount": { "type": "number" },

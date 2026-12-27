@@ -323,6 +323,7 @@ interface VirtualSheetRowProps {
   sessionId: SessionId;
   sessionDefaultItem: string;
   readOnly: boolean;
+  allowSellerAutofillWhenReadOnly?: boolean;
   allowReadOnlyRangeDrag?: boolean;
   commitDelayMs: number;
   isRowSelected: boolean;
@@ -352,6 +353,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
   sessionId,
   sessionDefaultItem,
   readOnly,
+  allowSellerAutofillWhenReadOnly = false,
   allowReadOnlyRangeDrag = false,
   commitDelayMs,
   isRowSelected,
@@ -375,6 +377,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
   onRequestDeleteRow,
 }: VirtualSheetRowProps) {
   const isAutofilled = row.name.trim() === '' && row.resolvedName !== '';
+  const canEditSellerCell = !readOnly || allowSellerAutofillWhenReadOnly;
   const enableReadOnlyDrag = readOnly && allowReadOnlyRangeDrag;
   const readOnlyCellDragStyle = enableReadOnlyDrag
     ? ({ WebkitTouchCallout: 'none', WebkitUserSelect: 'none' } as React.CSSProperties)
@@ -443,7 +446,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
         data-cell-col={0}
         onTouchStart={(e) => onCellTouchStart(visibleIdx, 0, e)}
         onMouseDown={(e) => onCellMouseDown(visibleIdx, 0, e)}
-        onClick={enableReadOnlyDrag ? () => onReadOnlyCellTap(visibleIdx, 0) : undefined}
+        onClick={enableReadOnlyDrag && !canEditSellerCell ? () => onReadOnlyCellTap(visibleIdx, 0) : undefined}
         style={readOnlyCellDragStyle}
         className={`relative p-0.5 sm:px-1.5 sm:py-1 border-r border-slate-200/70 dark:border-slate-700/55 align-middle ${readOnlyCellDragClass}`}
       >
@@ -476,7 +479,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
               </span>
             );
           })()}
-          {!readOnly && (
+          {canEditSellerCell && (
             <>
               <select
                 aria-label={`Row ${row.rowIndex + 2} Seller Name`}
@@ -748,6 +751,7 @@ interface SessionSheetViewProps {
   lockedPartyName?: string;
   hideLimitDispatch?: boolean;
   readOnly?: boolean;
+  allowSellerAutofillWhenReadOnly?: boolean;
   allowReadOnlyRangeDrag?: boolean;
   lockNotice?: ReactNode;
   teamExistingRows?: TeamPreviewEntryLike[];
@@ -804,6 +808,7 @@ export const SessionSheetView = memo(function SessionSheetView({
   lockedPartyName,
   hideLimitDispatch = false,
   readOnly = false,
+  allowSellerAutofillWhenReadOnly = false,
   allowReadOnlyRangeDrag = false,
   lockNotice,
   highlightMasterPortalRows = false,
@@ -811,6 +816,7 @@ export const SessionSheetView = memo(function SessionSheetView({
   enableAiScanner = false,
   aiScannerAuth,
 }: SessionSheetViewProps) {
+  const canEditSellerWhenLocked = Boolean(readOnly && allowSellerAutofillWhenReadOnly);
   // Fit-to-screen table view so ALL columns stay visible cleanly
   const viewMode = 'table' as 'table' | 'cards';
   const [aiScannerOpen, setAiScannerOpen] = useState(false);
@@ -3066,7 +3072,10 @@ export const SessionSheetView = memo(function SessionSheetView({
   ]);
 
   const handleFillDownSelection = useCallback(() => {
-    if (readOnly) return;
+    const isSellerColOnly = Boolean(
+      cellRangeBounds && cellRangeBounds.minCol === 0 && cellRangeBounds.maxCol === 0
+    );
+    if (readOnly && !(canEditSellerWhenLocked && isSellerColOnly)) return;
     if (!cellRangeBounds || cellRangeBounds.maxRow <= cellRangeBounds.minRow) return;
     const sourceRow = filteredRows[cellRangeBounds.minRow];
     if (!sourceRow) return;
@@ -3098,6 +3107,7 @@ export const SessionSheetView = memo(function SessionSheetView({
       if (!targetRow) continue;
       const patch: Partial<TicketEntryRow> = { ...(patchByRowId.get(targetRow.id) || {}) };
       for (let c = cellRangeBounds.minCol; c <= cellRangeBounds.maxCol; c++) {
+        if (readOnly && c !== 0) continue;
         const key = EDITABLE_COLS[c];
         if (key === 'name') {
           if (!patchByRowId.has(targetRow.id)) {
@@ -3123,10 +3133,18 @@ export const SessionSheetView = memo(function SessionSheetView({
     onBatchPatchRows(patches);
     const fillCount = cellRangeBounds.maxRow - cellRangeBounds.minRow;
     showPasteNotice(`Filled down ${fillCount} row${fillCount > 1 ? 's' : ''}`);
-  }, [readOnly, cellRangeBounds, filteredRows, computation.rows, onBatchPatchRows, showPasteNotice]);
+  }, [
+    readOnly,
+    canEditSellerWhenLocked,
+    cellRangeBounds,
+    filteredRows,
+    computation.rows,
+    onBatchPatchRows,
+    showPasteNotice,
+  ]);
 
   const handleOpenBulkSellerEdit = useCallback(() => {
-    if (readOnly) return;
+    if (readOnly && !canEditSellerWhenLocked) return;
     AppSounds.tap();
     if (bulkEditOpen && bulkEditField === 'name') {
       setBulkEditOpen(false);
@@ -3143,7 +3161,16 @@ export const SessionSheetView = memo(function SessionSheetView({
     setBulkEditField('name');
     setBulkEditValue(currentSeller);
     setBulkEditOpen(true);
-  }, [readOnly, bulkEditOpen, bulkEditField, selectedRowIds, hasMultiCellRange, cellRangeBounds, filteredRows]);
+  }, [
+    readOnly,
+    canEditSellerWhenLocked,
+    bulkEditOpen,
+    bulkEditField,
+    selectedRowIds,
+    hasMultiCellRange,
+    cellRangeBounds,
+    filteredRows,
+  ]);
 
   const handleOpenBulkEdit = useCallback(() => {
     if (readOnly) return;
@@ -3200,7 +3227,7 @@ export const SessionSheetView = memo(function SessionSheetView({
   const handleApplyBulkEdit = useCallback(
     (e?: React.FormEvent) => {
       if (e) e.preventDefault();
-      if (readOnly) return;
+      if (readOnly && !(canEditSellerWhenLocked && bulkEditField === 'name')) return;
       const rawVal = bulkEditValue.trim();
 
       // Bulk Seller Name mode (checkboxes + Range OR multi-cell range) with autofill + boundary safety
@@ -3239,6 +3266,8 @@ export const SessionSheetView = memo(function SessionSheetView({
         setBulkEditOpen(false);
         return;
       }
+
+      if (readOnly) return;
 
       const patches: Array<{ rowId: string; patch: Partial<TicketEntryRow> }> = [];
 
@@ -3312,6 +3341,7 @@ export const SessionSheetView = memo(function SessionSheetView({
     },
     [
       readOnly,
+      canEditSellerWhenLocked,
       bulkEditValue,
       bulkEditField,
       hasMultiCellRange,
@@ -4729,6 +4759,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                             sessionId={sessionId}
                             sessionDefaultItem={sessionDefaultItem}
                             readOnly={readOnly}
+                            allowSellerAutofillWhenReadOnly={allowSellerAutofillWhenReadOnly}
                             allowReadOnlyRangeDrag={allowReadOnlyRangeDrag}
                             commitDelayMs={commitDelayMs}
                             isRowSelected={selectedRowIds.has(row.id)}
@@ -5207,7 +5238,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                     isTouchDragging ? 'pointer-events-none' : ''
                   }`}
                 >
-            {/* Google Sheets fx Stats Row: fx | SUM | AVG | MAX | MIN | COUNT */}
+            {/* Google Sheets fx Stats Row: fx | SUM | COUNT */}
             <div className="flex items-stretch border-b border-slate-200 dark:border-slate-700/70 bg-white dark:bg-[#0B162C] overflow-x-auto no-scrollbar font-mono-tabular">
               <div className="shrink-0 px-3 py-2 flex items-center justify-center border-r border-slate-200 dark:border-slate-700/70 bg-slate-50 dark:bg-slate-900/90">
                 <span className="font-serif italic font-extrabold text-base text-blue-600 dark:text-teal-300 select-none">
@@ -5218,15 +5249,6 @@ export const SessionSheetView = memo(function SessionSheetView({
                 <>
                   <div className="shrink-0 px-3 py-2 border-r border-slate-200 dark:border-slate-700/70 text-xs font-extrabold text-slate-950 dark:text-white whitespace-nowrap bg-blue-50/60 dark:bg-teal-500/15">
                     SUM: <span className="text-blue-700 dark:text-teal-300">{formatINR(selectionCalc.sum)}</span>
-                  </div>
-                  <div className="shrink-0 px-3 py-2 border-r border-slate-200 dark:border-slate-700/70 text-xs font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                    AVG: {formatINR(selectionCalc.avg)}
-                  </div>
-                  <div className="shrink-0 px-3 py-2 border-r border-slate-200 dark:border-slate-700/70 text-xs font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                    MAX: {formatINR(selectionCalc.max)}
-                  </div>
-                  <div className="shrink-0 px-3 py-2 border-r border-slate-200 dark:border-slate-700/70 text-xs font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                    MIN: {formatINR(selectionCalc.min)}
                   </div>
                   <div className="shrink-0 px-3 py-2 text-xs font-bold text-slate-600 dark:text-slate-400 whitespace-nowrap">
                     COUNT: {selectionCalc.count}
@@ -5258,35 +5280,40 @@ export const SessionSheetView = memo(function SessionSheetView({
                       {rangeSelectMode ? 'Tap End Row...' : 'Range'}
                     </button>
                   )}
-                  {!readOnly && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleOpenBulkSellerEdit}
-                        className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-xl cursor-pointer transition-colors ${
-                          bulkEditOpen && bulkEditField === 'name'
-                            ? 'bg-emerald-400 text-slate-950'
-                            : 'bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-300/35 text-white'
-                        }`}
-                      >
-                        <Users className="w-3 h-3" />
-                        <span>Seller</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleOpenBulkEdit}
-                        className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-xl cursor-pointer transition-colors ${
-                          bulkEditOpen && bulkEditField !== 'name'
-                            ? 'bg-sky-400 text-slate-950'
-                            : 'bg-white/15 hover:bg-white/25 text-white'
-                        }`}
-                      >
-                        <Pencil className="w-3 h-3" />
-                        <span>Edit</span>
-                      </button>
-                    </>
+                  {(!readOnly || canEditSellerWhenLocked) && (
+                    <button
+                      type="button"
+                      onClick={handleOpenBulkSellerEdit}
+                      className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-xl cursor-pointer transition-colors ${
+                        bulkEditOpen && bulkEditField === 'name'
+                          ? 'bg-emerald-400 text-slate-950'
+                          : 'bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-300/35 text-white'
+                      }`}
+                    >
+                      <Users className="w-3 h-3" />
+                      <span>Seller</span>
+                    </button>
                   )}
-                  {!readOnly && selectionCalc.canFillDown && (
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      onClick={handleOpenBulkEdit}
+                      className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-xl cursor-pointer transition-colors ${
+                        bulkEditOpen && bulkEditField !== 'name'
+                          ? 'bg-sky-400 text-slate-950'
+                          : 'bg-white/15 hover:bg-white/25 text-white'
+                      }`}
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>Edit</span>
+                    </button>
+                  )}
+                  {((!readOnly && selectionCalc.canFillDown) ||
+                    (canEditSellerWhenLocked &&
+                      selectionCalc.canFillDown &&
+                      cellRangeBounds &&
+                      cellRangeBounds.minCol === 0 &&
+                      cellRangeBounds.maxCol === 0)) && (
                     <button
                       type="button"
                       onClick={handleFillDownSelection}
@@ -5352,7 +5379,7 @@ export const SessionSheetView = memo(function SessionSheetView({
               </div>
             )}
 
-            {bulkEditOpen && !isTouchDragging && !readOnly && (
+            {bulkEditOpen && !isTouchDragging && (!readOnly || (canEditSellerWhenLocked && bulkEditField === 'name')) && (
               <form
                 onSubmit={handleApplyBulkEdit}
                 className="flex items-center gap-2 px-2.5 py-2 bg-[var(--kk-brand)] border-t border-white/15"

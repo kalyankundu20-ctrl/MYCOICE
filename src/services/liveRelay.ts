@@ -26,6 +26,7 @@ export interface RelayAgencyMetaPayload {
     active: boolean;
     accessKey: string;
     assignedUid: string;
+    editUnlockedAfterCutoff?: boolean;
   }>;
   parties?: Array<{
     partyId: string;
@@ -451,6 +452,27 @@ export async function relayPushAdminAgentSheet(params: {
   }
 }
 
+export async function relayToggleAgentEditUnlocked(params: {
+  agencyId: string;
+  agentId: string;
+  unlocked: boolean;
+}): Promise<CloudAgentDoc | null> {
+  if (typeof window === 'undefined' || navigator.onLine === false) return null;
+  try {
+    const res = await fetchRelayJson<{ ok: boolean; agent?: CloudAgentDoc }>(
+      '/api/relay/admin/agent-unlock',
+      {
+        method: 'POST',
+        body: params,
+        timeoutMs: 6000,
+      }
+    );
+    return res.ok && res.agent ? res.agent : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function relayBootstrapAgent(params: {
   agencyId: string;
   agentId?: string;
@@ -495,7 +517,13 @@ export async function relayPushAgentSheet(
     changedSessions?: SessionId[];
   },
   keepalive = false
-): Promise<{ ok: boolean; updatedAtMs?: number; staleDate?: string; paused?: boolean }> {
+): Promise<{
+  ok: boolean;
+  updatedAtMs?: number;
+  staleDate?: string;
+  paused?: boolean;
+  slotClosed?: boolean;
+}> {
   if (typeof window === 'undefined' || navigator.onLine === false) {
     return { ok: false };
   }
@@ -518,6 +546,9 @@ export async function relayPushAgentSheet(
         : {};
     if (msg === 'AGENT_PAUSED') {
       return { ok: false, paused: true };
+    }
+    if (msg === 'SLOT_CLOSED') {
+      return { ok: false, slotClosed: true };
     }
     if (msg === 'STALE_DATE' && typeof payload.agencyDate === 'string') {
       return { ok: false, staleDate: payload.agencyDate };
@@ -910,6 +941,8 @@ export function connectAgentLiveRelay(params: {
       }
     } else if (msg.type === 'relay:agency-meta' && msg.agency && typeof msg.agency === 'object') {
       params.onAgency(relayAgencyToCloudAgency(msg.agency as RelayAgencyWire));
+    } else if (msg.type === 'relay:agent-meta' && msg.agent && typeof msg.agent === 'object') {
+      params.onAgent(msg.agent as CloudAgentDoc);
     } else if (msg.type === 'relay:agent-sheet' && msg.sheet && typeof msg.sheet === 'object') {
       params.onSheet(relaySheetToCloudAgentSheet(msg.sheet as RelayAgentSheetWire));
     } else if (msg.type === 'relay:agent-paused') {
