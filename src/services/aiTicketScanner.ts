@@ -241,77 +241,77 @@ async function preprocessPhotoForLocalOcr(file: File): Promise<HTMLCanvasElement
 async function compressPhotoForAiVision(file: File): Promise<{ mimeType: 'image/jpeg'; data: string }> {
   const { source, width: origW, height: origH, cleanup } = await loadImageSource(file);
   try {
-    // Draw at high working resolution FIRST so thin horizontal slips inside tall black phone
-    // screenshots (e.g. 1170x2532 with a strip in the middle) get trimmed before downscaling.
-    const WORK_MAX_DIM = 2400;
-    const workScale = Math.min(1, WORK_MAX_DIM / Math.max(origW || 1, origH || 1));
-    const workW = Math.max(1, Math.round(origW * workScale));
-    const workH = Math.max(1, Math.round(origH * workScale));
+    const safeOrigW = Math.max(1, origW || 1);
+    const safeOrigH = Math.max(1, origH || 1);
 
-    const tempCanvas = document.createElement('canvas');
-    tempCanvas.width = workW;
-    tempCanvas.height = workH;
-    const tempCtx = tempCanvas.getContext('2d', { willReadFrequently: true });
-    if (!tempCtx) throw new Error('Browser canvas unavailable.');
-
-    tempCtx.fillStyle = '#ffffff';
-    tempCtx.fillRect(0, 0, workW, workH);
-    tempCtx.imageSmoothingEnabled = true;
-    tempCtx.imageSmoothingQuality = 'high';
-    tempCtx.drawImage(source, 0, 0, workW, workH);
-
-    // Fast strip sampling to trim solid black top/bottom letterbox bars on phone screenshots
-    let cropTop = 0;
-    let cropBottom = workH - 1;
+    // Ultra-fast 1-shot 96x96 probe (<1ms, 1 single GPU readback instead of 140!) to detect
+    // solid black top/bottom letterbox bars on tall phone screenshots before cropping directly from source.
+    let srcCropY = 0;
+    let srcCropH = safeOrigH;
     try {
-      const isRowNearBlack = (y: number): boolean => {
-        const row = tempCtx.getImageData(0, y, workW, 1).data;
-        let brightPixels = 0;
-        const step = Math.max(1, Math.floor(workW / 40));
-        let sampled = 0;
-        for (let x = 0; x < workW; x += step) {
-          const idx = x * 4;
-          const lum = 0.299 * row[idx] + 0.587 * row[idx + 1] + 0.114 * row[idx + 2];
-          if (lum > 35) brightPixels++;
-          sampled++;
+      const probeSize = 96;
+      const probeCanvas = document.createElement('canvas');
+      probeCanvas.width = probeSize;
+      probeCanvas.height = probeSize;
+      const probeCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
+      if (probeCtx) {
+        probeCtx.fillStyle = '#ffffff';
+        probeCtx.fillRect(0, 0, probeSize, probeSize);
+        probeCtx.drawImage(source, 0, 0, probeSize, probeSize);
+        const px = probeCtx.getImageData(0, 0, probeSize, probeSize).data;
+
+        const isProbeRowNearBlack = (y: number): boolean => {
+          let bright = 0;
+          for (let x = 0; x < probeSize; x += 2) {
+            const idx = (y * probeSize + x) * 4;
+            const lum = 0.299 * px[idx] + 0.587 * px[idx + 1] + 0.114 * px[idx + 2];
+            if (lum > 35) bright++;
+          }
+          return bright / (probeSize / 2) < 0.08;
+        };
+
+        let topRow = 0;
+        const maxTop = Math.floor(probeSize * 0.47);
+        while (topRow < maxTop && isProbeRowNearBlack(topRow)) topRow++;
+
+        let botRow = probeSize - 1;
+        const minBot = Math.floor(probeSize * 0.53);
+        while (botRow > minBot && isProbeRowNearBlack(botRow)) botRow--;
+
+        if ((topRow > 2 || botRow < probeSize - 3) && botRow - topRow >= 6) {
+          const padTop = Math.max(0, topRow - 1) / probeSize;
+          const padBot = Math.min(probeSize, botRow + 2) / probeSize;
+          srcCropY = Math.floor(safeOrigH * padTop);
+          srcCropH = Math.max(48, Math.ceil(safeOrigH * (padBot - padTop)));
+          if (srcCropY + srcCropH > safeOrigH) {
+            srcCropH = safeOrigH - srcCropY;
+          }
         }
-        return brightPixels / Math.max(1, sampled) < 0.08;
-      };
-      const topLimit = Math.floor(workH * 0.47);
-      while (cropTop < topLimit && isRowNearBlack(cropTop)) cropTop += 8;
-      const bottomLimit = Math.floor(workH * 0.53);
-      while (cropBottom > bottomLimit && isRowNearBlack(cropBottom)) cropBottom -= 8;
-      // Add small breathing margin and guard against over-cropping genuinely dark images
-      cropTop = Math.max(0, cropTop - 8);
-      cropBottom = Math.min(workH - 1, cropBottom + 8);
-      if (cropBottom - cropTop < 48) {
-        cropTop = 0;
-        cropBottom = workH - 1;
       }
     } catch {
-      cropTop = 0;
-      cropBottom = workH - 1;
+      srcCropY = 0;
+      srcCropH = safeOrigH;
     }
 
-    const cropH = Math.max(20, cropBottom - cropTop + 1);
-    const MAX_OUT_DIM = 1280;
-    const outScale = Math.min(1, MAX_OUT_DIM / Math.max(workW, cropH));
-    const outW = Math.max(1, Math.round(workW * outScale));
-    const outH = Math.max(1, Math.round(cropH * outScale));
+    // Single direct drawImage from full-res cropped paper region to sharp 1024px JPEG (fast upload & fast AI tokenization)
+    const MAX_OUT_DIM = 1024;
+    const outScale = Math.min(1, MAX_OUT_DIM / Math.max(safeOrigW, srcCropH));
+    const outW = Math.max(1, Math.round(safeOrigW * outScale));
+    const outH = Math.max(1, Math.round(srcCropH * outScale));
 
     const outCanvas = document.createElement('canvas');
     outCanvas.width = outW;
     outCanvas.height = outH;
     const outCtx = outCanvas.getContext('2d');
-    if (outCtx) {
-      outCtx.fillStyle = '#ffffff';
-      outCtx.fillRect(0, 0, outW, outH);
-      outCtx.imageSmoothingEnabled = true;
-      outCtx.imageSmoothingQuality = 'high';
-      outCtx.drawImage(tempCanvas, 0, cropTop, workW, cropH, 0, 0, outW, outH);
-    }
+    if (!outCtx) throw new Error('Browser canvas unavailable.');
 
-    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.85);
+    outCtx.fillStyle = '#ffffff';
+    outCtx.fillRect(0, 0, outW, outH);
+    outCtx.imageSmoothingEnabled = true;
+    outCtx.imageSmoothingQuality = 'high';
+    outCtx.drawImage(source, 0, srcCropY, safeOrigW, srcCropH, 0, 0, outW, outH);
+
+    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.78);
     const commaIdx = dataUrl.indexOf(',');
     return {
       mimeType: 'image/jpeg',
@@ -518,8 +518,8 @@ async function scanPhotosWithAiVision(params: {
   onProgress?: (progress: PhotoBatchProgress) => void;
 }) {
   const totalPhotos = params.files.length;
-  const batchSize = totalPhotos <= 4 ? 1 : totalPhotos <= 15 ? 2 : 3;
-  const maxConcurrency = 3;
+  const batchSize = totalPhotos <= 6 ? 1 : totalPhotos <= 18 ? 2 : 3;
+  const maxConcurrency = 4;
 
   const batches: Array<{ batchIndex: number; files: File[] }> = [];
   for (let i = 0; i < totalPhotos; i += batchSize) {

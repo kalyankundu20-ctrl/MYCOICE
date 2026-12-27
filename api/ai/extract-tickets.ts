@@ -264,11 +264,11 @@ async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>
 
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `Extract ALL valid 5-digit lottery ticket rows (handwritten slips, photo cards, AND WhatsApp chat text). ONLY read dark, sharp, normal left-to-right foreground writing on the FRONT side — STRICTLY IGNORE faint, faded, gray, backwards, or mirror-reversed bleed-through ink showing through from the back side of thin paper (NEVER extract ghost numbers from behind the page!). For 2-column slips, read entire LEFT column top-to-bottom first, then RIGHT column. Skip crossed-out/scribbled rows; use rewritten value if corrected.`,
-    `Output ONLY raw TSV: Col1<TAB>Col2<TAB>Col3 (no markdown, notes, or headers). On ANY range line that also shows a written total qty (e.g. =50pich, =30piss, =20piss, -15, =20, =50), append <TAB>TotalQty as Col4 so qty is verified (e.g. E/5=58870=8879=50pich -> ${prefixLetter}5\t58870\t8879\t50; E/10=94184=4186=30piss -> ${prefixLetter}10\t94184\t4186\t30; M-5 71876-878-15 -> ${prefixLetter}5\t71876\t878\t15).`,
-    `Col1 ONLY ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, or ${prefixLetter}20 — NEVER output ${prefixLetter}1/${prefixLetter}2/${prefixLetter}3/${prefixLetter}4/${prefixLetter}25/${prefixLetter}30/${prefixLetter}50/${prefixLetter}100 even if seen. ALWAYS read explicit leading prefixes (including slash forms like E/5=, E/10=, E/15=, E/20=, M/10=, D/20=, S/5= -> NEVER carry over the previous row's multiplier when a new prefix is written!). Leading/circled multiplier BEFORE the 5-digit number ALWAYS wins (e.g. (5) 38402-405=20 -> ${prefixLetter}5, NEVER ${prefixLetter}20!). When a single ticket has NO leading multiplier, check AFTER the 5-digit number — on the same line as M5/D10/E20 or after =, -, /, or space (e.g. "12000 M5" -> ${prefixLetter}5\t12000\t; "53680=10","53680-10","53680/10","53680 10" -> ${prefixLetter}10; "53680-20","12000 M20" -> ${prefixLetter}20) OR alone on the next line/bubble directly BELOW a bare 5-digit number (e.g. bubble "94536" then bubble "10" below -> ${prefixLetter}10\t94536\t) with Col3 EMPTY. "M/5","E/5=","S/5=","E5","5)","5sm"->${prefixLetter}5; "E/10=","M/10=","10.Sm=","10sem=","10same=","10m="->${prefixLetter}10; "E/15=","M/15="->${prefixLetter}15; "E/20=","M/20=","20.Sm=","20m=","20-"->${prefixLetter}20. On ANY range line ("58870=8879=50pich", "71876-878-15", "38402-405=20"), "=total"/"-total" is TOTAL PIECES (qty=count*mult), NEVER Col1 — ALWAYS verify BOTH the digits and mult so (end-start+1)*mult=total (e.g. 71876 to 71878=3 tickets*5=15; if a faint bleed-through digit makes count wildly wrong like 78826-878=53, re-read the dark foreground digits!). If missing/invalid, autofill previous valid row (default ${initialPrefix}).`,
-    `Col2: exact 5-digit number — read each handwritten digit strictly by ink stroke: a closed loop/oval without a clear long downward stem is 0 (NOT 9), even if written small/high or near a stray dot/speck (compare with other 0s vs 9s on the same slip; only write 9 when a clear downward tail is drawn). Col3: 2–4 digit range suffix on the SAME line ONLY (53680-89->89, 45896+97->97 [if standalone 10 is below, output ${prefixLetter}10\t45896\t97], 5=65985=89->89, 58870=8879=50pich->8879, 94184=4186=30piss->4186, 10/78282/83=20->83, 55454-455=10->455, 13400 to 13409->09, 95200-19-50->19, m10 - 19600 - 04 = 50 -> ${prefixLetter}10\t19600\t04\t50). CRITICAL on handwritten range lines with trailing "=Total": cursive "=" between the range suffix and total pieces often looks like "2" or "z" (so "19600 - 04 = 50" looks like "19600 - 04250", or "53680-89=50" looks like "53680-89250") — NEVER fuse the suffix with "=Total" and NEVER drop Col3 to output a single ticket! ALWAYS split suffix (Col3) + TotalQty (Col4) and verify (end-start+1)*mult=TotalQty (e.g. 19600 to 19604 = 5 tickets * 10 = 50 -> ${prefixLetter}10\t19600\t04\t50). Similarly, handwritten "=" right after a SINGLE 5-digit number can look like "2"/"z" (so "=5" looks like "25"/"28") — ALWAYS check the slip's bottom sum before emitting Col3 (e.g. 2 rows with bottom sum 10 means single qty 5 each, so 5=43509=5 and 5=74563=5 -> Col3 EMPTY, NEVER 28!). On the LAST line of a slip, a trailing "=Total" sum of all rows (e.g. "5=22010 = 135", "10=45678 = 240") is the GRAND TOTAL count — NEVER put 135/240 in Col3 (leave Col3 EMPTY)! Leave Col3 EMPTY for single tickets and right-hand qty/tally columns (e.g. (E)(10) 92979 - - 10 -> ${prefixLetter}10\t92979\t, (5) 46979 - - 5 -> ${prefixLetter}5\t46979\t, -5,-10,-15,-20,=10,=20). NEVER put a single digit (1,6,8) or a repeated qty tally (5,10,15,20 summed at bottom) in Col3.`,
-    `Exclude standalone draw times written at bottom/top of a slip (1, 6, 8 meaning 1PM/6PM/8PM), totals (=135,=240,=50ps,=70pis,=100,Total=110pis,/5,/10,BOX,BOOK), dates, times, names, headers.`,
+    `Extract ALL dark, sharp, left-to-right front-side 5-digit lottery ticket rows (handwritten slips, cards, chat). STRICTLY IGNORE faint/gray/mirror-reversed bleed-through ink from paper back and crossed-out rows (use rewritten fix). For 2-column slips read full LEFT column top-to-bottom then RIGHT column.`,
+    `Output ONLY raw TSV: Col1<TAB>Col2<TAB>Col3 (no markdown/headers). On range lines showing a written total qty (=50pich,=30piss,-15,=20,=50), append <TAB>TotalQty as Col4 (e.g. E/5=58870=8879=50pich->${prefixLetter}5\t58870\t8879\t50; m10-19600-04=50->${prefixLetter}10\t19600\t04\t50; M-5 71876-878-15->${prefixLetter}5\t71876\t878\t15).`,
+    `Col1 ONLY ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 (never 1/2/3/4/25/30/50/100). Explicit leading/circled prefix ALWAYS wins (E/5=,M/10=,D/20=,S/5=,10.Sm=,10sem=,10m=,5),20-). Never carry previous mult when a new prefix is written. If NO leading prefix on a single ticket, check after number (12000 M5, 53680=10/-10/10) or standalone mult directly below bare number -> Col3 EMPTY. On range lines, "=total"/"-total" is TOTAL PIECES (never Col1); verify (end-start+1)*mult=total (if wrong, re-read dark foreground digits). Autofill missing Col1 from previous row (default ${initialPrefix}).`,
+    `Col2: exact 5-digit number — closed loop without clear downward tail is 0 (NOT 9). Col3: 2–4 digit range suffix on SAME line ONLY (53680-89->89, 45896+97->97, 58870=8879=50pich->8879, 55454-455=10->455, 13400 to 13409->09, 95200-19-50->19, 19600-04=50->04). CRITICAL: cursive "=" often looks like "2"/"z": on RANGE lines ("19600-04=50" looks like "19600-04250", "53680-89=50" looks like "53680-89250") NEVER fuse or drop Col3 — split suffix (Col3) + TotalQty (Col4) verifying (end-start+1)*mult=TotalQty; on SINGLE lines ("5=43509=5" looks like "25"/"28") check bottom sum and leave Col3 EMPTY. Leave Col3 EMPTY for single tickets, right-hand qty tallies (-5,-10,-15,-20,=10,=20), and last-line grand totals (5=22010 = 135).`,
+    `Exclude draw times (1,6,8), standalone totals (=135,=240,=50ps,Total=110pis,/5,/10,BOX,BOOK), dates, times, names, headers.`,
   ].join('\n');
 }
 
@@ -414,11 +414,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     name: 'gemini-3.5-flash-lite' | 'gemini-helium';
     stream: boolean;
     timeoutMs: number;
+    firstTokenTimeoutMs?: number;
     thinkingLevel?: 'minimal' | 'low';
   }> = [
-    { name: 'gemini-helium', stream: true, timeoutMs: 16_000, thinkingLevel: 'low' },
-    { name: 'gemini-helium', stream: false, timeoutMs: 16_000, thinkingLevel: 'low' },
-    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 9_500 },
+    { name: 'gemini-helium', stream: true, timeoutMs: 5_000, firstTokenTimeoutMs: 4_200, thinkingLevel: 'minimal' },
+    { name: 'gemini-3.5-flash-lite', stream: true, timeoutMs: 5_500, firstTokenTimeoutMs: 4_500 },
+    { name: 'gemini-3.5-flash-lite', stream: false, timeoutMs: 7_000 },
   ];
   let lastStatus = 500;
   let lastError: unknown = null;
@@ -498,34 +499,51 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
           let emittedChars = 0;
           let completedFallbackText = '';
+          const firstTokenDeadline =
+            Date.now() + (plan.firstTokenTimeoutMs ?? plan.timeoutMs);
+          const iterator = stream[Symbol.asyncIterator]();
 
-          for await (const rawEvent of stream) {
-            if (!rawEvent || typeof rawEvent !== 'object') continue;
-            const evObj = rawEvent as unknown as Record<string, unknown>;
-            if (evObj.event_type === 'error') {
-              const errInfo = evObj.error as { message?: unknown; code?: unknown } | undefined;
-              const streamErr = new Error(
-                typeof errInfo?.message === 'string' ? errInfo.message : 'STREAM_EVENT_ERROR'
-              ) as Error & { code?: unknown };
-              if (errInfo?.code !== undefined) streamErr.code = errInfo.code;
-              throw streamErr;
-            }
-
-            const deltaText = extractDeltaText(evObj);
-            if (deltaText) {
-              if (!streamStarted) {
-                streamStarted = true;
-                res.statusCode = 200;
-                res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-                res.setHeader('Cache-Control', 'no-cache, no-transform');
-                res.setHeader('X-Accel-Buffering', 'no');
+          try {
+            while (true) {
+              const msLeft = firstTokenDeadline - Date.now();
+              if (!streamStarted && msLeft <= 0) {
+                throw new Error('MODEL_TIMEOUT');
               }
-              res.write(deltaText);
-              emittedChars += deltaText.length;
-            } else if (emittedChars === 0) {
-              const snap = extractCompletedText(evObj);
-              if (snap) completedFallbackText = snap;
+              const remainingMs = streamStarted ? 8_000 : msLeft;
+              const step = await withTimeout(iterator.next(), remainingMs);
+              if (step.done) break;
+              const rawEvent = step.value;
+              if (!rawEvent || typeof rawEvent !== 'object') continue;
+              const evObj = rawEvent as unknown as Record<string, unknown>;
+              if (evObj.event_type === 'error') {
+                const errInfo = evObj.error as { message?: unknown; code?: unknown } | undefined;
+                const streamErr = new Error(
+                  typeof errInfo?.message === 'string' ? errInfo.message : 'STREAM_EVENT_ERROR'
+                ) as Error & { code?: unknown };
+                if (errInfo?.code !== undefined) streamErr.code = errInfo.code;
+                throw streamErr;
+              }
+
+              const deltaText = extractDeltaText(evObj);
+              if (deltaText) {
+                if (!streamStarted) {
+                  streamStarted = true;
+                  res.statusCode = 200;
+                  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                  res.setHeader('Cache-Control', 'no-cache, no-transform');
+                  res.setHeader('X-Accel-Buffering', 'no');
+                  (res as ServerResponse & { flushHeaders?: () => void }).flushHeaders?.();
+                }
+                res.write(deltaText);
+                emittedChars += deltaText.length;
+              } else if (emittedChars === 0) {
+                const snap = extractCompletedText(evObj);
+                if (snap) completedFallbackText = snap;
+              }
             }
+          } catch (streamLoopErr) {
+            void iterator.return?.().catch(() => undefined);
+            throw streamLoopErr;
           }
 
           if (streamStarted) {
@@ -536,7 +554,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             sendJson(res, 200, { ok: true, text: completedFallbackText.trim() });
             return;
           }
-          // Stream yielded 0 chars — fall through to non-streaming safety fallback
+          // Stream yielded 0 chars — fall through to next fast model
           break;
         }
 
@@ -552,7 +570,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         );
 
         const text = typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
-        if (text || plan.name === 'gemini-helium') {
+        if (text || plan === modelPlan[modelPlan.length - 1]) {
           sendJson(res, 200, { ok: true, text });
           return;
         }
