@@ -5,12 +5,9 @@ import {
   ChevronDown,
   ClipboardPaste,
   Copy,
-  ExternalLink,
-  Link2,
   Loader2,
   Plus,
   RefreshCw,
-  Share2,
   Sparkles,
   Square,
   Trash2,
@@ -76,50 +73,6 @@ function getSessionPrefixLetter(sessionId: SessionId): TicketPrefixLetter {
   return 'M';
 }
 
-const DEFAULT_DIRECT_GEMINI_URL = 'https://share.gemini.google/hP2CgrsZm5gT';
-const CUSTOM_GEMINI_CHAT_URL_KEY = 'kk_custom_gemini_chat_url_v1';
-
-function sanitizeGeminiUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  try {
-    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-    const parsed = new URL(withProto);
-    if (parsed.protocol !== 'https:') return '';
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'gemini.google.com' ||
-      host === 'share.gemini.google' ||
-      host === 'g.co' ||
-      host === 'aistudio.google.com'
-    ) {
-      return parsed.toString();
-    }
-    return '';
-  } catch {
-    return '';
-  }
-}
-
-function loadSavedGeminiUrl(): string {
-  try {
-    const raw = window.localStorage.getItem(CUSTOM_GEMINI_CHAT_URL_KEY) || '';
-    return sanitizeGeminiUrl(raw);
-  } catch {
-    return '';
-  }
-}
-
-function buildDirectGeminiPrompt(prefixLetter: TicketPrefixLetter): string {
-  return [
-    `Extract all lottery ticket rows from these photos top-to-bottom (left col then right col on 2-col slips) as plain 3-column tab-separated text ONLY inside a plaintext code block (no explanations):`,
-    `Col1: ${prefixLetter}5 / ${prefixLetter}10 / ${prefixLetter}15 / ${prefixLetter}20 from explicit row prefix (5*65871->${prefixLetter}5, 10-87986->${prefixLetter}10, E(5)->${prefixLetter}5); carry down from above row when omitted (start ${prefixLetter}5).`,
-    `Col2: Full 5-digit ticket number (separate lines = separate rows).`,
-    `Col3: Same-line range suffix only (53680-89 -> 89, 13400 to 13409 -> 09), empty if single number.`,
-    `Exclude crossed lines, =50ps, /5, /10, BOX, BOOK, headers, draw digits (1/6/8), and standalone totals.`,
-  ].join('\n');
-}
-
 function applyBulkItemToTsv(tsv: string, newItem: string): string {
   if (!tsv.trim() || !newItem) return tsv;
   return tsv
@@ -151,7 +104,6 @@ export function TicketAiScannerModal({
   onAddEntriesToSheet,
 }: TicketAiScannerModalProps) {
   const activePrefixLetter: TicketPrefixLetter = getSessionPrefixLetter(sessionId);
-  const isMainAdmin = !authContext.agentId && !authContext.accessKey;
 
   const [rawTextInput, setRawTextInput] = useState('');
   const [photos, setPhotos] = useState<QueuedPhoto[]>([]);
@@ -179,10 +131,7 @@ export function TicketAiScannerModal({
   const [elapsedMs, setElapsedMs] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [geminiStatusMsg, setGeminiStatusMsg] = useState<string | null>(null);
-  const [customGeminiUrl, setCustomGeminiUrl] = useState<string>(() => loadSavedGeminiUrl());
-  const [editingGeminiUrl, setEditingGeminiUrl] = useState(false);
-  const [geminiUrlDraft, setGeminiUrlDraft] = useState('');
+  const [pasteNoticeMsg, setPasteNoticeMsg] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -635,7 +584,7 @@ export function TicketAiScannerModal({
     setProgress(null);
     setElapsedMs(null);
     setErrorMsg(null);
-    setGeminiStatusMsg(null);
+    setPasteNoticeMsg(null);
   };
 
   const isOnlyImageFilename = (text: string): boolean => {
@@ -921,9 +870,9 @@ export function TicketAiScannerModal({
   };
 
   const handlePasteEvent = (e: ClipboardEvent<HTMLDivElement>) => {
-    // Allow normal editing inside the bottom TSV output textarea & custom Gemini URL input
+    // Allow normal editing inside the bottom TSV output textarea
     const targetEl = e.target as HTMLElement | null;
-    if (targetEl?.dataset?.tsvOutput === 'true' || targetEl?.dataset?.geminiUrlInput === 'true') {
+    if (targetEl?.dataset?.tsvOutput === 'true') {
       return;
     }
 
@@ -1191,80 +1140,7 @@ export function TicketAiScannerModal({
     window.setTimeout(() => setCopied(false), 1800);
   };
 
-  const activeDirectGeminiUrl = customGeminiUrl || DEFAULT_DIRECT_GEMINI_URL;
-
-  const handleOpenDirectGemini = () => {
-    AppSounds.tap();
-    setGeminiStatusMsg(
-      'Aapka "Data Processing Instructions" Gemini chat khul raha hai — photos bhejein, result Copy karein, phir yahan "Paste Result" dabayein.'
-    );
-  };
-
-  const handleSaveCustomGeminiUrl = () => {
-    AppSounds.tap();
-    const raw = geminiUrlDraft.trim();
-    if (!raw) {
-      try {
-        window.localStorage.removeItem(CUSTOM_GEMINI_CHAT_URL_KEY);
-      } catch {
-        // Ignore storage error
-      }
-      setCustomGeminiUrl('');
-      setEditingGeminiUrl(false);
-      setGeminiStatusMsg('Default "Data Processing" Gemini link set ho gaya.');
-      return;
-    }
-    const safeUrl = sanitizeGeminiUrl(raw);
-    if (!safeUrl) {
-      setGeminiStatusMsg(
-        'Sirf valid Gemini link paste karein (e.g. https://share.gemini.google/... ya https://gemini.google.com/app/...).'
-      );
-      return;
-    }
-    try {
-      window.localStorage.setItem(CUSTOM_GEMINI_CHAT_URL_KEY, safeUrl);
-    } catch {
-      // Ignore storage error
-    }
-    setCustomGeminiUrl(safeUrl);
-    setEditingGeminiUrl(false);
-    setGeminiStatusMsg(
-      'Aapka "Data Processing Instructions" Gemini link save ho gaya! Ab "Data Processing" dabane par seedha wahi chat khulega.'
-    );
-    AppSounds.success();
-  };
-
-  const handleSharePhotosToGemini = async () => {
-    if (photos.length === 0) return;
-    AppSounds.tap();
-    const promptText = buildDirectGeminiPrompt(activePrefixLetter);
-    await copyPlainTextReliable(promptText);
-    const filesToShare = photos.map((p) => p.file);
-    try {
-      if (
-        typeof navigator !== 'undefined' &&
-        typeof navigator.share === 'function' &&
-        typeof navigator.canShare === 'function' &&
-        navigator.canShare({ files: filesToShare })
-      ) {
-        await navigator.share({
-          files: filesToShare,
-          text: promptText,
-        });
-        setGeminiStatusMsg(
-          'Photos share kiye gaye + prompt copy ho gaya! Gemini ka result Copy karke yahan "Paste Result" dabayein.'
-        );
-        return;
-      }
-    } catch (err: unknown) {
-      if (err instanceof Error && err.name === 'AbortError') return;
-    }
-    setGeminiStatusMsg(
-      'Prompt copy ho gaya! "Direct Gemini" dabayein, Gemini me photos + Paste karein, phir result yahan Paste karein.'
-    );
-  };
-
-  const handlePasteFromGemini = async () => {
+  const handlePasteData = async () => {
     AppSounds.tap();
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
@@ -1272,7 +1148,7 @@ export function TicketAiScannerModal({
         if (clip) {
           setRawTextInput((prev) => (prev.trim() ? `${prev}\n${clip}` : clip));
           setErrorMsg(null);
-          setGeminiStatusMsg('Gemini result paste ho gaya! Check karke Sheet me Add karein.');
+          setPasteNoticeMsg('Data paste ho gaya! Check karke Sheet me Add karein.');
           AppSounds.success();
           return;
         }
@@ -1281,7 +1157,7 @@ export function TicketAiScannerModal({
       // iOS Safari may require direct tap-and-paste into the input box
     }
     pasteBoxRef.current?.focus();
-    setGeminiStatusMsg('Upar wale box par long-press karke "Paste" dabayein.');
+    setPasteNoticeMsg('Niche wale box par long-press karke "Paste" dabayein.');
   };
 
   const handleAddToSheet = () => {
@@ -1322,7 +1198,7 @@ export function TicketAiScannerModal({
     setProgress(null);
     setElapsedMs(null);
     setErrorMsg(null);
-    setGeminiStatusMsg(null);
+    setPasteNoticeMsg(null);
     onClose();
   };
 
@@ -1373,89 +1249,23 @@ export function TicketAiScannerModal({
 
         {/* Scrollable Body — Clean Single Paste Text / Photo Workflow */}
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-          {/* Direct Gemini 1-Tap Fast Bar (Main Admin ONLY — never shown to Share Admin) */}
-          {isMainAdmin && (
-            <div className="rounded-2xl border border-indigo-200/90 dark:border-indigo-500/30 bg-gradient-to-r from-indigo-50/90 via-sky-50/70 to-teal-50/80 dark:from-indigo-950/40 dark:via-slate-900 dark:to-teal-950/30 p-2 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <a
-                href={activeDirectGeminiUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={handleOpenDirectGemini}
-                className="flex-1 min-w-[135px] h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-extrabold shadow-xs transition-colors"
-              >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Data Processing</span>
-                <ExternalLink className="w-3 h-3 shrink-0 opacity-90" />
-              </a>
+          {/* 1-Tap Paste Data Bar (Main Admin & Share Admin) */}
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={() => void handlePasteData()}
+              className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shadow-xs transition-colors"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+              <span>Paste Data</span>
+            </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  AppSounds.tap();
-                  setGeminiUrlDraft(customGeminiUrl);
-                  setEditingGeminiUrl((prev) => !prev);
-                }}
-                className={`h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-xl border cursor-pointer shadow-xs transition-colors ${
-                  customGeminiUrl || editingGeminiUrl
-                    ? 'bg-indigo-100 dark:bg-indigo-900/60 border-indigo-300 dark:border-indigo-500/50 text-indigo-700 dark:text-indigo-200'
-                    : 'bg-white dark:bg-slate-800 border-indigo-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-indigo-50'
-                }`}
-                title="Apna Gemini 'Data Processing Instructions' chat link save karein"
-                aria-label="Set custom Gemini chat link"
-              >
-                <Link2 className="w-4 h-4" />
-              </button>
-
-              {photos.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void handleSharePhotosToGemini()}
-                  className="h-9 inline-flex items-center justify-center gap-1 px-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-xs font-extrabold cursor-pointer shadow-xs"
-                  title="Attached photos direct Gemini app me share karein"
-                >
-                  <Share2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>Share ({photos.length})</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => void handlePasteFromGemini()}
-                className="flex-1 min-w-[120px] h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shadow-xs transition-colors"
-              >
-                <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
-                <span>Paste Result</span>
-              </button>
-            </div>
-
-            {editingGeminiUrl && (
-              <div className="flex items-center gap-1.5 pt-0.5">
-                <input
-                  type="url"
-                  data-gemini-url-input="true"
-                  value={geminiUrlDraft}
-                  onChange={(e) => setGeminiUrlDraft(e.target.value)}
-                  placeholder="Gemini 'Data Processing Instructions' ka link paste karein..."
-                  className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-indigo-300 dark:border-indigo-500/40 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveCustomGeminiUrl}
-                  className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer shrink-0"
-                >
-                  Save
-                </button>
+            {pasteNoticeMsg && (
+              <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 leading-snug px-1">
+                {pasteNoticeMsg}
               </div>
             )}
-
-            {geminiStatusMsg && (
-              <div className="text-[11px] font-bold text-indigo-900 dark:text-indigo-200 leading-snug px-1">
-                {geminiStatusMsg}
-              </div>
-            )}
-            </div>
-          )}
+          </div>
 
           {/* Minimal Toolbar: Re-Scan / Stop / Clear */}
           {(photos.length > 0 || scanning || Boolean(rawTextInput) || Boolean(outputTsv)) && (
