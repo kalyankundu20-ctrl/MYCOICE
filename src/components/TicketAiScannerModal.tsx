@@ -283,23 +283,44 @@ export function TicketAiScannerModal({
     };
 
     let carryPrefix = `${activePrefixLetter}5`;
-    let textStats = { rows: 0, qty: 0 };
+    let textStats = { count: 0, qty: 0 };
     if (rawTextInput.trim().length > 0) {
       const textRes = extractTicketsToTsv(rawTextInput, {
         prefixLetter: activePrefixLetter,
         initialPrefix: carryPrefix,
       });
       carryPrefix = textRes.lastPrefix;
-      textStats = sumRows(textRes.rows);
+      const sum = sumRows(textRes.rows);
+
+      // Count copied messages/blocks (e.g., 8 WhatsApp messages) rather than ticket row count
+      const waHeaderRegex =
+        /^\s*\[?\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4},?\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?\]?(?:\s|$)/gim;
+      const waMatches = rawTextInput.match(waHeaderRegex);
+      let msgCount = 0;
+      if (waMatches && waMatches.length > 0) {
+        msgCount = waMatches.length;
+        const firstIdx = rawTextInput.search(waHeaderRegex);
+        if (firstIdx > 0 && /\d{5}/.test(rawTextInput.slice(0, firstIdx))) {
+          msgCount += 1;
+        }
+      } else {
+        const blocksWithTickets = rawTextInput
+          .trim()
+          .split(/\n\s*\n+/)
+          .filter((blk) => /\d{5}/.test(blk));
+        msgCount = blocksWithTickets.length > 0 ? blocksWithTickets.length : 1;
+      }
+
+      textStats = { count: msgCount, qty: sum.qty };
     }
 
-    let photoStats = { rows: 0, qty: 0 };
+    let photoStats = { qty: 0 };
     if (photoTsv.trim().length > 0) {
       const photoRes = extractTicketsToTsv(photoTsv, {
         prefixLetter: activePrefixLetter,
         initialPrefix: carryPrefix,
       });
-      photoStats = sumRows(photoRes.rows);
+      photoStats = { qty: sumRows(photoRes.rows).qty };
     }
 
     return { text: textStats, photo: photoStats };
@@ -1400,10 +1421,10 @@ export function TicketAiScannerModal({
               <div className="grid grid-cols-3 gap-1.5">
                 <div className="rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-950/30 px-2.5 py-1.5">
                   <div className="text-[10px] font-extrabold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">
-                    Text
+                    Text{sourceBreakdown.text.count > 0 ? ` (${sourceBreakdown.text.count})` : ''}
                   </div>
                   <div className="text-[11px] font-mono-tabular font-black text-indigo-950 dark:text-indigo-100 leading-tight mt-0.5">
-                    {sourceBreakdown.text.rows} · Qty {formatINR(sourceBreakdown.text.qty)}
+                    Qty {formatINR(sourceBreakdown.text.qty)}
                   </div>
                 </div>
 
@@ -1412,16 +1433,19 @@ export function TicketAiScannerModal({
                     Photo{photos.length > 0 ? ` (${photos.length})` : ''}
                   </div>
                   <div className="text-[11px] font-mono-tabular font-black text-teal-950 dark:text-teal-100 leading-tight mt-0.5">
-                    {sourceBreakdown.photo.rows} · Qty {formatINR(sourceBreakdown.photo.qty)}
+                    Qty {formatINR(sourceBreakdown.photo.qty)}
                   </div>
                 </div>
 
                 <div className="rounded-xl border border-emerald-300 dark:border-emerald-500/40 bg-emerald-100/90 dark:bg-emerald-500/20 px-2.5 py-1.5">
                   <div className="text-[10px] font-extrabold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
                     Total
+                    {sourceBreakdown.text.count + photos.length > 0
+                      ? ` (${sourceBreakdown.text.count + photos.length})`
+                      : ''}
                   </div>
                   <div className="text-[11px] font-mono-tabular font-black text-emerald-950 dark:text-emerald-100 leading-tight mt-0.5">
-                    {parsedOutput.rows.length} · Qty {formatINR(parsedOutput.totalQty)}
+                    Qty {formatINR(parsedOutput.totalQty)}
                   </div>
                 </div>
               </div>
