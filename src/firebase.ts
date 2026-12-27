@@ -36,7 +36,10 @@ import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
-const FIRESTORE_DATABASE_ID =
+export const FIRESTORE_PROJECT_ID =
+  (firebaseConfig as { projectId?: string }).projectId || 'gen-lang-client-0690575028';
+
+export const FIRESTORE_DATABASE_ID =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
   'ai-studio-kkagencyledger-4009c142-a714-4d4b-9dd5-d98e312a9f6e';
 

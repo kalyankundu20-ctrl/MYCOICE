@@ -30,6 +30,8 @@ import {
   auth,
   db,
   dbLite,
+  FIRESTORE_DATABASE_ID,
+  FIRESTORE_PROJECT_ID,
   detectFirestoreQuotaType,
   estimateFirestoreDocBytes,
   getFirestoreDailyUsage,
@@ -137,6 +139,7 @@ export interface CloudPartyDoc {
   accessKey: string;
   assignedUid: string;
   lastOpenedAt?: unknown;
+  lastClosedAt?: unknown;
   openCount?: number;
 }
 
@@ -197,6 +200,7 @@ export interface CloudAgentDoc {
   accessKey: string;
   assignedUid: string;
   lastOpenedAt?: unknown;
+  lastClosedAt?: unknown;
   openCount?: number;
 }
 
@@ -3005,7 +3009,7 @@ export interface AccountOpenStatus {
   timeText: string;
 }
 
-export const LIVE_OPEN_WINDOW_MS = 5 * 60 * 1000;
+export const LIVE_OPEN_WINDOW_MS = 3 * 60 * 1000;
 
 export function getPartyEffectiveLastOpenMs(
   party: CloudPartyDoc,
@@ -3049,7 +3053,8 @@ export function getAgentEffectiveLastOpenMs(
 
 export function formatAccountOpenStatus(
   lastOpenedAt: unknown,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  lastClosedAt?: unknown
 ): AccountOpenStatus {
   const openedMs =
     typeof lastOpenedAt === 'number' && Number.isFinite(lastOpenedAt)
@@ -3058,8 +3063,13 @@ export function formatAccountOpenStatus(
   if (!openedMs) {
     return { hasOpened: false, isOpenNow: false, openedMs: 0, timeText: '' };
   }
+  const closedMs =
+    typeof lastClosedAt === 'number' && Number.isFinite(lastClosedAt)
+      ? lastClosedAt
+      : getFirestoreTimestampMs(lastClosedAt);
+  const wasExplicitlyClosed = closedMs > 0 && closedMs >= openedMs;
   const ageMs = nowMs - openedMs;
-  const isOpenNow = ageMs <= LIVE_OPEN_WINDOW_MS && ageMs >= -120_000;
+  const isOpenNow = !wasExplicitlyClosed && ageMs <= LIVE_OPEN_WINDOW_MS && ageMs >= -120_000;
   const openedDate = new Date(openedMs);
   const nowDate = new Date(nowMs);
   const sameDay =
@@ -3081,6 +3091,54 @@ export function formatAccountOpenStatus(
   };
 }
 
+const lastKeepaliveCloseSentAt: Record<string, number> = {};
+
+function sendKeepaliveCloseCommit(docPath: string, idToken: string): boolean {
+  if (!docPath || !idToken) return false;
+  if (isFirestoreQuotaCooldownActive()) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  const now = Date.now();
+  const prev = lastKeepaliveCloseSentAt[docPath] || 0;
+  if (now - prev < 2000) return false;
+  lastKeepaliveCloseSentAt[docPath] = now;
+  try {
+    const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIRESTORE_PROJECT_ID
+    )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents:commit`;
+    const fullDocName = `projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents/${docPath}`;
+    void fetch(commitUrl, {
+      method: 'POST',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: fullDocName,
+              fields: {},
+            },
+            updateMask: {
+              fieldPaths: [],
+            },
+            updateTransforms: [
+              { fieldPath: 'lastClosedAt', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+            currentDocument: { exists: true },
+          },
+        ],
+      }),
+    }).catch(() => {});
+    recordFirestoreWriteUnits(768, 1, 'presence');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Record when an active assigned Master/Sub-Master/Client opens or actively uses the app
  * using serverTimestamp() so Admin & Master immediately see live "Open Now" and Last Open Time.
@@ -3089,14 +3147,16 @@ export async function recordPartyAppOpen(
   agencyId: string,
   partyId: string,
   nextOpenCount: number,
-  options?: { minIntervalMs?: number }
+  options?: { minIntervalMs?: number; force?: boolean }
 ): Promise<boolean> {
   if (isFirestoreQuotaCooldownActive()) return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   const cleanAgency = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
   const cleanParty = sanitizeId(partyId, '');
   if (!cleanParty || !auth.currentUser) return false;
-  const minIntervalMs = Math.max(15_000, options?.minIntervalMs ?? 2 * 60 * 1000);
+  const minIntervalMs = options?.force
+    ? 4_000
+    : Math.max(5_000, options?.minIntervalMs ?? 90_000);
   const throttleKey = `kk-party-open-ts:v1:${cleanAgency}:${cleanParty}`;
   try {
     const lastTs = Number(window.localStorage.getItem(throttleKey) || '0') || 0;
@@ -3141,6 +3201,72 @@ export async function recordPartyAppOpen(
     // Non-blocking presence update (e.g. offline or admin preview) — never interrupt user session
     return false;
   }
+}
+
+/**
+ * Record when an active assigned Master/Sub-Master/Client explicitly logs out,
+ * immediately switching Admin's badge from "Open Now" to "Last open".
+ */
+export async function recordPartyAppClose(
+  agencyId: string,
+  partyId: string
+): Promise<boolean> {
+  if (isFirestoreQuotaCooldownActive()) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  const cleanAgency = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const cleanParty = sanitizeId(partyId, '');
+  if (!cleanParty || !auth.currentUser) return false;
+  try {
+    window.localStorage.removeItem(`kk-party-open-ts:v1:${cleanAgency}:${cleanParty}`);
+  } catch {
+    // Ignore storage errors
+  }
+  try {
+    try {
+      await withNetworkTimeout(
+        updateDocLite(docLite(dbLite, 'agencies', cleanAgency, 'parties', cleanParty), {
+          lastClosedAt: serverTimestampLite(),
+          updatedAt: serverTimestampLite(),
+        }),
+        3000
+      );
+    } catch (liteErr) {
+      if (isFirestoreQuotaExceededError(liteErr)) throw liteErr;
+      await withNetworkTimeout(
+        updateDoc(doc(db, 'agencies', cleanAgency, 'parties', cleanParty), {
+          lastClosedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+        3000
+      );
+    }
+    recordFirestoreWriteUnits(768, 1, 'presence');
+    return true;
+  } catch (err) {
+    if (isFirestoreQuotaExceededError(err)) {
+      markFirestoreQuotaExceeded();
+    }
+    return false;
+  }
+}
+
+/**
+ * Synchronous keepalive close ping for tab close / PWA swipe-away / app switch on iOS & Android.
+ */
+export function recordPartyAppCloseKeepalive(
+  agencyId: string,
+  partyId: string,
+  idToken: string
+): boolean {
+  const cleanAgency = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const cleanParty = sanitizeId(partyId, '');
+  if (!cleanParty) return false;
+  try {
+    window.localStorage.removeItem(`kk-party-open-ts:v1:${cleanAgency}:${cleanParty}`);
+  } catch {
+    // Ignore storage errors
+  }
+  return sendKeepaliveCloseCommit(`agencies/${cleanAgency}/parties/${cleanParty}`, idToken);
 }
 
 /**
@@ -8682,14 +8808,16 @@ export async function recordAgentAppOpen(
   agencyId: string,
   agentId: string,
   nextOpenCount: number,
-  options?: { minIntervalMs?: number }
+  options?: { minIntervalMs?: number; force?: boolean }
 ): Promise<boolean> {
   if (isFirestoreQuotaCooldownActive()) return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   const cleanAgency = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
   const cleanAgent = sanitizeId(agentId, '');
   if (!cleanAgent || !auth.currentUser) return false;
-  const minIntervalMs = Math.max(15_000, options?.minIntervalMs ?? 2 * 60 * 1000);
+  const minIntervalMs = options?.force
+    ? 4_000
+    : Math.max(5_000, options?.minIntervalMs ?? 90_000);
   const throttleKey = `kk-agent-open-ts:v1:${cleanAgency}:${cleanAgent}`;
   try {
     const lastTs = Number(window.localStorage.getItem(throttleKey) || '0') || 0;
@@ -8733,6 +8861,65 @@ export async function recordAgentAppOpen(
     }
     return false;
   }
+}
+
+export async function recordAgentAppClose(
+  agencyId: string,
+  agentId: string
+): Promise<boolean> {
+  if (isFirestoreQuotaCooldownActive()) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  const cleanAgency = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const cleanAgent = sanitizeId(agentId, '');
+  if (!cleanAgent || !auth.currentUser) return false;
+  try {
+    window.localStorage.removeItem(`kk-agent-open-ts:v1:${cleanAgency}:${cleanAgent}`);
+  } catch {
+    // Ignore storage errors
+  }
+  try {
+    try {
+      await withNetworkTimeout(
+        updateDocLite(docLite(dbLite, 'agencies', cleanAgency, 'agents', cleanAgent), {
+          lastClosedAt: serverTimestampLite(),
+          updatedAt: serverTimestampLite(),
+        }),
+        3000
+      );
+    } catch (liteErr) {
+      if (isFirestoreQuotaExceededError(liteErr)) throw liteErr;
+      await withNetworkTimeout(
+        updateDoc(doc(db, 'agencies', cleanAgency, 'agents', cleanAgent), {
+          lastClosedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+        3000
+      );
+    }
+    recordFirestoreWriteUnits(768, 1, 'presence');
+    return true;
+  } catch (err) {
+    if (isFirestoreQuotaExceededError(err)) {
+      markFirestoreQuotaExceeded();
+    }
+    return false;
+  }
+}
+
+export function recordAgentAppCloseKeepalive(
+  agencyId: string,
+  agentId: string,
+  idToken: string
+): boolean {
+  const cleanAgency = sanitizeId(agencyId || AGENCY_ID, AGENCY_ID);
+  const cleanAgent = sanitizeId(agentId, '');
+  if (!cleanAgent) return false;
+  try {
+    window.localStorage.removeItem(`kk-agent-open-ts:v1:${cleanAgency}:${cleanAgent}`);
+  } catch {
+    // Ignore storage errors
+  }
+  return sendKeepaliveCloseCommit(`agencies/${cleanAgency}/agents/${cleanAgent}`, idToken);
 }
 
 export async function saveAgentOwnSheet(

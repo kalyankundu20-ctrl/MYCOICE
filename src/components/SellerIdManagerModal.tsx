@@ -150,7 +150,7 @@ export function SellerIdManagerModal({
   useEffect(() => {
     if (!isOpen) return;
     setLiveNowMs(Date.now());
-    const id = window.setInterval(() => setLiveNowMs(Date.now()), 30_000);
+    const id = window.setInterval(() => setLiveNowMs(Date.now()), 15_000);
     return () => window.clearInterval(id);
   }, [isOpen]);
   const [subName, setSubName] = useState('');
@@ -724,7 +724,8 @@ export function SellerIdManagerModal({
                             const isBound = Boolean(agent.assignedUid);
                             const openStatus = formatAccountOpenStatus(
                               getAgentEffectiveLastOpenMs(agent, sheetByAgentId[agent.agentId]),
-                              liveNowMs
+                              liveNowMs,
+                              agent.lastClosedAt
                             );
 
                             return (
@@ -1001,7 +1002,8 @@ export function SellerIdManagerModal({
                         const isPartyActive = party.active !== false;
                         const partyOpenStatus = formatAccountOpenStatus(
                           getPartyEffectiveLastOpenMs(party, sheetByPartyId[party.partyId]),
-                          liveNowMs
+                          liveNowMs,
+                          party.lastClosedAt
                         );
 
                         return (
@@ -1324,10 +1326,6 @@ export function SellerIdManagerModal({
                                     const subKids = childrenByParentId[sub.partyId] || [];
                                     const subBusy = busyPartyId === sub.partyId;
                                     const isSubActive = sub.active !== false;
-                                    const subOpenStatus = formatAccountOpenStatus(
-                                      getPartyEffectiveLastOpenMs(sub, sheetByPartyId[sub.partyId]),
-                                      liveNowMs
-                                    );
 
                                     return (
                                       <div
@@ -1353,15 +1351,6 @@ export function SellerIdManagerModal({
                                               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-200 text-[10px] font-extrabold">
                                                 <Pause className="w-2.5 h-2.5" />
                                                 Paused
-                                              </span>
-                                            ) : subOpenStatus.isOpenNow ? (
-                                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 ring-1 ring-emerald-300/70 dark:ring-emerald-400/35 text-[10px] font-extrabold">
-                                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                                                Open Now · {subOpenStatus.timeText}
-                                              </span>
-                                            ) : subOpenStatus.hasOpened ? (
-                                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-500/15 text-teal-800 dark:text-teal-200 border border-teal-200/80 dark:border-teal-400/30 text-[10px] font-extrabold">
-                                                Last open {subOpenStatus.timeText}
                                               </span>
                                             ) : sub.assignedUid ? (
                                               <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-[10px] font-extrabold">

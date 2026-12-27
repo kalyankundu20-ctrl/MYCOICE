@@ -81,6 +81,8 @@ import {
   pushAdminAgentSheetSyncCloud,
   pushAdminSheetRowsForParty,
   readCachedPublicAnnouncement,
+  recordAgentAppClose,
+  recordPartyAppClose,
   resetAgentAccessKeyCloud,
   resetSellerAccessKey,
   resolveTopLevelMasterParty,
@@ -5219,8 +5221,10 @@ export default function App() {
           (match as CloudPartyDoc & { updatedAt?: unknown }).updatedAt
         );
         const partyLastOpenedAtMs = getFirestoreTimestampMs(match.lastOpenedAt);
+        const partyLastClosedAtMs = getFirestoreTimestampMs(match.lastClosedAt);
         const wasPresenceOnlyUpdate =
-          partyLastOpenedAtMs > 0 && Math.abs(partyUpdatedAtMs - partyLastOpenedAtMs) < 3000;
+          (partyLastOpenedAtMs > 0 && Math.abs(partyUpdatedAtMs - partyLastOpenedAtMs) < 3000) ||
+          (partyLastClosedAtMs > 0 && Math.abs(partyUpdatedAtMs - partyLastClosedAtMs) < 3000);
         const partyHasNewerBalanceEdit =
           !wasPresenceOnlyUpdate && partyUpdatedAtMs > localSavedAt + 3000;
 
@@ -7082,6 +7086,13 @@ export default function App() {
     const wasAgentSession = cloudSession.kind === 'agent' || devicePortalMode === 'agent';
     setCloudBusy(true);
     try {
+      // Immediately record logout close timestamp BEFORE signOut(auth) so Admin/Master
+      // sees "Last open" instead of "Open Now" within 1 second.
+      if (cloudSession.kind === 'seller' && cloudSession.partyId) {
+        await recordPartyAppClose(cloudSession.agencyId, cloudSession.partyId).catch(() => {});
+      } else if (cloudSession.kind === 'agent' && cloudSession.agentId) {
+        await recordAgentAppClose(cloudSession.agencyId, cloudSession.agentId).catch(() => {});
+      }
       clearCachedCloudSession();
       updateAdminRestoredMode(null);
       await signOut(auth);

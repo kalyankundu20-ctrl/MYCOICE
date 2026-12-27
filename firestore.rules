@@ -343,7 +343,7 @@ service cloud.firestore {
           'parentMasterUid', 'ancestorMasterIds', 'ancestorMasterUids',
           'ownerUid', 'adminUids', 'rate', 'due',
           'joma', 'active', 'accessKey', 'assignedUid',
-          'lastOpenedAt', 'openCount', 'createdAt', 'updatedAt'
+          'lastOpenedAt', 'lastClosedAt', 'openCount', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.agencyId) &&
         isValidId(data.partyId) &&
@@ -362,6 +362,7 @@ service cloud.firestore {
         isValidAccessKey(data.accessKey) &&
         isValidOptionalId(data.assignedUid) &&
         (!('lastOpenedAt' in data) || data.lastOpenedAt is timestamp) &&
+        (!('lastClosedAt' in data) || data.lastClosedAt is timestamp) &&
         (!('openCount' in data) || (data.openCount is number && data.openCount >= 0 && data.openCount <= 1000000)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -544,7 +545,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'agencyId', 'agentId', 'name', 'ownerUid', 'adminUids',
-          'active', 'accessKey', 'assignedUid', 'lastOpenedAt', 'openCount',
+          'active', 'accessKey', 'assignedUid', 'lastOpenedAt', 'lastClosedAt', 'openCount',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.agencyId) &&
@@ -556,6 +557,7 @@ service cloud.firestore {
         isValidAccessKey(data.accessKey) &&
         isValidOptionalId(data.assignedUid) &&
         (!('lastOpenedAt' in data) || data.lastOpenedAt is timestamp) &&
+        (!('lastClosedAt' in data) || data.lastClosedAt is timestamp) &&
         (!('openCount' in data) || (data.openCount is number && data.openCount >= 0 && data.openCount <= 1000000)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -1070,8 +1072,16 @@ service cloud.firestore {
                   getMemberDoc(agencyId).accessKey == existing().accessKey
                 )
               ) &&
-              incoming().lastOpenedAt == request.time &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['lastOpenedAt', 'openCount', 'updatedAt'])
+              (
+                (
+                  incoming().lastOpenedAt == request.time &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['lastOpenedAt', 'openCount', 'updatedAt'])
+                ) ||
+                (
+                  incoming().lastClosedAt == request.time &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['lastClosedAt', 'updatedAt'])
+                )
+              )
             ) ||
             (
               // Action 5: Co-Admin fallback
@@ -1538,8 +1548,16 @@ service cloud.firestore {
                   getMemberDoc(agencyId).accessKey == existing().accessKey
                 )
               ) &&
-              incoming().lastOpenedAt == request.time &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['lastOpenedAt', 'openCount', 'updatedAt'])
+              (
+                (
+                  incoming().lastOpenedAt == request.time &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['lastOpenedAt', 'openCount', 'updatedAt'])
+                ) ||
+                (
+                  incoming().lastClosedAt == request.time &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['lastClosedAt', 'updatedAt'])
+                )
+              )
             ) ||
             (
               isAgencyAdmin(agencyId) &&

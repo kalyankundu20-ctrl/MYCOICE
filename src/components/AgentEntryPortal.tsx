@@ -26,6 +26,7 @@ import {
   round2,
 } from '../engine/calculations';
 import {
+  auth,
   clearFirestoreQuotaCooldown,
   getFirestoreDailyUsage,
   isFirestoreQuotaCooldownActive,
@@ -42,6 +43,7 @@ import {
   CloudPublicAnnouncement,
   fetchAgentAccountOnce,
   fetchAgentSyncPreviewOnce,
+  recordAgentAppCloseKeepalive,
   recordAgentAppOpen,
   AGENT_SHEET_MAX_ROWS,
   sanitizeSheetEntriesForCloud,
@@ -465,9 +467,10 @@ export function AgentEntryPortal({
     });
   }, [adminPreviewMode, agencyId, agentId, agency, agent, entries, sellerNames, itemOptions, limitThreshold, syncState]);
 
-  // Live App-Open & Presence Heartbeat for Share Admin (Entry Agent):
-  // Updates `lastOpenedAt` immediately on open, on foreground resume (2m throttle), and every 4m while open
-  // so Admin sees both live "Open Now" status and exact Last Open Time.
+  // Live App-Open & Close Presence for Share Admin (Entry Agent):
+  // - Records `lastOpenedAt` immediately on open, on foreground wake, and every 2m while visible.
+  // - Records `lastClosedAt` immediately via keepalive REST commit when app is hidden/switched/closed
+  //   so Admin stops seeing "Open Now" right away.
   const latestAgentOpenCountRef = useRef<number>(0);
   latestAgentOpenCountRef.current = Math.max(
     latestAgentOpenCountRef.current,
@@ -479,51 +482,105 @@ export function AgentEntryPortal({
 
     let cancelled = false;
     let retryTimer: number | null = null;
-    const pingOpen = (minIntervalMs: number, incrementCount: boolean, allowRetry = false) => {
+    let cachedIdToken = '';
+    let wasHiddenSinceLastOpen = false;
+
+    const refreshCachedToken = () => {
+      const user = auth.currentUser;
+      if (!user) return;
+      void user
+        .getIdToken()
+        .then((tok) => {
+          if (!cancelled && tok) cachedIdToken = tok;
+        })
+        .catch(() => {});
+    };
+    refreshCachedToken();
+
+    const pingOpen = (
+      minIntervalMs: number,
+      incrementCount: boolean,
+      allowRetry = false,
+      force = false
+    ) => {
       if (cancelled || document.visibilityState === 'hidden' || navigator.onLine === false) return;
       const baseCount = latestAgentOpenCountRef.current;
       const nextCount = incrementCount ? baseCount + 1 : Math.max(1, baseCount);
-      void recordAgentAppOpen(agencyId, agentId, nextCount, { minIntervalMs }).then((ok) => {
-        if (ok && incrementCount) {
-          latestAgentOpenCountRef.current = nextCount;
-        } else if (!ok && allowRetry && !cancelled) {
+      void recordAgentAppOpen(agencyId, agentId, nextCount, { minIntervalMs, force }).then((ok) => {
+        if (ok) {
+          wasHiddenSinceLastOpen = false;
+          if (incrementCount) {
+            latestAgentOpenCountRef.current = nextCount;
+          }
+        } else if (allowRetry && !cancelled) {
           retryTimer = window.setTimeout(() => {
-            pingOpen(minIntervalMs, incrementCount, false);
+            pingOpen(minIntervalMs, incrementCount, false, force);
           }, 5000);
         }
       });
     };
 
+    const pingCloseKeepalive = () => {
+      if (cancelled) return;
+      wasHiddenSinceLastOpen = true;
+      if (cachedIdToken) {
+        recordAgentAppCloseKeepalive(agencyId, agentId, cachedIdToken);
+      }
+    };
+
     const marker = `${agencyId}:${agentId}:${uid}`;
     if (recordedAppOpenForRef.current !== marker) {
       recordedAppOpenForRef.current = marker;
-      pingOpen(30_000, true, true);
+      pingOpen(15_000, true, true, true);
     }
 
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        pingCloseKeepalive();
+      } else if (document.visibilityState === 'visible') {
+        refreshCachedToken();
+        const shouldForce = wasHiddenSinceLastOpen;
+        pingOpen(shouldForce ? 5_000 : 90_000, true, false, shouldForce);
+      }
+    };
     const onWake = () => {
       if (document.visibilityState === 'visible') {
-        pingOpen(2 * 60 * 1000, true);
+        refreshCachedToken();
+        const shouldForce = wasHiddenSinceLastOpen;
+        pingOpen(shouldForce ? 5_000 : 90_000, true, false, shouldForce);
       }
     };
     const onPageShow = (ev: PageTransitionEvent) => {
-      if (ev.persisted) pingOpen(2 * 60 * 1000, true);
+      if (ev.persisted || wasHiddenSinceLastOpen) {
+        refreshCachedToken();
+        pingOpen(5_000, true, false, true);
+      }
+    };
+    const onPageHide = () => {
+      pingCloseKeepalive();
     };
     const heartbeatId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        pingOpen(3.5 * 60 * 1000, false);
+        pingOpen(90_000, false);
       }
-    }, 4 * 60 * 1000);
+    }, 2 * 60 * 1000);
+    const tokenRefreshId = window.setInterval(refreshCachedToken, 30 * 60 * 1000);
 
-    document.addEventListener('visibilitychange', onWake);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
     window.addEventListener('focus', onWake);
     window.addEventListener('online', onWake);
     return () => {
       cancelled = true;
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       window.clearInterval(heartbeatId);
-      document.removeEventListener('visibilitychange', onWake);
+      window.clearInterval(tokenRefreshId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
       window.removeEventListener('focus', onWake);
       window.removeEventListener('online', onWake);
     };
