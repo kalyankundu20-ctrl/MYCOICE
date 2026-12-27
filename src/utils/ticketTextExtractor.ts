@@ -58,7 +58,13 @@ export function normalizeRangeSuffix(start5: string, rawEnd: string): string {
     return cleanEnd.slice(sliceStart);
   }
 
-  // 2-4 digit suffix only — single-digit tokens (1, 5, 6, 8) are draw times (1PM/6PM/8PM) or quantities, never ranges
+  // 1-digit suffix (e.g. 12340-3 -> '3', 12345-9 -> '9', 12345-3 -> '3' wrapping to 12353)
+  if (cleanEnd.length === 1) {
+    if (cleanEnd === start5[4]) return '';
+    return cleanEnd;
+  }
+
+  // 2-4 digit suffix
   if (cleanEnd.length >= 2 && cleanEnd.length <= 4) {
     const prefixPart = start5.slice(0, 5 - cleanEnd.length);
     const candidateStr = prefixPart + cleanEnd;
@@ -89,16 +95,23 @@ export function normalizeRangeSuffix(start5: string, rawEnd: string): string {
 }
 
 /**
- * Exact ticket count for a normalized 5-digit start & 2-5 digit range suffix (inclusive).
- * Example: ('58870', '8879') -> 10, ('94184', '4186') -> 3, ('21198', '1199') -> 2, ('13495', '05') -> 11.
+ * Exact ticket count for a normalized 5-digit start & 1-5 digit range suffix (inclusive).
+ * Example: ('58870', '8879') -> 10, ('12340', '3') -> 4, ('12345', '3') -> 9, ('13495', '05') -> 11.
  */
 function getRangeTicketCount(start5: string, normRange: string): number {
   const cleanEnd = normRange.replace(/\D/g, '');
-  if (!/^\d{5}$/.test(start5) || cleanEnd.length < 2 || cleanEnd.length > 5) return 1;
+  if (!/^\d{5}$/.test(start5) || cleanEnd.length < 1 || cleanEnd.length > 5) return 1;
   const startInt = parseInt(start5, 10);
   if (cleanEnd.length === 5) {
     const endInt = parseInt(cleanEnd, 10);
     return endInt > startInt && endInt - startInt <= 999 ? endInt - startInt + 1 : 1;
+  }
+  if (cleanEnd.length === 1) {
+    const startLast = parseInt(start5[4], 10);
+    const endLast = parseInt(cleanEnd, 10);
+    if (endLast === startLast) return 1;
+    const diff = endLast > startLast ? endLast - startLast : endLast + 10 - startLast;
+    return diff + 1;
   }
   const prefixPart = start5.slice(0, 5 - cleanEnd.length);
   const candidateInt = parseInt(prefixPart + cleanEnd, 10);
@@ -115,211 +128,17 @@ function getRangeTicketCount(start5: string, normRange: string): number {
 }
 
 /**
- * Cross-check a range row's Col1 multiplier against an explicit written total quantity (e.g. =50pich, =30piss, Col4).
- * When totalQty / ticketCount is an exact integer in {5, 10, 15, 20}, reconcile Col1 to match totalQty.
+ * Recover a genuine range suffix ONLY when handwritten "=" between a range suffix and total qty
+ * gets glued into a single 4-7 digit token (e.g. "m10 - 19600 - 04 = 50" -> "04250" or "0450")
+ * that normalizeRangeSuffix() already rejected. Never alters the row's Item/prefix.
  */
-function reconcilePrefixWithRangeTotal(
-  prefixLetter: TicketPrefixLetter,
-  currentRowPrefix: string,
-  start5: string,
-  normRange: string,
-  rawTotal: number
-): string {
-  if (!normRange || !Number.isFinite(rawTotal) || rawTotal <= 0) return currentRowPrefix;
-  const count = getRangeTicketCount(start5, normRange);
-  if (count < 2) return currentRowPrefix;
-  if (rawTotal % count !== 0) return currentRowPrefix;
-  const derivedMult = rawTotal / count;
-  if (!VALID_MULTIPLIERS.has(derivedMult)) return currentRowPrefix;
-  return `${prefixLetter}${derivedMult}`;
-}
-
-function resolveEnd5FromSuffix(start5: string, normRange: string): string {
-  const cleanEnd = normRange.replace(/\D/g, '');
-  if (!/^\d{5}$/.test(start5) || cleanEnd.length < 2 || cleanEnd.length > 5) return '';
-  if (cleanEnd.length === 5) return cleanEnd;
-  const startInt = parseInt(start5, 10);
-  const candidateInt = parseInt(start5.slice(0, 5 - cleanEnd.length) + cleanEnd, 10);
-  if (candidateInt > startInt && candidateInt - startInt <= 999) {
-    return String(candidateInt).padStart(5, '0');
-  }
-  if (cleanEnd.length === 2 && cleanEnd.startsWith('0')) {
-    const wrapped = candidateInt + 100;
-    if (wrapped > startInt && wrapped - startInt <= 19) {
-      return String(wrapped).padStart(5, '0');
-    }
-  }
-  return '';
-}
-
-function getDigitDiffInfo(a: string, b: string): { dist: number; fromChar: string; toChar: string } {
-  if (a.length !== b.length) return { dist: 99, fromChar: '', toChar: '' };
-  let dist = 0;
-  let fromChar = '';
-  let toChar = '';
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) {
-      dist++;
-      fromChar = a[i];
-      toChar = b[i];
-    }
-  }
-  return { dist, fromChar, toChar };
-}
-
-/**
- * Higher score = more common handwritten OCR misread direction (fromChar misread instead of true toChar).
- * E.g. Indian crossed "7" is very frequently misread as "2" inside crowded 5-digit start numbers ("58876" -> "58826").
- */
-function ocrRepairDirectionScore(misreadChar: string, trueChar: string): number {
-  const pair = `${misreadChar}->${trueChar}`;
-  if (pair === '2->7' || pair === '9->0' || pair === '1->7') return 4;
-  if (pair === '7->1' || pair === '0->9' || pair === '5->6' || pair === '6->5' || pair === '3->8' || pair === '8->3') {
-    return 2;
-  }
-  if (pair === '7->2') return 1;
-  return 1;
-}
-
-/**
- * Mathematically reconcile a parsed row (prefix, start5, normRange) against an explicit written total qty
- * (e.g. Col4 from AI or "- 5" / "- 10" / "= 50" on the line).
- *
- * 1. If actualCount * validMult === rawTotal, reconcile Col1 multiplier (e.g. E10 58870-8879=50 -> E5).
- * 2. Otherwise, when actualCount contradicts rawTotal (e.g. "58826 - 876 - 5" gives 51 tickets = 255 qty
- *    even though written qty is 5 -> expectedCount = 1!), deterministically repair the 1-digit OCR slip
- *    using the exact equation (end - start + 1) * mult === rawTotal:
- *    - "58826", "876", total 5 -> "58876", "" (single ticket, qty 5!)
- *    - "68822", "873", total 10 -> "68872", "873" (2 tickets, qty 10!)
- */
-function reconcileRowWithTotal(
-  prefixLetter: TicketPrefixLetter,
-  currentRowPrefix: string,
-  start5: string,
-  normRange: string,
-  rawTotal: number
-): { prefix: string; number: string; range: string } {
-  if (!normRange || !Number.isFinite(rawTotal) || rawTotal <= 0) {
-    return { prefix: currentRowPrefix, number: start5, range: normRange };
-  }
-
-  const currentMult = parseInt(currentRowPrefix.replace(/\D/g, ''), 10) || 5;
-  const actualCount = getRangeTicketCount(start5, normRange);
-
-  // Already mathematically exact
-  if (actualCount * currentMult === rawTotal) {
-    return { prefix: currentRowPrefix, number: start5, range: normRange };
-  }
-
-  // Case A: Only the multiplier carried over wrongly (e.g. E10 58870-8879=50 -> E5)
-  const reconciledPrefix = reconcilePrefixWithRangeTotal(
-    prefixLetter,
-    currentRowPrefix,
-    start5,
-    normRange,
-    rawTotal
-  );
-  if (reconciledPrefix !== currentRowPrefix) {
-    return { prefix: reconciledPrefix, number: start5, range: normRange };
-  }
-
-  // Case B: Mathematical contradiction between range span and written total qty!
-  if (rawTotal % currentMult !== 0) {
-    return { prefix: currentRowPrefix, number: start5, range: normRange };
-  }
-
-  const expectedCount = rawTotal / currentMult;
-  if (expectedCount < 1 || expectedCount > 50 || expectedCount === actualCount) {
-    return { prefix: currentRowPrefix, number: start5, range: normRange };
-  }
-
-  const end5 = resolveEnd5FromSuffix(start5, normRange);
-  if (!end5) {
-    return { prefix: currentRowPrefix, number: start5, range: expectedCount === 1 ? '' : normRange };
-  }
-
-  const startInt = parseInt(start5, 10);
-  const endInt = parseInt(end5, 10);
-
-  // Single ticket written in "START - END - MULT" format (e.g. "58876 - 876 - 5" misread as "58826 - 876 - 5")
-  if (expectedCount === 1) {
-    const diff = getDigitDiffInfo(start5, end5);
-    if (diff.dist === 1) {
-      const fixStartScore =
-        ocrRepairDirectionScore(diff.fromChar, diff.toChar) + (normRange.length >= 3 ? 1 : 0);
-      const keepStartScore = ocrRepairDirectionScore(diff.toChar, diff.fromChar);
-      if (fixStartScore >= keepStartScore) {
-        return { prefix: currentRowPrefix, number: end5, range: '' };
-      }
-    }
-    // Never emit a multi-ticket range when written total qty proves it is a single ticket
-    return { prefix: currentRowPrefix, number: start5, range: '' };
-  }
-
-  // Multi-ticket range (expectedCount >= 2): check 1-digit repair on Start vs 1-digit repair on End
-  const candStartInt = endInt - (expectedCount - 1);
-  const candEndInt = startInt + (expectedCount - 1);
-  const candStart5 =
-    candStartInt >= 0 && candStartInt <= 99999 ? String(candStartInt).padStart(5, '0') : '';
-  const candEnd5 =
-    candEndInt >= 0 && candEndInt <= 99999 ? String(candEndInt).padStart(5, '0') : '';
-
-  const startDiff = candStart5
-    ? getDigitDiffInfo(start5, candStart5)
-    : { dist: 99, fromChar: '', toChar: '' };
-  const endDiff = candEnd5
-    ? getDigitDiffInfo(end5, candEnd5)
-    : { dist: 99, fromChar: '', toChar: '' };
-
-  if (startDiff.dist === 1 && endDiff.dist > 1 && candStart5) {
-    const repairedRange = normalizeRangeSuffix(candStart5, end5);
-    if (repairedRange && getRangeTicketCount(candStart5, repairedRange) === expectedCount) {
-      return { prefix: currentRowPrefix, number: candStart5, range: repairedRange };
-    }
-  }
-
-  if (endDiff.dist === 1 && startDiff.dist > 1 && candEnd5) {
-    const repairedRange = normalizeRangeSuffix(start5, candEnd5);
-    if (repairedRange && getRangeTicketCount(start5, repairedRange) === expectedCount) {
-      return { prefix: currentRowPrefix, number: start5, range: repairedRange };
-    }
-  }
-
-  if (startDiff.dist === 1 && endDiff.dist === 1 && candStart5 && candEnd5) {
-    const fixStartScore =
-      ocrRepairDirectionScore(startDiff.fromChar, startDiff.toChar) + (normRange.length >= 3 ? 1 : 0);
-    const fixEndScore = ocrRepairDirectionScore(endDiff.fromChar, endDiff.toChar);
-    if (fixStartScore >= fixEndScore) {
-      const repairedRange = normalizeRangeSuffix(candStart5, end5);
-      if (repairedRange && getRangeTicketCount(candStart5, repairedRange) === expectedCount) {
-        return { prefix: currentRowPrefix, number: candStart5, range: repairedRange };
-      }
-    } else {
-      const repairedRange = normalizeRangeSuffix(start5, candEnd5);
-      if (repairedRange && getRangeTicketCount(start5, repairedRange) === expectedCount) {
-        return { prefix: currentRowPrefix, number: start5, range: repairedRange };
-      }
-    }
-  }
-
-  return { prefix: currentRowPrefix, number: start5, range: normRange };
-}
-
-/**
- * Recover a genuine range suffix when handwritten "=" between the range suffix and total qty
- * gets misread as "2" or omitted (e.g. "m10 - 19600 - 04 = 50" -> "04250" or "0450";
- * "m5 53680-89=50" -> "89250"). Only triggers when direct normalizeRangeSuffix() rejected rawEnd,
- * and requires an exact mathematical match: (end - start + 1) * mult === totalQty.
- */
-function recoverGluedRangeWithTotal(
+function recoverGluedRangeToken(
   start5: string,
   rawEnd: string,
-  currentPrefix: string,
-  prefixLetter: TicketPrefixLetter,
-  hasExplicitLeadingPrefix: boolean
-): { range: string; prefix: string } | null {
+  currentPrefix: string
+): string {
   const clean = rawEnd.replace(/\D/g, '');
-  if (!/^\d{5}$/.test(start5) || clean.length < 4 || clean.length > 7) return null;
+  if (!/^\d{5}$/.test(start5) || clean.length < 4 || clean.length > 7) return '';
   const currentMult = parseInt(currentPrefix.replace(/\D/g, ''), 10) || 5;
 
   // Prefer cursive "=" misread as "2" (e.g. "04" + "2" + "50" = "04250"), then direct glue ("04" + "50" = "0450")
@@ -343,18 +162,11 @@ function recoverGluedRangeWithTotal(
       if (count < 2 || count > 50) continue;
 
       if (count * currentMult === totalQty) {
-        return { range: normRange, prefix: currentPrefix };
-      }
-      if (
-        !hasExplicitLeadingPrefix &&
-        totalQty % count === 0 &&
-        VALID_MULTIPLIERS.has(totalQty / count)
-      ) {
-        return { range: normRange, prefix: `${prefixLetter}${totalQty / count}` };
+        return normRange;
       }
     }
   }
-  return null;
+  return '';
 }
 
 function isLikelyQuantityNotRange(
@@ -377,14 +189,15 @@ function isLikelyQuantityNotRange(
   }
 
   const val = parseInt(clean, 10);
-  if (!Number.isFinite(val) || val <= 0) return true;
+  if (!Number.isFinite(val) || val < 0) return true;
 
-  // Single-digit '-5' (e.g. "5) 18654 — 5", "53680-5") is quantity, not range
+  // Single-digit suffix: only '-5' on M5 rows (or same last digit as start5) is qty/noop;
+  // other 1-digit end numbers (e.g. 12340-3, 12345-9, 12345-3, 12345-0) are valid ranges.
   if (clean.length === 1) {
-    if (val === lineMult || val === 5) return true;
-    // Any single digit <= last digit of start cannot be a range anyway
     const lastDigit = parseInt(start5[4], 10);
-    if (val <= lastDigit) return true;
+    if (val === lastDigit) return true;
+    if (val === 5 && (lineMult === 5 || val < lastDigit)) return true;
+    return false;
   }
 
   // Standard quantity suffix like '-5', '-10', '-15', '-20', '-25', '-50'
@@ -531,68 +344,33 @@ function parseTicketLine(
           c2 && !isLikelyQuantityNotRange(c1, c2, effectiveMult, '-')
             ? normalizeRangeSuffix(c1, c2)
             : '';
-        let resolvedPrefix = normPrefix;
         if (!normRange && c2.length >= 4) {
-          const recovered = recoverGluedRangeWithTotal(
-            c1,
-            c2,
-            normPrefix,
-            prefixLetter,
-            VALID_MULTIPLIERS.has(mult)
-          );
-          if (recovered) {
-            normRange = recovered.range;
-            resolvedPrefix = recovered.prefix;
-          }
+          normRange = recoverGluedRangeToken(c1, c2, normPrefix);
         }
-        // Optional 4th column from AI OCR carrying written total qty (e.g. "E10\t58870\t8879\t50" or "M5\t58826\t876\t5")
-        const rawTotalCol =
-          cols.length >= 4 ? parseInt((cols[3] || '').replace(/\D/g, ''), 10) || 0 : 0;
-        const reconciled =
-          normRange && rawTotalCol > 0
-            ? reconcileRowWithTotal(prefixLetter, resolvedPrefix, c1, normRange, rawTotalCol)
-            : { prefix: resolvedPrefix, number: c1, range: normRange };
         return {
-          rows: [reconciled],
-          nextPrefix: reconciled.prefix,
-          hadExplicitPrefix: VALID_MULTIPLIERS.has(mult) || reconciled.prefix !== currentPrefix,
+          rows: [{ prefix: normPrefix, number: c1, range: normRange }],
+          nextPrefix: normPrefix,
+          hadExplicitPrefix: VALID_MULTIPLIERS.has(mult),
         };
       }
-      // Also handle blank Col1 with autofill: "\t53680\t89" or "\t58826\t876\t5"
+      // Also handle blank Col1 with autofill: "\t53680\t89"
       if (!c0 && /^\d{5}$/.test(c1)) {
         const effectiveMult = parseInt(currentPrefix.replace(/\D/g, ''), 10) || 5;
         let normRange =
           c2 && !isLikelyQuantityNotRange(c1, c2, effectiveMult, '-')
             ? normalizeRangeSuffix(c1, c2)
             : '';
-        let resolvedPrefix = currentPrefix;
         if (!normRange && c2.length >= 4) {
-          const recovered = recoverGluedRangeWithTotal(c1, c2, currentPrefix, prefixLetter, false);
-          if (recovered) {
-            normRange = recovered.range;
-            resolvedPrefix = recovered.prefix;
-          }
+          normRange = recoverGluedRangeToken(c1, c2, currentPrefix);
         }
-        const rawTotalCol =
-          cols.length >= 4 ? parseInt((cols[3] || '').replace(/\D/g, ''), 10) || 0 : 0;
-        const reconciled =
-          normRange && rawTotalCol > 0
-            ? reconcileRowWithTotal(prefixLetter, resolvedPrefix, c1, normRange, rawTotalCol)
-            : { prefix: resolvedPrefix, number: c1, range: normRange };
         return {
-          rows: [reconciled],
-          nextPrefix: reconciled.prefix,
-          hadExplicitPrefix: reconciled.prefix !== currentPrefix,
+          rows: [{ prefix: currentPrefix, number: c1, range: normRange }],
+          nextPrefix: currentPrefix,
+          hadExplicitPrefix: false,
         };
       }
     }
   }
-
-  // Capture explicit written total qty (e.g. "=50pich", "=30piss", "=20pis") BEFORE cleanLineForParsing strips it
-  const explicitTotalMatch = rawLine.match(
-    /=\s*(\d{1,4})\s*(?:pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc|p)\b/i
-  );
-  const explicitTotalQty = explicitTotalMatch ? parseInt(explicitTotalMatch[1], 10) : 0;
 
   const line = cleanLineForParsing(rawLine);
   if (!line || shouldSkipWholeLine(line)) {
@@ -673,18 +451,13 @@ function parseTicketLine(
   if (plusPairMatch) {
     const pStart = plusPairMatch[1];
     const pRawEnd = plusPairMatch[2];
-    const pTotal = explicitTotalQty || (plusPairMatch[3] ? parseInt(plusPairMatch[3], 10) : 0);
     const normEnd = normalizeRangeSuffix(pStart, pRawEnd);
     const count = normEnd ? getRangeTicketCount(pStart, normEnd) : 0;
     if (normEnd && count === 2) {
-      const finalPrefix =
-        pTotal > 0
-          ? reconcilePrefixWithRangeTotal(prefixLetter, activePrefix, pStart, normEnd, pTotal)
-          : activePrefix;
       return {
-        rows: [{ prefix: finalPrefix, number: pStart, range: normEnd }],
-        nextPrefix: finalPrefix,
-        hadExplicitPrefix: hasExplicitLeadingPrefix || finalPrefix !== currentPrefix,
+        rows: [{ prefix: activePrefix, number: pStart, range: normEnd }],
+        nextPrefix: activePrefix,
+        hadExplicitPrefix: hasExplicitLeadingPrefix,
       };
     }
     const second5 =
@@ -692,17 +465,13 @@ function parseTicketLine(
         ? pRawEnd
         : pStart.slice(0, 5 - pRawEnd.length) + pRawEnd;
     if (/^\d{5}$/.test(second5) && second5 !== pStart) {
-      const derivedPairPrefix =
-        !hasExplicitLeadingPrefix && pTotal > 0 && pTotal % 2 === 0 && VALID_MULTIPLIERS.has(pTotal / 2)
-          ? `${prefixLetter}${pTotal / 2}`
-          : activePrefix;
       return {
         rows: [
-          { prefix: derivedPairPrefix, number: pStart, range: '' },
-          { prefix: derivedPairPrefix, number: second5, range: '' },
+          { prefix: activePrefix, number: pStart, range: '' },
+          { prefix: activePrefix, number: second5, range: '' },
         ],
-        nextPrefix: derivedPairPrefix,
-        hadExplicitPrefix: hasExplicitLeadingPrefix || derivedPairPrefix !== currentPrefix,
+        nextPrefix: activePrefix,
+        hadExplicitPrefix: hasExplicitLeadingPrefix,
       };
     }
   }
@@ -712,8 +481,7 @@ function parseTicketLine(
     prefixLetter,
     activePrefix,
     activeMult,
-    hasExplicitLeadingPrefix,
-    explicitTotalQty
+    hasExplicitLeadingPrefix
   );
   if (!single) {
     return { rows: [], nextPrefix: currentPrefix, hadExplicitPrefix: false };
@@ -733,8 +501,7 @@ function parseSingleSegment(
   prefixLetter: TicketPrefixLetter,
   activePrefix: string,
   activeMult: number,
-  hasExplicitLeadingPrefix: boolean,
-  explicitTotalQty = 0
+  hasExplicitLeadingPrefix: boolean
 ): ExtractedTicketRow | null {
   let s = segment.trim();
   if (!s) return null;
@@ -783,22 +550,16 @@ function parseSingleSegment(
   const toMatch = afterStart.match(/^[.\s_-]*to[.\s_-]*(\d{1,5})\b(?:[.\s]*=\s*(\d{1,4})\b)?/i);
   if (toMatch) {
     const normRange = normalizeRangeSuffix(start5, toMatch[1]);
-    const totalVal = explicitTotalQty || (toMatch[2] ? parseInt(toMatch[2], 10) : 0);
-    return normRange && totalVal > 0
-      ? reconcileRowWithTotal(prefixLetter, segPrefix, start5, normRange, totalVal)
-      : { prefix: segPrefix, number: start5, range: normRange };
+    return { prefix: segPrefix, number: start5, range: normRange };
   }
 
   // Case 2: Two trailing numbers: "- 19 - 50", "-455=10", "=89=25", "/83=20", "- 876 - 5", "- 809 5", "- 884 10"
-  // First is range suffix, second is total quantity (verifies & reconciles start/range/mult, excluded from Col3).
+  // First is exact range suffix from photo; second is written total qty (ignored so seller's qty typo never alters Start/End/Item).
   const twoTrailing = afterStart.match(/^[-/_+=\s]+(\d{1,5})(?:\s*[=-]\s*|\s+)(\d{1,5})\b/);
   if (twoTrailing) {
     const rawRange = twoTrailing[1];
     const normRange = normalizeRangeSuffix(start5, rawRange);
-    const totalVal = explicitTotalQty || parseInt(twoTrailing[2], 10) || 0;
-    return normRange && totalVal > 0
-      ? reconcileRowWithTotal(prefixLetter, segPrefix, start5, normRange, totalVal)
-      : { prefix: segPrefix, number: start5, range: normRange };
+    return { prefix: segPrefix, number: start5, range: normRange };
   }
 
   // Case 3: Trailing "=N" (e.g. "53680=10" -> M10, "E5=41484=5" -> qty excluded, "5=65985=89" -> range 89)
@@ -811,8 +572,6 @@ function parseSingleSegment(
       segPrefix = `${prefixLetter}${eqVal}`;
       return { prefix: segPrefix, number: start5, range: '' };
     }
-    // If prefix was already given (e.g. "5=65985=89") or eqVal is NOT a standard quantity/multiplier,
-    // treat valid range suffixes (like 89 on 65985, 09 on 18706, 989 on 65985) as Column 3 range!
     const isLikelyQty =
       !rawEq.startsWith('0') &&
       (eqVal === segMult ||
@@ -820,11 +579,7 @@ function parseSingleSegment(
     if (!isLikelyQty) {
       const normRange = normalizeRangeSuffix(start5, rawEq);
       if (normRange) {
-        const finalPrefix =
-          explicitTotalQty > 0
-            ? reconcilePrefixWithRangeTotal(prefixLetter, segPrefix, start5, normRange, explicitTotalQty)
-            : segPrefix;
-        return { prefix: finalPrefix, number: start5, range: normRange };
+        return { prefix: segPrefix, number: start5, range: normRange };
       }
     }
     return { prefix: segPrefix, number: start5, range: '' };
@@ -842,11 +597,7 @@ function parseSingleSegment(
       return { prefix: segPrefix, number: start5, range: '' };
     }
     const normRange = normalizeRangeSuffix(start5, rawSl);
-    const finalPrefix =
-      normRange && explicitTotalQty > 0
-        ? reconcilePrefixWithRangeTotal(prefixLetter, segPrefix, start5, normRange, explicitTotalQty)
-        : segPrefix;
-    return { prefix: finalPrefix, number: start5, range: normRange };
+    return { prefix: segPrefix, number: start5, range: normRange };
   }
 
   // Case 5: Single trailing "-N", "_N", "+N", or " N" (up to 7 digits to catch glued "04=50" -> "04250")
@@ -862,25 +613,10 @@ function parseSingleSegment(
       return { prefix: segPrefix, number: start5, range: '' };
     }
     let normRange = normalizeRangeSuffix(start5, candidate);
-    let resolvedPrefix = segPrefix;
     if (!normRange && candidate.length >= 4) {
-      const recovered = recoverGluedRangeWithTotal(
-        start5,
-        candidate,
-        segPrefix,
-        prefixLetter,
-        segHasLeadingPrefix
-      );
-      if (recovered) {
-        normRange = recovered.range;
-        resolvedPrefix = recovered.prefix;
-      }
+      normRange = recoverGluedRangeToken(start5, candidate, segPrefix);
     }
-    const finalPrefix =
-      normRange && explicitTotalQty > 0
-        ? reconcilePrefixWithRangeTotal(prefixLetter, resolvedPrefix, start5, normRange, explicitTotalQty)
-        : resolvedPrefix;
-    return { prefix: finalPrefix, number: start5, range: normRange };
+    return { prefix: segPrefix, number: start5, range: normRange };
   }
 
   return { prefix: segPrefix, number: start5, range: '' };

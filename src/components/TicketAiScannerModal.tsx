@@ -671,6 +671,11 @@ export function TicketAiScannerModal({
   const handleAddToSheet = () => {
     if (readOnly || parsedOutput.rows.length === 0) return;
     const cleanSeller = sellerName.trim().toUpperCase();
+    if (!cleanSeller) {
+      AppSounds.tap();
+      setErrorMsg('Pehle Seller Name select karein, uske baad sheet me Add karein.');
+      return;
+    }
     const entries: Array<Omit<TicketEntryRow, 'id'>> = parsedOutput.rows.map((r, idx) => ({
       name: idx === 0 ? cleanSeller : '',
       item: r.prefix,
@@ -983,34 +988,49 @@ export function TicketAiScannerModal({
         {/* Footer Actions */}
         <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/95 space-y-2.5">
           {!readOnly && (
-            <div className="flex items-center gap-2">
-              <label
-                htmlFor="kk-ai-scanner-seller-select"
-                className="text-[11px] font-extrabold text-slate-600 dark:text-slate-300 shrink-0"
-              >
-                Seller Name:
-              </label>
-              <div className="relative flex-1 min-w-0">
-                <select
-                  id="kk-ai-scanner-seller-select"
-                  value={sellerName}
-                  onChange={(e) => {
-                    AppSounds.tap();
-                    setSellerName(e.target.value);
-                  }}
-                  className="w-full h-9 pl-3 pr-8 text-xs font-extrabold uppercase rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 appearance-none cursor-pointer"
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="kk-ai-scanner-seller-select"
+                  className="text-[11px] font-extrabold text-slate-600 dark:text-slate-300 shrink-0"
                 >
-                  <option value="">
-                    -- Select Seller ({uniqueSellerNames.length}) --
-                  </option>
-                  {uniqueSellerNames.map((n) => (
-                    <option key={n} value={n}>
-                      {n}
+                  Seller Name:
+                </label>
+                <div className="relative flex-1 min-w-0">
+                  <select
+                    id="kk-ai-scanner-seller-select"
+                    value={sellerName}
+                    onChange={(e) => {
+                      AppSounds.tap();
+                      const val = e.target.value;
+                      setSellerName(val);
+                      if (val.trim() && errorMsg?.includes('Seller Name')) {
+                        setErrorMsg(null);
+                      }
+                    }}
+                    className={`w-full h-9 pl-3 pr-8 text-xs font-extrabold uppercase rounded-xl border bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 appearance-none cursor-pointer ${
+                      parsedOutput.rows.length > 0 && !sellerName.trim()
+                        ? 'border-amber-500 dark:border-amber-400 ring-1 ring-amber-400/60 focus:ring-amber-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-indigo-500'
+                    }`}
+                  >
+                    <option value="">
+                      -- Select Seller ({uniqueSellerNames.length}) --
                     </option>
-                  ))}
-                </select>
-                <ChevronDown className="w-4 h-4 text-slate-500 dark:text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                    {uniqueSellerNames.map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-4 h-4 text-slate-500 dark:text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                </div>
               </div>
+              {parsedOutput.rows.length > 0 && !sellerName.trim() && (
+                <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300 text-right">
+                  Sheet me Add karne ke liye pehle Seller Name select karein
+                </div>
+              )}
             </div>
           )}
 
@@ -1032,7 +1052,7 @@ export function TicketAiScannerModal({
             {!readOnly && (
               <button
                 type="button"
-                disabled={parsedOutput.rows.length === 0 || scanning}
+                disabled={parsedOutput.rows.length === 0 || scanning || !sellerName.trim()}
                 onClick={handleAddToSheet}
                 className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl text-xs font-extrabold text-white bg-gradient-to-r from-indigo-600 to-teal-600 hover:from-indigo-700 hover:to-teal-700 disabled:opacity-40 cursor-pointer shadow-xs"
               >
