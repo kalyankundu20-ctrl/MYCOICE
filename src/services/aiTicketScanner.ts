@@ -430,7 +430,7 @@ async function callAiExtractBatch(params: {
     if (params.signal.aborted) reqController.abort();
     else params.signal.addEventListener('abort', onParentAbort, { once: true });
   }
-  const firstByteTimeoutMs = params.images.length > 1 ? 21_000 : 15_000;
+  const firstByteTimeoutMs = params.images.length > 1 ? 26_000 : 18_000;
   const idleChunkTimeoutMs = 12_000;
   let timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), firstByteTimeoutMs);
   const bumpInactivityTimer = (ms: number) => {
@@ -670,9 +670,9 @@ async function scanPhotosWithAiVision(params: {
   const isMobile =
     typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
   const targetBatches =
-    totalPhotos <= 2
+    totalPhotos <= 3
       ? 1
-      : totalPhotos <= 4
+      : totalPhotos <= 6
         ? 2
         : totalPhotos <= 9
           ? 3
@@ -819,17 +819,26 @@ async function scanPhotosWithAiVision(params: {
     });
   };
 
+  const isDailyQuotaExhausted = (msg: string) =>
+    /daily limit pura|requests per day|per day on free tier|retry in\s+\d+\s*h/i.test(msg);
+
   const isTransientError = (msg: string) =>
+    !isDailyQuotaExhausted(msg) &&
     /\b(504|502|503|500|429|408)\b|timeout|network|failed to fetch|load failed|RESOURCE_EXHAUSTED|quota/i.test(msg);
 
   const isHardAuthError = (msg: string) =>
     /\b(401|402|403|405)\b|billing|credits|API key|UNAUTHENTICATED|ADMIN_ONLY/i.test(msg);
+
+  let sharedDailyQuotaError = '';
 
   // Fetch Firebase ID token once up front (in parallel with lightweight image compression)
   const tokenPromise = auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve('');
   const skipLetterboxProbe = totalPhotos > 3;
 
   const extractBatchWithRetry = async (batchIdx: number, batchFiles: File[]): Promise<string> => {
+    if (sharedDailyQuotaError) {
+      throw new Error(sharedDailyQuotaError);
+    }
     const [compressed, token] = await Promise.all([
       compressBatchSequentially(batchFiles, skipLetterboxProbe, params.signal),
       tokenPromise,
@@ -844,6 +853,9 @@ async function scanPhotosWithAiVision(params: {
 
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (sharedDailyQuotaError) {
+        throw new Error(sharedDailyQuotaError);
+      }
       try {
         return await callAiExtractBatch({
           images: compressed,
@@ -859,6 +871,10 @@ async function scanPhotosWithAiVision(params: {
         if (params.signal?.aborted) throw err;
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err);
+        if (isDailyQuotaExhausted(msg)) {
+          sharedDailyQuotaError = msg;
+          throw err;
+        }
         if (isHardAuthError(msg) || !isTransientError(msg) || attempt === 1) {
           throw err;
         }

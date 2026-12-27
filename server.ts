@@ -1952,18 +1952,63 @@ const ALLOWED_AI_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']
 const MAX_IMAGES_PER_BATCH = 12;
 const MAX_IMAGE_BASE64_CHARS = 3_500_000; // ~2.6MB decoded per compressed image
 
-let cachedGenAiClient: GoogleGenAI | null = null;
-let ticketFlashLiteCooldownUntil = 0;
-function getGenAiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) return null;
-  if (!cachedGenAiClient) {
-    cachedGenAiClient = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
+type FreeTierGeminiModel = 'gemini-3.5-flash-lite' | 'gemini-helium' | 'gemini-4-hydrogen';
+
+interface GenAiKeyPoolEntry {
+  keyIdx: number;
+  client: GoogleGenAI;
+}
+
+interface FreeModelCooldownEntry {
+  until: number;
+  reason: 'daily' | 'rpm' | 'unavailable' | 'auth';
+  retryIn?: string;
+}
+
+let cachedKeySignature = '';
+let cachedGenAiPool: GenAiKeyPoolEntry[] = [];
+const ticketFreeModelCooldowns = new Map<string, FreeModelCooldownEntry>();
+
+function getConfiguredApiKeys(): string[] {
+  const rawSources = [
+    process.env.GEMINI_API_KEY || '',
+    process.env.GEMINI_API_KEY_2 || '',
+    process.env.GEMINI_API_KEY_3 || '',
+    process.env.GEMINI_API_KEY_4 || '',
+  ];
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const src of rawSources) {
+    for (const part of src.split(/[,\n;]/)) {
+      const k = part.trim();
+      if (!k || k === 'MY_GEMINI_API_KEY' || seen.has(k)) continue;
+      seen.add(k);
+      keys.push(k);
+    }
   }
-  return cachedGenAiClient;
+  return keys;
+}
+
+function getGenAiPool(): GenAiKeyPoolEntry[] {
+  const keys = getConfiguredApiKeys();
+  const sig = keys.join('|');
+  if (!sig) return [];
+  if (sig !== cachedKeySignature || cachedGenAiPool.length === 0) {
+    cachedKeySignature = sig;
+    cachedGenAiPool = keys.map((apiKey, keyIdx) => ({
+      keyIdx,
+      client: new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      }),
+    }));
+  }
+  return cachedGenAiPool;
+}
+
+function getGenAiClient(): GoogleGenAI | null {
+  const pool = getGenAiPool();
+  return pool.length > 0 ? pool[0].client : null;
 }
 
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
@@ -2075,9 +2120,11 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   const safeInitMult = initMultVal === 5 || initMultVal === 10 || initMultVal === 15 || initMultVal === 20 ? initMultVal : 5;
   const initialPrefix = `${prefixLetter}${safeInitMult}`;
 
-  const ai = getGenAiClient();
-  if (!ai) {
-    res.status(503).json({ error: 'AI_SERVICE_NOT_CONFIGURED' });
+  const aiPool = getGenAiPool();
+  if (aiPool.length === 0) {
+    res.status(503).json({
+      error: 'Server par GEMINI_API_KEY set nahi hai. Environment Variables me GEMINI_API_KEY add karein.',
+    });
     return;
   }
 
@@ -2103,34 +2150,77 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
-  const skipFlashLite = Date.now() < ticketFlashLiteCooldownUntil;
-  const modelPlan: Array<{
-    name: 'gemini-3.5-flash-lite' | 'gemini-helium';
+  const baseFreeModels: Array<{
+    name: FreeTierGeminiModel;
     timeoutMs: number;
-    thinkingLevel?: 'minimal';
-  }> = skipFlashLite
-    ? [
-        {
-          name: 'gemini-helium',
-          timeoutMs: isMulti ? 11_000 : 7_500,
-          thinkingLevel: 'minimal',
-        },
-        {
-          name: 'gemini-3.5-flash-lite',
-          timeoutMs: isMulti ? 8_000 : 5_500,
-        },
-      ]
-    : [
-        {
-          name: 'gemini-3.5-flash-lite',
-          timeoutMs: isMulti ? 8_000 : 5_500,
-        },
-        {
-          name: 'gemini-helium',
-          timeoutMs: isMulti ? 10_500 : 7_500,
-          thinkingLevel: 'minimal',
-        },
-      ];
+    thinkingLevel?: 'minimal' | 'low';
+  }> = [
+    {
+      name: 'gemini-3.5-flash-lite',
+      timeoutMs: isMulti ? 8_000 : 5_500,
+    },
+    {
+      name: 'gemini-helium',
+      timeoutMs: isMulti ? 10_000 : 7_000,
+      thinkingLevel: 'minimal',
+    },
+    {
+      name: 'gemini-4-hydrogen',
+      timeoutMs: isMulti ? 12_000 : 8_000,
+      thinkingLevel: 'low',
+    },
+  ];
+
+  interface CandidatePlan {
+    keyIdx: number;
+    client: GoogleGenAI;
+    name: FreeTierGeminiModel;
+    timeoutMs: number;
+    thinkingLevel?: 'minimal' | 'low';
+    cooldownKey: string;
+  }
+
+  const now = Date.now();
+  const healthyCandidates: CandidatePlan[] = [];
+  const cooledCandidates: Array<CandidatePlan & { until: number; reason: FreeModelCooldownEntry['reason']; retryIn?: string }> = [];
+
+  for (const modelSpec of baseFreeModels) {
+    for (const poolEntry of aiPool) {
+      const cooldownKey = `${poolEntry.keyIdx}:${modelSpec.name}`;
+      const cd = ticketFreeModelCooldowns.get(cooldownKey);
+      const candidate: CandidatePlan = {
+        keyIdx: poolEntry.keyIdx,
+        client: poolEntry.client,
+        name: modelSpec.name,
+        timeoutMs: modelSpec.timeoutMs,
+        thinkingLevel: modelSpec.thinkingLevel,
+        cooldownKey,
+      };
+      if (cd && now < cd.until) {
+        cooledCandidates.push({ ...candidate, until: cd.until, reason: cd.reason, retryIn: cd.retryIn });
+      } else {
+        if (cd) ticketFreeModelCooldowns.delete(cooldownKey);
+        healthyCandidates.push(candidate);
+      }
+    }
+  }
+
+  let candidatePlan: CandidatePlan[] = healthyCandidates;
+  if (candidatePlan.length === 0 && cooledCandidates.length > 0) {
+    const nonDead = cooledCandidates
+      .filter((c) => c.reason !== 'auth' && c.reason !== 'unavailable')
+      .sort((a, b) => a.until - b.until);
+    if (nonDead.length > 0 && nonDead.every((c) => c.reason === 'daily')) {
+      const shortestRetry = nonDead.map((c) => c.retryIn || '').find(Boolean) || '';
+      const retrySuffix = shortestRetry ? ` (reset: ${shortestRetry})` : '';
+      const triedSummary = baseFreeModels.map((m) => `${m.name}:429`).join(' -> ');
+      res.status(429).json({
+        error: `Aaj ke saare Free Tier Gemini models ka daily limit pura ho gaya hai${retrySuffix} [${triedSummary}]. Quota reset hone ke baad try karein ya Vercel Env Vars me backup free GEMINI_API_KEY_2 add karein.`,
+      });
+      return;
+    }
+    candidatePlan = nonDead.length > 0 ? [nonDead[0]] : [cooledCandidates[0]];
+  }
 
   const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -2189,26 +2279,42 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
           | Array<{ error?: { message?: string } }>;
         const first = Array.isArray(parsed) ? parsed[0] : parsed;
         if (typeof first?.error?.message === 'string' && first.error.message.trim()) {
-          return first.error.message.trim().slice(0, 180);
+          return first.error.message.trim().slice(0, 220);
         }
       } catch {
         // Ignore parse failure
       }
     }
-    return typeof e.message === 'string' ? e.message.trim().slice(0, 180) : '';
+    return typeof e.message === 'string' ? e.message.trim().slice(0, 220) : '';
   };
+
+  const extractRetryCountdown = (text: string): string => {
+    const m = text.match(/retry in\s+([0-9hms.\s]+?)(?:\s+or\b|[.,]|$)/i);
+    return m ? m[1].trim() : '';
+  };
+
+  const isDailyQuotaMessage = (text: string): boolean =>
+    /per day|requests per day|retry in\s+\d+\s*h/i.test(text);
 
   let lastStatus = 500;
   let lastError: unknown = null;
+  let sawDailyQuota = false;
+  let sawValidKey = false;
+  let shortestRetryHint = '';
   const attemptNotes: string[] = [];
+  const deadKeyIndexes = new Set<number>();
   const startedAt = Date.now();
 
-  for (const plan of modelPlan) {
+  for (let i = 0; i < candidatePlan.length; i++) {
+    const plan = candidatePlan[i];
+    if (deadKeyIndexes.has(plan.keyIdx)) continue;
+
     const ac = new AbortController();
     const abortTimer = setTimeout(() => ac.abort(), plan.timeoutMs);
+    const label = aiPool.length > 1 ? `k${plan.keyIdx + 1}:${plan.name}` : plan.name;
     try {
       const interaction = await withTimeout(
-        ai.interactions.create(
+        plan.client.interactions.create(
           {
             model: plan.name,
             store: false,
@@ -2228,32 +2334,75 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
       );
 
       const text = extractInteractionText(interaction);
-      if (text || plan === modelPlan[modelPlan.length - 1]) {
-        if (plan.name === 'gemini-3.5-flash-lite') {
-          ticketFlashLiteCooldownUntil = 0;
-        }
+      if (text || i === candidatePlan.length - 1) {
+        ticketFreeModelCooldowns.delete(plan.cooldownKey);
         res.setHeader('X-Ai-Model', plan.name);
         res.setHeader('X-Ai-Ms', String(Date.now() - startedAt));
         res.json({ ok: true, text, model: plan.name });
         return;
       }
-      attemptNotes.push(`${plan.name}:empty`);
+      attemptNotes.push(`${label}:empty`);
       continue;
     } catch (err: unknown) {
       lastError = err;
       const errMsg = err instanceof Error ? err.message : '';
+      const errDetail = extractGoogleErrorDetail(err);
+      const combinedErrText = `${errMsg} ${errDetail}`;
       const isAbortOrTimeout =
         ac.signal.aborted || /MODEL_TIMEOUT|AbortError|aborted|timeout/i.test(errMsg);
       lastStatus = isAbortOrTimeout ? 504 : getHttpStatusFromGenAiError(err);
-      attemptNotes.push(`${plan.name}:${lastStatus}`);
+      attemptNotes.push(`${label}:${lastStatus}`);
+
       if (
-        plan.name === 'gemini-3.5-flash-lite' &&
-        (lastStatus === 404 || lastStatus === 429 || lastStatus === 503 || lastStatus === 504)
+        lastStatus === 401 ||
+        /ACCOUNT_STATE_INVALID|API_KEY_INVALID|UNAUTHENTICATED/i.test(combinedErrText)
       ) {
-        ticketFlashLiteCooldownUntil = Date.now() + 60_000;
+        deadKeyIndexes.add(plan.keyIdx);
+        for (const m of baseFreeModels) {
+          ticketFreeModelCooldowns.set(`${plan.keyIdx}:${m.name}`, {
+            until: Date.now() + 15 * 60_000,
+            reason: 'auth',
+          });
+        }
+        continue;
       }
-      if (lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
-        break;
+
+      sawValidKey = true;
+
+      if (lastStatus === 429) {
+        const isDaily = isDailyQuotaMessage(combinedErrText);
+        const retryIn = extractRetryCountdown(combinedErrText);
+        if (isDaily) {
+          sawDailyQuota = true;
+          if (retryIn && !shortestRetryHint) shortestRetryHint = retryIn;
+          ticketFreeModelCooldowns.set(plan.cooldownKey, {
+            until: Date.now() + 10 * 60_000,
+            reason: 'daily',
+            retryIn,
+          });
+        } else {
+          ticketFreeModelCooldowns.set(plan.cooldownKey, {
+            until: Date.now() + 60_000,
+            reason: 'rpm',
+            retryIn,
+          });
+        }
+        continue;
+      }
+
+      if (lastStatus === 402 || lastStatus === 403 || lastStatus === 404) {
+        ticketFreeModelCooldowns.set(plan.cooldownKey, {
+          until: Date.now() + 15 * 60_000,
+          reason: 'unavailable',
+        });
+        continue;
+      }
+
+      if (lastStatus === 503 || lastStatus === 504) {
+        ticketFreeModelCooldowns.set(plan.cooldownKey, {
+          until: Date.now() + 60_000,
+          reason: 'rpm',
+        });
       }
       continue;
     } finally {
@@ -2265,15 +2414,20 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   const bodyStr = typeof errObj?.body === 'string' ? errObj.body : '';
   const detail = extractGoogleErrorDetail(lastError);
   let message = detail || 'AI photo extraction failed.';
-  if (lastStatus === 402 || /prepayment credits|billing/i.test(bodyStr + message)) {
-    message =
-      'GEMINI_API_KEY wale project par prepaid credits khatam hain (402). aistudio.google.com/apikey se bina billing wala Free Tier API key set karein.';
+  if (sawDailyQuota) {
+    const retrySuffix = shortestRetryHint ? ` (reset: ${shortestRetryHint})` : '';
+    const notesSuffix = attemptNotes.length > 0 ? ` [${attemptNotes.join(' -> ')}]` : '';
+    lastStatus = 429;
+    message = `Aaj ke saare Free Tier Gemini models ka daily limit pura ho gaya hai${retrySuffix}${notesSuffix}. Quota reset hone ke baad try karein ya Vercel Env Vars me backup free GEMINI_API_KEY_2 add karein.`;
   } else if (
-    lastStatus === 401 ||
-    /ACCOUNT_STATE_INVALID|API_KEY_INVALID|UNAUTHENTICATED/i.test(bodyStr + message)
+    !sawValidKey &&
+    (lastStatus === 401 || /ACCOUNT_STATE_INVALID|API_KEY_INVALID|UNAUTHENTICATED/i.test(bodyStr + message))
   ) {
     message =
       'GEMINI_API_KEY invalid ya disabled hai (401). aistudio.google.com/apikey se nayi Free Tier API key set karein.';
+  } else if (lastStatus === 402 || /prepayment credits|billing/i.test(bodyStr + message)) {
+    message =
+      'GEMINI_API_KEY wale project par prepaid credits khatam hain (402). aistudio.google.com/apikey se bina billing wala Free Tier API key set karein.';
   } else if (attemptNotes.length > 0) {
     message = `${message} [${attemptNotes.join(' -> ')}]`;
   }
