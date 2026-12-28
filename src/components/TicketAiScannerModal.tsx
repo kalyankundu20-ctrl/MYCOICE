@@ -7,10 +7,12 @@ import {
   Copy,
   Loader2,
   Plus,
+  Redo2,
   RefreshCw,
   Sparkles,
   Square,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import {
@@ -23,6 +25,7 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type FormEvent,
+  type KeyboardEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { computeRowQtyAndRange, formatINR } from '../engine/calculations';
@@ -49,6 +52,20 @@ interface QueuedPhoto {
   failed?: boolean;
   extractedTsv?: string;
 }
+
+interface PasteDataSnapshot {
+  rawTextInput: string;
+  photos: QueuedPhoto[];
+  bulkItemOverride: string;
+  manualOutputTsv: string | null;
+}
+
+interface PasteHistoryState {
+  undo: PasteDataSnapshot[];
+  redo: PasteDataSnapshot[];
+}
+
+const MAX_PASTE_HISTORY = 40;
 
 function combinePhotoTsvs(list: QueuedPhoto[]): string {
   return list
@@ -111,6 +128,9 @@ export function TicketAiScannerModal({
   const [outputTsv, setOutputTsv] = useState('');
   const [sellerName, setSellerName] = useState('');
   const [bulkItemOverride, setBulkItemOverride] = useState('');
+  const [pasteHistory, setPasteHistory] = useState<PasteHistoryState>({ undo: [], redo: [] });
+  const pasteHistoryRef = useRef<PasteHistoryState>({ undo: [], redo: [] });
+  pasteHistoryRef.current = pasteHistory;
 
   const uniqueSellerNames = useMemo(() => {
     const seen = new Set<string>();
@@ -137,14 +157,130 @@ export function TicketAiScannerModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pasteBoxRef = useRef<HTMLDivElement | null>(null);
   const isHarvestingPasteRef = useRef(false);
+  const rawTextInputRef = useRef('');
+  rawTextInputRef.current = rawTextInput;
   const photosRef = useRef<QueuedPhoto[]>([]);
   photosRef.current = photos;
   const scanningRef = useRef(false);
   scanningRef.current = scanning;
   const bulkItemOverrideRef = useRef('');
   bulkItemOverrideRef.current = bulkItemOverride;
+  const manualOutputTsvRef = useRef<string | null>(null);
+  const lastTypingUndoTsRef = useRef<{ source: 'pasteBox' | 'outputBox'; ts: number }>({
+    source: 'pasteBox',
+    ts: 0,
+  });
+  const createdObjectUrlsRef = useRef<Set<string>>(new Set());
 
-  // Keep contentEditable paste box synced when rawTextInput changes programmatically (Paste button / Clear / Add)
+  const capturePasteSnapshot = useCallback((): PasteDataSnapshot => {
+    return {
+      rawTextInput: rawTextInputRef.current,
+      photos: photosRef.current.map((p) => ({ ...p })),
+      bulkItemOverride: bulkItemOverrideRef.current,
+      manualOutputTsv: manualOutputTsvRef.current,
+    };
+  }, []);
+
+  const snapshotsEqual = (a: PasteDataSnapshot, b: PasteDataSnapshot): boolean => {
+    if (
+      a.rawTextInput !== b.rawTextInput ||
+      a.bulkItemOverride !== b.bulkItemOverride ||
+      a.manualOutputTsv !== b.manualOutputTsv ||
+      a.photos.length !== b.photos.length
+    ) {
+      return false;
+    }
+    for (let i = 0; i < a.photos.length; i++) {
+      if (
+        a.photos[i].id !== b.photos[i].id ||
+        a.photos[i].extractedTsv !== b.photos[i].extractedTsv
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const pushUndoSnapshot = useCallback(
+    (snapshot?: PasteDataSnapshot) => {
+      const snap = snapshot ?? capturePasteSnapshot();
+      const prev = pasteHistoryRef.current;
+      const last = prev.undo[prev.undo.length - 1];
+      const next: PasteHistoryState =
+        last && snapshotsEqual(last, snap)
+          ? prev.redo.length > 0
+            ? { undo: prev.undo, redo: [] }
+            : prev
+          : {
+              undo: [...prev.undo.slice(-(MAX_PASTE_HISTORY - 1)), snap],
+              redo: [],
+            };
+      if (next !== prev) {
+        pasteHistoryRef.current = next;
+        setPasteHistory(next);
+      }
+    },
+    [capturePasteSnapshot]
+  );
+
+  const restorePasteSnapshot = useCallback((snap: PasteDataSnapshot) => {
+    rawTextInputRef.current = snap.rawTextInput;
+    photosRef.current = snap.photos;
+    bulkItemOverrideRef.current = snap.bulkItemOverride;
+    manualOutputTsvRef.current = snap.manualOutputTsv;
+    lastTypingUndoTsRef.current = { source: 'pasteBox', ts: 0 };
+
+    setRawTextInput(snap.rawTextInput);
+    setPhotos(snap.photos);
+    setPhotoTsv(combinePhotoTsvs(snap.photos));
+    setBulkItemOverride(snap.bulkItemOverride);
+    if (snap.manualOutputTsv !== null) {
+      setOutputTsv(snap.manualOutputTsv);
+    }
+    if (pasteBoxRef.current) {
+      pasteBoxRef.current.innerText = snap.rawTextInput;
+    }
+    setErrorMsg(null);
+  }, []);
+
+  const canUndo = pasteHistory.undo.length > 0;
+  const canRedo = pasteHistory.redo.length > 0;
+
+  const handleUndoPasteData = useCallback(() => {
+    if (scanningRef.current) return;
+    const prev = pasteHistoryRef.current;
+    if (prev.undo.length === 0) return;
+    const target = prev.undo[prev.undo.length - 1];
+    const current = capturePasteSnapshot();
+    const next: PasteHistoryState = {
+      undo: prev.undo.slice(0, -1),
+      redo: [...prev.redo.slice(-(MAX_PASTE_HISTORY - 1)), current],
+    };
+    pasteHistoryRef.current = next;
+    setPasteHistory(next);
+    AppSounds.tap();
+    restorePasteSnapshot(target);
+    setPasteNoticeMsg('Undo ho gaya.');
+  }, [capturePasteSnapshot, restorePasteSnapshot]);
+
+  const handleRedoPasteData = useCallback(() => {
+    if (scanningRef.current) return;
+    const prev = pasteHistoryRef.current;
+    if (prev.redo.length === 0) return;
+    const target = prev.redo[prev.redo.length - 1];
+    const current = capturePasteSnapshot();
+    const next: PasteHistoryState = {
+      undo: [...prev.undo.slice(-(MAX_PASTE_HISTORY - 1)), current],
+      redo: prev.redo.slice(0, -1),
+    };
+    pasteHistoryRef.current = next;
+    setPasteHistory(next);
+    AppSounds.tap();
+    restorePasteSnapshot(target);
+    setPasteNoticeMsg('Redo ho gaya.');
+  }, [capturePasteSnapshot, restorePasteSnapshot]);
+
+  // Keep contentEditable paste box synced when rawTextInput changes programmatically (Paste button / Clear / Undo / Redo / Add)
   useEffect(() => {
     if (isHarvestingPasteRef.current) return;
     const el = pasteBoxRef.current;
@@ -155,13 +291,14 @@ export function TicketAiScannerModal({
     }
   }, [rawTextInput, open]);
 
-  // Cleanup preview object URLs on unmount
+  // Cleanup all tracked preview object URLs on unmount
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
-      for (const p of photosRef.current) {
-        URL.revokeObjectURL(p.previewUrl);
+      for (const url of createdObjectUrlsRef.current) {
+        URL.revokeObjectURL(url);
       }
+      createdObjectUrlsRef.current.clear();
     };
   }, []);
 
@@ -215,8 +352,11 @@ export function TicketAiScannerModal({
     [activePrefixLetter]
   );
 
-  // Recompute unified output instantaneously whenever text, photoTsv, or prefix changes
+  // Recompute unified output instantaneously whenever text, photoTsv, or prefix changes (unless manual edit snapshot active)
   useEffect(() => {
+    if (manualOutputTsvRef.current !== null) {
+      return;
+    }
     const hasText = rawTextInput.trim().length > 0;
     const hasPhotoTsv = photoTsv.trim().length > 0;
 
@@ -345,15 +485,21 @@ export function TicketAiScannerModal({
 
   const handleApplyBulkItem = (code: string) => {
     AppSounds.tap();
+    pushUndoSnapshot();
     setErrorMsg(null);
+    manualOutputTsvRef.current = null;
+    bulkItemOverrideRef.current = code;
     setBulkItemOverride(code);
     setOutputTsv((prev) => applyBulkItemToTsv(prev, code));
   };
 
   const handleResetBulkItem = () => {
     AppSounds.tap();
-    setBulkItemOverride('');
+    pushUndoSnapshot();
     setErrorMsg(null);
+    manualOutputTsvRef.current = null;
+    bulkItemOverrideRef.current = '';
+    setBulkItemOverride('');
     setOutputTsv(computeBaseTsv(rawTextInput, photoTsv));
   };
 
@@ -423,7 +569,27 @@ export function TicketAiScannerModal({
         });
         photosRef.current = updatedList;
         setPhotos(updatedList);
+        manualOutputTsvRef.current = null;
         setPhotoTsv(combinePhotoTsvs(updatedList));
+        if (isFinal) {
+          const updatedById = new Map(updatedList.map((p) => [p.id, p]));
+          const patchSnap = (snap: PasteDataSnapshot): PasteDataSnapshot => {
+            let changed = false;
+            const nextPhotos = snap.photos.map((p) => {
+              const newer = updatedById.get(p.id);
+              if (newer && newer !== p) {
+                changed = true;
+                return { ...newer };
+              }
+              return p;
+            });
+            return changed ? { ...snap, photos: nextPhotos } : snap;
+          };
+          setPasteHistory((prev) => ({
+            undo: prev.undo.map(patchSnap),
+            redo: prev.redo.map(patchSnap),
+          }));
+        }
         return updatedList;
       };
 
@@ -497,7 +663,7 @@ export function TicketAiScannerModal({
   );
 
   const enqueuePhotoFiles = useCallback(
-    (incoming: File[], autoScan: boolean) => {
+    (incoming: File[], autoScan: boolean, skipUndoSnapshot = false) => {
       const imageFiles = incoming.filter(
         (f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name)
       );
@@ -509,14 +675,23 @@ export function TicketAiScannerModal({
         return;
       }
 
+      if (!skipUndoSnapshot) {
+        pushUndoSnapshot();
+      }
+      manualOutputTsvRef.current = null;
+
       const accepted = imageFiles.slice(0, remainingSlots);
-      const nextQueued: QueuedPhoto[] = accepted.map((file, idx) => ({
-        id: `${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
-        file,
-        previewUrl: URL.createObjectURL(file),
-        failed: false,
-        extractedTsv: '',
-      }));
+      const nextQueued: QueuedPhoto[] = accepted.map((file, idx) => {
+        const previewUrl = URL.createObjectURL(file);
+        createdObjectUrlsRef.current.add(previewUrl);
+        return {
+          id: `${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+          file,
+          previewUrl,
+          failed: false,
+          extractedTsv: '',
+        };
+      });
 
       const combined = [...photosRef.current, ...nextQueued];
       photosRef.current = combined;
@@ -536,7 +711,7 @@ export function TicketAiScannerModal({
         void runPhotoScan(toScan.length > 0 ? toScan : nextQueued, combined);
       }
     },
-    [runPhotoScan]
+    [pushUndoSnapshot, runPhotoScan]
   );
 
   const handleGalleryFileChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -552,9 +727,9 @@ export function TicketAiScannerModal({
 
   const handleRemovePhoto = (photoId: string) => {
     AppSounds.tap();
+    pushUndoSnapshot();
+    manualOutputTsvRef.current = null;
     const nextPhotos = photosRef.current.filter((p) => p.id !== photoId);
-    const target = photosRef.current.find((p) => p.id === photoId);
-    if (target) URL.revokeObjectURL(target.previewUrl);
     photosRef.current = nextPhotos;
     setPhotos(nextPhotos);
     if (nextPhotos.length === 0) {
@@ -571,11 +746,13 @@ export function TicketAiScannerModal({
 
   const handleClearAll = () => {
     AppSounds.tap();
+    pushUndoSnapshot();
     abortRef.current?.abort();
     setScanning(false);
-    for (const p of photosRef.current) {
-      URL.revokeObjectURL(p.previewUrl);
-    }
+    manualOutputTsvRef.current = null;
+    rawTextInputRef.current = '';
+    photosRef.current = [];
+    bulkItemOverrideRef.current = '';
     setPhotos([]);
     setRawTextInput('');
     setPhotoTsv('');
@@ -876,6 +1053,7 @@ export function TicketAiScannerModal({
       return;
     }
 
+    const prePasteSnapshot = capturePasteSnapshot();
     const isInsidePasteBox = Boolean(targetEl?.closest('[data-paste-box="true"]'));
 
     // Synchronously read clipboard text/HTML FIRST (before preventDefault / blur) so iOS WebKit never drops it
@@ -992,11 +1170,17 @@ export function TicketAiScannerModal({
               el.innerText = finalText;
             }
             isHarvestingPasteRef.current = false;
+
+            if (finalText !== prePasteSnapshot.rawTextInput || hasAnyImages) {
+              pushUndoSnapshot(prePasteSnapshot);
+              manualOutputTsvRef.current = null;
+            }
+            rawTextInputRef.current = finalText;
             setRawTextInput(finalText);
             if (errorMsg && !hasAnyImages) setErrorMsg(null);
 
             if (allImages.length > 0) {
-              enqueuePhotoFiles(allImages, true);
+              enqueuePhotoFiles(allImages, true, true);
               if (!finalText) {
                 window.setTimeout(() => {
                   if (document.activeElement instanceof HTMLElement) {
@@ -1037,10 +1221,6 @@ export function TicketAiScannerModal({
           }
 
           const allImages = await deduplicateImageFilesAsync([...pastedImages, ...extraHtmlImages]);
-          if (allImages.length > 0) {
-            enqueuePhotoFiles(allImages, true);
-          }
-
           const hasAnyImages = allImages.length > 0;
           const candidateTexts: string[] = [
             ...plainChunks,
@@ -1049,8 +1229,21 @@ export function TicketAiScannerModal({
           ];
           const combinedText = mergeUniqueTextChunks(candidateTexts, hasAnyImages);
 
+          if (hasAnyImages || combinedText) {
+            pushUndoSnapshot(prePasteSnapshot);
+            manualOutputTsvRef.current = null;
+          }
+
+          if (allImages.length > 0) {
+            enqueuePhotoFiles(allImages, true, true);
+          }
+
           if (combinedText) {
-            setRawTextInput((prev) => (prev.trim() ? `${prev}\n${combinedText}` : combinedText));
+            const nextText = rawTextInputRef.current.trim()
+              ? `${rawTextInputRef.current}\n${combinedText}`
+              : combinedText;
+            rawTextInputRef.current = nextText;
+            setRawTextInput(nextText);
             if (errorMsg && !hasAnyImages) setErrorMsg(null);
           }
 
@@ -1072,6 +1265,7 @@ export function TicketAiScannerModal({
     // Safety net: if a browser inserts inline <img> nodes outside paste (e.g. delayed iOS paste / drag), harvest them asynchronously
     const inlineImgs = Array.from(el.querySelectorAll('img'));
     if (inlineImgs.length > 0) {
+      const preSnapshot = capturePasteSnapshot();
       isHarvestingPasteRef.current = true;
       void (async () => {
         try {
@@ -1084,9 +1278,14 @@ export function TicketAiScannerModal({
           const cleanText = extractCleanTextFromNode(el);
           el.innerText = cleanText;
           isHarvestingPasteRef.current = false;
+          if (cleanText !== preSnapshot.rawTextInput || recovered.length > 0) {
+            pushUndoSnapshot(preSnapshot);
+            manualOutputTsvRef.current = null;
+          }
+          rawTextInputRef.current = cleanText;
           setRawTextInput(cleanText);
           if (recovered.length > 0) {
-            enqueuePhotoFiles(recovered, true);
+            enqueuePhotoFiles(recovered, true, true);
           }
         } catch {
           isHarvestingPasteRef.current = false;
@@ -1095,6 +1294,17 @@ export function TicketAiScannerModal({
       return;
     }
     const nextText = (el.innerText || '').replace(/\r\n?/g, '\n').replace(/^\n$/, '');
+    const now = Date.now();
+    const last = lastTypingUndoTsRef.current;
+    if (
+      nextText !== rawTextInputRef.current &&
+      (last.source !== 'pasteBox' || now - last.ts > 700)
+    ) {
+      pushUndoSnapshot();
+    }
+    lastTypingUndoTsRef.current = { source: 'pasteBox', ts: now };
+    manualOutputTsvRef.current = null;
+    rawTextInputRef.current = nextText;
     setRawTextInput(nextText);
     if (errorMsg && !photos.length) setErrorMsg(null);
   };
@@ -1105,13 +1315,25 @@ export function TicketAiScannerModal({
       (f) => f.type.toLowerCase().startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name)
     );
     const droppedText = (e.dataTransfer?.getData('text/plain') || '').trim();
+    const usableText =
+      droppedText && !(droppedImages.length > 0 && isOnlyImageFilename(droppedText))
+        ? droppedText
+        : '';
     if (droppedImages.length > 0 || droppedText) {
       e.preventDefault();
-      if (droppedText && !(droppedImages.length > 0 && isOnlyImageFilename(droppedText))) {
-        setRawTextInput((prev) => (prev.trim() ? `${prev}\n${droppedText}` : droppedText));
+      if (usableText || droppedImages.length > 0) {
+        pushUndoSnapshot();
+        manualOutputTsvRef.current = null;
+      }
+      if (usableText) {
+        const nextText = rawTextInputRef.current.trim()
+          ? `${rawTextInputRef.current}\n${usableText}`
+          : usableText;
+        rawTextInputRef.current = nextText;
+        setRawTextInput(nextText);
       }
       if (droppedImages.length > 0) {
-        enqueuePhotoFiles(droppedImages, true);
+        enqueuePhotoFiles(droppedImages, true, true);
       }
     }
   };
@@ -1146,7 +1368,13 @@ export function TicketAiScannerModal({
       if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
         const clip = (await navigator.clipboard.readText()).replace(/\r\n?/g, '\n').trim();
         if (clip) {
-          setRawTextInput((prev) => (prev.trim() ? `${prev}\n${clip}` : clip));
+          pushUndoSnapshot();
+          manualOutputTsvRef.current = null;
+          const nextText = rawTextInputRef.current.trim()
+            ? `${rawTextInputRef.current}\n${clip}`
+            : clip;
+          rawTextInputRef.current = nextText;
+          setRawTextInput(nextText);
           setErrorMsg(null);
           setPasteNoticeMsg('Data paste ho gaya! Check karke Sheet me Add karein.');
           AppSounds.success();
@@ -1182,15 +1410,25 @@ export function TicketAiScannerModal({
     abortRef.current?.abort();
     setScanning(false);
     const remainingFailedPhotos: QueuedPhoto[] = [];
+    const keptUrls = new Set<string>();
     for (const p of photosRef.current) {
       if (p.failed === true || p.hasData === false) {
         remainingFailedPhotos.push(p);
-      } else {
-        URL.revokeObjectURL(p.previewUrl);
+        keptUrls.add(p.previewUrl);
+      }
+    }
+    for (const url of Array.from(createdObjectUrlsRef.current)) {
+      if (!keptUrls.has(url)) {
+        URL.revokeObjectURL(url);
+        createdObjectUrlsRef.current.delete(url);
       }
     }
     photosRef.current = remainingFailedPhotos;
+    rawTextInputRef.current = '';
+    bulkItemOverrideRef.current = '';
+    manualOutputTsvRef.current = null;
     setPhotos(remainingFailedPhotos);
+    setPasteHistory({ undo: [], redo: [] });
     setRawTextInput('');
     setPhotoTsv('');
     setOutputTsv('');
@@ -1209,12 +1447,33 @@ export function TicketAiScannerModal({
     onClose();
   };
 
+  const handleModalKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (scanningRef.current) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (!mod || e.altKey) return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.dataset?.tsvOutput === 'true') return;
+    const key = e.key.toLowerCase();
+    if (key === 'z' && !e.shiftKey) {
+      if (canUndo) {
+        e.preventDefault();
+        handleUndoPasteData();
+      }
+    } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+      if (canRedo) {
+        e.preventDefault();
+        handleRedoPasteData();
+      }
+    }
+  };
+
   if (!open) return null;
 
   const modalContent = (
     <div
       className="fixed inset-0 z-[120] bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
       onPaste={handlePasteEvent}
+      onKeyDown={handleModalKeyDown}
     >
       <div className="w-full sm:max-w-2xl max-h-[94dvh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
@@ -1249,16 +1508,44 @@ export function TicketAiScannerModal({
 
         {/* Scrollable Body — Clean Single Paste Text / Photo Workflow */}
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-          {/* 1-Tap Paste Data Bar (Main Admin & Share Admin) */}
+          {/* 1-Tap Paste Data + Undo / Redo Bar (Main Admin & Share Admin) */}
           <div className="space-y-1.5">
-            <button
-              type="button"
-              onClick={() => void handlePasteData()}
-              className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shadow-xs transition-colors"
-            >
-              <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
-              <span>Paste Data</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={scanning}
+                onClick={() => void handlePasteData()}
+                className="flex-1 h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer shadow-xs transition-colors"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+                <span>Paste Data</span>
+              </button>
+
+              <div className="inline-flex items-center shrink-0">
+                <button
+                  type="button"
+                  disabled={!canUndo || scanning}
+                  onClick={handleUndoPasteData}
+                  title="Undo Paste Data (Ctrl+Z)"
+                  aria-label="Undo Paste Data"
+                  className="h-9 inline-flex items-center gap-1 px-2.5 sm:px-3 rounded-l-xl text-xs font-extrabold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 cursor-pointer disabled:opacity-40 disabled:cursor-default transition-colors"
+                >
+                  <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Undo</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!canRedo || scanning}
+                  onClick={handleRedoPasteData}
+                  title="Redo Paste Data (Ctrl+Y)"
+                  aria-label="Redo Paste Data"
+                  className="h-9 inline-flex items-center gap-1 px-2.5 sm:px-3 rounded-r-xl text-xs font-extrabold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-l-0 border-slate-300 dark:border-slate-600 cursor-pointer disabled:opacity-40 disabled:cursor-default transition-colors"
+                >
+                  <Redo2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Redo</span>
+                </button>
+              </div>
+            </div>
 
             {pasteNoticeMsg && (
               <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 leading-snug px-1">
@@ -1555,7 +1842,17 @@ export function TicketAiScannerModal({
             <textarea
               data-tsv-output="true"
               value={outputTsv}
-              onChange={(e) => setOutputTsv(e.target.value)}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                const now = Date.now();
+                const last = lastTypingUndoTsRef.current;
+                if (last.source !== 'outputBox' || now - last.ts > 700) {
+                  pushUndoSnapshot();
+                }
+                lastTypingUndoTsRef.current = { source: 'outputBox', ts: now };
+                manualOutputTsvRef.current = nextVal;
+                setOutputTsv(nextVal);
+              }}
               rows={8}
               spellCheck={false}
               placeholder={`${activePrefixLetter}5\t53680\t89\n${activePrefixLetter}10\t41484\t`}
