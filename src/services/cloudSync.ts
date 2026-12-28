@@ -67,6 +67,7 @@ import {
   AppThemeId,
   ArchivedSellerSummary,
   DaySnapshot,
+  LimitBillState,
   PrizeListRow,
   Seller,
   SellerBillRow,
@@ -7247,6 +7248,13 @@ function computeArchiveSignature(snap: DaySnapshot, inRecycleBin: boolean): stri
     Number(snap.totalBill) || 0,
     Number(snap.totalPrize) || 0,
     Number(snap.totalNetPayable) || 0,
+    ...(snap.limitBill
+      ? [
+          Math.round((Number(snap.limitBill.rate) || 0) * 100) / 100,
+          Math.round((Number(snap.limitBill.joma) || 0) * 100) / 100,
+          Math.round((Number(snap.limitBill.due) || 0) * 100) / 100,
+        ]
+      : []),
   ]);
 }
 
@@ -7260,6 +7268,27 @@ function parseArchiveSnapshotFromDoc(
   const inRecycleBin = Boolean(p._inRecycleBin);
   const rawEntries = (p.entries as Partial<Record<SessionId, TicketEntryRow[]>> | undefined) || {};
   const rawWinning = (p.winningRaw as Partial<Record<SessionId, string>> | undefined) || {};
+
+  const rawLimitBill =
+    p.limitBill && typeof p.limitBill === 'object'
+      ? (p.limitBill as Record<string, unknown>)
+      : null;
+  const parsedLimitBill: LimitBillState | undefined =
+    rawLimitBill &&
+    typeof rawLimitBill.rate === 'number' &&
+    Number.isFinite(rawLimitBill.rate)
+      ? {
+          rate: Math.max(0, Math.min(10000, Math.round(rawLimitBill.rate * 100) / 100)),
+          joma:
+            typeof rawLimitBill.joma === 'number' && Number.isFinite(rawLimitBill.joma)
+              ? Math.max(-100000000, Math.min(100000000, Math.round(rawLimitBill.joma * 100) / 100))
+              : 0,
+          due:
+            typeof rawLimitBill.due === 'number' && Number.isFinite(rawLimitBill.due)
+              ? Math.max(-100000000, Math.min(100000000, Math.round(rawLimitBill.due * 100) / 100))
+              : 0,
+        }
+      : undefined;
 
   const snapshot: DaySnapshot = {
     id: typeof p.id === 'string' && p.id ? p.id : docId,
@@ -7294,6 +7323,7 @@ function parseArchiveSnapshotFromDoc(
       '6PM': String(rawWinning['6PM'] || ''),
       '8PM': String(rawWinning['8PM'] || ''),
     },
+    ...(parsedLimitBill ? { limitBill: parsedLimitBill } : {}),
   };
 
   return { snapshot, inRecycleBin };

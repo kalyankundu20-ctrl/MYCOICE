@@ -216,6 +216,7 @@ export interface DaySnapshot {
   entries: Record<SessionId, TicketEntryRow[]>;
   entriesTruncated?: boolean;
   winningRaw: WinningRawBySession;
+  limitBill?: LimitBillState;
 }
 
 export interface LimitBillState {

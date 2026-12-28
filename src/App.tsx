@@ -1116,9 +1116,13 @@ export default function App() {
     restoredOriginalSellers?: Seller[];
     restoredOriginalEntriesWinSig?: string;
     restoredChangedSellerNames?: string[];
+    restoredOriginalLimitBill?: LimitBillState;
+    restoredOriginalLimitClosingNet?: number;
+    restoredLimitBillChanged?: boolean;
     liveDate: string;
     liveBackup: DaySnapshot;
     liveOriginalSellers?: Seller[];
+    liveOriginalLimitBill?: LimitBillState;
     intermediateOriginalHistory?: DaySnapshot[];
   };
   const ADMIN_RESTORED_MODE_KEY = 'kk-admin-restored-archive-mode:v1';
@@ -1150,6 +1154,8 @@ export default function App() {
     updatedLiveSellers: Seller[];
     changedSellerNames: string[];
     config: AgencyConfig;
+    updatedLiveLimitBill?: LimitBillState;
+    limitBillChanged?: boolean;
   } | null>(null);
   const [restoredSyncState, setRestoredSyncState] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const pendingRestoredCloudPromiseRef = useRef<Promise<void> | null>(null);
@@ -7901,6 +7907,120 @@ export default function App() {
     []
   );
 
+  const computeLimitBillFreshForDate = useCallback(
+    (
+      targetDate: string,
+      winningRaw: Record<SessionId, string> | undefined,
+      cfg: AgencyConfig,
+      rate: number
+    ): { billableCount: number; prizeTotal: number; fresh: number } => {
+      const sent1PM = loadSentLimitRecord('sheet', targetDate, '1PM');
+      const sent6PM = loadSentLimitRecord('sheet', targetDate, '6PM');
+      const sent8PM = loadSentLimitRecord('sheet', targetDate, '8PM');
+      const manual1PM = loadManualLimitEntries(targetDate, '1PM');
+      const manual6PM = loadManualLimitEntries(targetDate, '6PM');
+      const manual8PM = loadManualLimitEntries(targetDate, '8PM');
+      const manualCount = round2(
+        manual1PM.reduce((a, e) => a + e.totalQty, 0) +
+          manual6PM.reduce((a, e) => a + e.totalQty, 0) +
+          manual8PM.reduce((a, e) => a + e.totalQty, 0)
+      );
+      const p1 = cfg.sheetPrefixMap?.['1PM'] || 'M';
+      const p6 = cfg.sheetPrefixMap?.['6PM'] || 'D';
+      const p8 = cfg.sheetPrefixMap?.['8PM'] || 'E';
+      const billableCount = round2(
+        summarizeSentLimitForBill(targetDate, '1PM', p1, sent1PM).billableCount +
+          summarizeSentLimitForBill(targetDate, '6PM', p6, sent6PM).billableCount +
+          summarizeSentLimitForBill(targetDate, '8PM', p8, sent8PM).billableCount +
+          manualCount
+      );
+      const parsedWin = parseWinningNumbers(winningRaw || { '1PM': '', '6PM': '', '8PM': '' });
+      const prizeTotal = round2(
+        computeSentLimitPrizes(sent1PM, parsedWin['1PM'] || [], p1).total +
+          computeSentLimitPrizes(sent6PM, parsedWin['6PM'] || [], p6).total +
+          computeSentLimitPrizes(sent8PM, parsedWin['8PM'] || [], p8).total +
+          computeManualLimitPrizes(manual1PM, parsedWin['1PM'] || []).total +
+          computeManualLimitPrizes(manual6PM, parsedWin['6PM'] || []).total +
+          computeManualLimitPrizes(manual8PM, parsedWin['8PM'] || []).total
+      );
+      const safeRate = typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 ? rate : 10.3;
+      const fresh = round2(round2(billableCount * safeRate) - prizeTotal);
+      return { billableCount, prizeTotal, fresh };
+    },
+    []
+  );
+
+  const resolveSnapshotLimitBill = useCallback(
+    (
+      targetSnap: DaySnapshot,
+      liveBackupSnap: DaySnapshot,
+      historyList: DaySnapshot[],
+      cfg: AgencyConfig,
+      fallbackLimitBill?: LimitBillState
+    ): LimitBillState => {
+      if (
+        targetSnap.limitBill &&
+        typeof targetSnap.limitBill.rate === 'number' &&
+        Number.isFinite(targetSnap.limitBill.rate)
+      ) {
+        return {
+          rate: round2(targetSnap.limitBill.rate),
+          joma: round2(Number(targetSnap.limitBill.joma) || 0),
+          due: round2(Number(targetSnap.limitBill.due) || 0),
+        };
+      }
+
+      // Backward-compatible reconstruction for legacy archived days closed before limitBill
+      // was stored per snapshot: walk backward from the nearest subsequent day with a known
+      // opening limitBill (intermediate archive or liveBackup) subtracting each day's Fresh.
+      const byDate = new Map<string, DaySnapshot>();
+      for (const h of historyList || []) {
+        if (!h?.date || h.date <= targetSnap.date || h.date >= liveBackupSnap.date) continue;
+        const prev = byDate.get(h.date);
+        if (!prev || (h.savedAt || '') > (prev.savedAt || '')) {
+          byDate.set(h.date, h);
+        }
+      }
+      const intermediates = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+
+      const chain: DaySnapshot[] = [targetSnap];
+      let anchorLB: LimitBillState =
+        liveBackupSnap.limitBill || fallbackLimitBill || { rate: 10.3, joma: 0, due: 0 };
+
+      for (const inter of intermediates) {
+        if (
+          inter.limitBill &&
+          typeof inter.limitBill.rate === 'number' &&
+          Number.isFinite(inter.limitBill.rate)
+        ) {
+          anchorLB = inter.limitBill;
+          break;
+        }
+        chain.push(inter);
+      }
+
+      const rate = round2(
+        typeof anchorLB.rate === 'number' && Number.isFinite(anchorLB.rate) ? anchorLB.rate : 10.3
+      );
+      let net = round2((Number(anchorLB.due) || 0) - (Number(anchorLB.joma) || 0));
+      for (let i = chain.length - 1; i >= 0; i--) {
+        const dayFresh = computeLimitBillFreshForDate(
+          chain[i].date,
+          chain[i].winningRaw,
+          cfg,
+          rate
+        ).fresh;
+        net = round2(net - dayFresh);
+      }
+      return {
+        rate,
+        due: net > 0 ? net : 0,
+        joma: net < 0 ? round2(Math.abs(net)) : 0,
+      };
+    },
+    [computeLimitBillFreshForDate]
+  );
+
   const buildExactSnapshotFromState = useCallback(
     (
       curState: AppState,
@@ -7958,6 +8078,15 @@ export default function App() {
         sellers: curState.sellers,
         entries: curState.entries,
         winningRaw: curState.winningRaw,
+        ...(curState.limitBill
+          ? {
+              limitBill: {
+                rate: round2(Number(curState.limitBill.rate) || 0),
+                joma: round2(Number(curState.limitBill.joma) || 0),
+                due: round2(Number(curState.limitBill.due) || 0),
+              },
+            }
+          : {}),
       };
     },
     []
@@ -7984,7 +8113,10 @@ export default function App() {
       const sellersSig = curState.sellers
         .map((s) => `${s.id}|${s.name.trim().toUpperCase()}|${s.rate}|${s.due}|${s.joma}`)
         .join(';');
-      return `${curState.date}##${sellersSig}##${serializeEntriesAndWinningSig(
+      const lbSig = curState.limitBill
+        ? `${round2(curState.limitBill.rate)}|${round2(curState.limitBill.joma)}|${round2(curState.limitBill.due)}`
+        : '';
+      return `${curState.date}##${sellersSig}##${lbSig}##${serializeEntriesAndWinningSig(
         curState.entries,
         curState.winningRaw
       )}`;
@@ -8004,10 +8136,36 @@ export default function App() {
       editedSnap: DaySnapshot;
       changedSellerNames: Set<string>;
       baselineTotalsForDelta: Record<string, number>;
+      limitBillChanged: boolean;
     } => {
       const trigger = mode.restoredTrigger || existingBaselineSnap?.trigger || 'manual';
       const preserveId = mode.restoredSnapId || existingBaselineSnap?.id;
       const preserveSavedAt = existingBaselineSnap?.savedAt;
+
+      const curLB: LimitBillState | undefined = curState.limitBill
+        ? {
+            rate: round2(Number(curState.limitBill.rate) || 0),
+            joma: round2(Number(curState.limitBill.joma) || 0),
+            due: round2(Number(curState.limitBill.due) || 0),
+          }
+        : existingBaselineSnap?.limitBill;
+      const origLB = mode.restoredOriginalLimitBill || existingBaselineSnap?.limitBill;
+      const directLimitBillChanged = Boolean(
+        mode.restoredLimitBillChanged ||
+          (curLB &&
+            origLB &&
+            (Math.abs((curLB.rate || 0) - (origLB.rate || 0)) >= 0.001 ||
+              Math.abs((curLB.joma || 0) - (origLB.joma || 0)) >= 0.001 ||
+              Math.abs((curLB.due || 0) - (origLB.due || 0)) >= 0.001))
+      );
+      const origWin = existingBaselineSnap?.winningRaw;
+      const winningChanged = Boolean(
+        origWin &&
+          ((curState.winningRaw['1PM'] || '') !== (origWin['1PM'] || '') ||
+            (curState.winningRaw['6PM'] || '') !== (origWin['6PM'] || '') ||
+            (curState.winningRaw['8PM'] || '') !== (origWin['8PM'] || ''))
+      );
+      const limitBillChanged = directLimitBillChanged || winningChanged;
 
       const curEntriesWinSig = serializeEntriesAndWinningSig(curState.entries, curState.winningRaw);
       const baselineEntriesWinSig =
@@ -8179,12 +8337,14 @@ export default function App() {
           totalNetPayable: nextTotalNetPayable,
           sellerSummaries: nextSummaries,
           sellers: nextSellers,
+          ...(curLB ? { limitBill: curLB } : {}),
         };
 
         return {
           editedSnap: surgicalSnap,
           changedSellerNames: sellerBalanceOrRateChanged,
           baselineTotalsForDelta: baselineTotals,
+          limitBillChanged,
         };
       }
 
@@ -8226,6 +8386,7 @@ export default function App() {
         editedSnap: recomputedSnap,
         changedSellerNames: changedSet,
         baselineTotalsForDelta: baselineTotals,
+        limitBillChanged,
       };
     },
     [serializeEntriesAndWinningSig, buildExactSnapshotFromState]
@@ -8237,10 +8398,14 @@ export default function App() {
       mode: AdminRestoredArchiveMode,
       currentHistory: DaySnapshot[],
       changedSellerNames?: Set<string>,
-      baselineTotalsOverride?: Record<string, number>
+      baselineTotalsOverride?: Record<string, number>,
+      limitBillChangedHint?: boolean,
+      cfg?: AgencyConfig
     ): {
       nextHistory: DaySnapshot[];
       updatedLiveSellers: Seller[];
+      updatedLiveLimitBill?: LimitBillState;
+      limitBillChanged: boolean;
       cascadedSnapshots: DaySnapshot[];
       changedSellerNames: Set<string>;
     } => {
@@ -8288,6 +8453,43 @@ export default function App() {
         }
       }
 
+      // Track Limit Bill closing net delta on restoredDate so Limit Bill edits cascade cleanly
+      const effectiveCfg = cfg || latestStateRef.current.config;
+      const origRestoredLB = mode.restoredOriginalLimitBill || existingBaselineSnap?.limitBill;
+      const editedRestoredLB = editedRestoredSnap.limitBill || origRestoredLB;
+      let prevOldLimitClosing = 0;
+      let prevNewLimitClosing = 0;
+      let hasLimitBillCascadeDelta = false;
+      if (origRestoredLB && editedRestoredLB) {
+        prevOldLimitClosing =
+          typeof mode.restoredOriginalLimitClosingNet === 'number' &&
+          Number.isFinite(mode.restoredOriginalLimitClosingNet)
+            ? mode.restoredOriginalLimitClosingNet
+            : round2(
+                computeLimitBillFreshForDate(
+                  editedRestoredSnap.date,
+                  existingBaselineSnap?.winningRaw || editedRestoredSnap.winningRaw,
+                  effectiveCfg,
+                  origRestoredLB.rate
+                ).fresh -
+                  (Number(origRestoredLB.joma) || 0) +
+                  (Number(origRestoredLB.due) || 0)
+              );
+        const newRestoredFresh = computeLimitBillFreshForDate(
+          editedRestoredSnap.date,
+          editedRestoredSnap.winningRaw,
+          effectiveCfg,
+          editedRestoredLB.rate
+        ).fresh;
+        prevNewLimitClosing = round2(
+          newRestoredFresh -
+            (Number(editedRestoredLB.joma) || 0) +
+            (Number(editedRestoredLB.due) || 0)
+        );
+        hasLimitBillCascadeDelta = Math.abs(prevNewLimitClosing - prevOldLimitClosing) >= 0.001;
+      }
+      const effectiveLimitBillChanged = Boolean(limitBillChangedHint || hasLimitBillCascadeDelta);
+
       if (existingRestoredIdx !== -1) {
         nextHistory[existingRestoredIdx] = editedRestoredSnap;
       } else {
@@ -8296,7 +8498,7 @@ export default function App() {
 
       const cascadedSnapshots: DaySnapshot[] = [editedRestoredSnap];
 
-      // Cascade ONLY for sellers in effectiveChanged through intermediate archived dates
+      // Cascade ONLY for sellers in effectiveChanged (and Limit Bill if changed) through intermediate archived dates
       const intermediateOriginals = (
         mode.intermediateOriginalHistory && mode.intermediateOriginalHistory.length > 0
           ? mode.intermediateOriginalHistory
@@ -8341,11 +8543,44 @@ export default function App() {
           return { ...sum, due, joma, total: newTotal };
         });
 
+        let updatedInterLimitBill = origInter.limitBill;
+        if (hasLimitBillCascadeDelta) {
+          const baseInterLB =
+            origInter.limitBill ||
+            resolveSnapshotLimitBill(
+              origInter,
+              mode.liveBackup,
+              currentHistory,
+              effectiveCfg,
+              mode.liveOriginalLimitBill || mode.liveBackup.limitBill
+            );
+          const interFresh = computeLimitBillFreshForDate(
+            origInter.date,
+            origInter.winningRaw,
+            effectiveCfg,
+            baseInterLB.rate
+          ).fresh;
+          const interOldClosing = round2(
+            interFresh - (Number(baseInterLB.joma) || 0) + (Number(baseInterLB.due) || 0)
+          );
+          const { due, joma } = applyCarryForwardDelta(
+            baseInterLB.due,
+            baseInterLB.joma,
+            prevOldLimitClosing,
+            prevNewLimitClosing
+          );
+          updatedInterLimitBill = { rate: baseInterLB.rate, due, joma };
+          const interNewClosing = round2(interFresh - joma + due);
+          prevOldLimitClosing = interOldClosing;
+          prevNewLimitClosing = interNewClosing;
+        }
+
         const updatedInterSnap: DaySnapshot = {
           ...origInter,
           sellers: updatedInterSellers,
           sellerSummaries: updatedInterSummaries,
           totalNetPayable: round2(updatedInterSummaries.reduce((a, b) => a + b.total, 0)),
+          ...(updatedInterLimitBill ? { limitBill: updatedInterLimitBill } : {}),
         };
 
         const idx = nextHistory.findIndex(
@@ -8372,14 +8607,30 @@ export default function App() {
         return { ...s, due, joma };
       });
 
+      const baseLiveLimitBill = mode.liveOriginalLimitBill || mode.liveBackup.limitBill;
+      const updatedLiveLimitBill: LimitBillState | undefined =
+        baseLiveLimitBill && hasLimitBillCascadeDelta
+          ? {
+              rate: baseLiveLimitBill.rate,
+              ...applyCarryForwardDelta(
+                baseLiveLimitBill.due,
+                baseLiveLimitBill.joma,
+                prevOldLimitClosing,
+                prevNewLimitClosing
+              ),
+            }
+          : baseLiveLimitBill;
+
       return {
         nextHistory: preserveSavedSnapshots(nextHistory).slice(0, 180),
         updatedLiveSellers,
+        updatedLiveLimitBill,
+        limitBillChanged: effectiveLimitBillChanged,
         cascadedSnapshots,
         changedSellerNames: effectiveChanged,
       };
     },
-    [applyCarryForwardDelta]
+    [applyCarryForwardDelta, computeLimitBillFreshForDate, resolveSnapshotLimitBill]
   );
 
   const pushRestoredCascadeToCloud = useCallback(
@@ -8389,7 +8640,9 @@ export default function App() {
       cascadedSnapshots: DaySnapshot[],
       updatedLiveSellers: Seller[],
       configSnapshot: AgencyConfig,
-      changedSellerNames?: Set<string> | string[]
+      changedSellerNames?: Set<string> | string[],
+      updatedLiveLimitBill?: LimitBillState,
+      limitBillChanged?: boolean
     ): Promise<boolean> => {
       if (cloudSession.kind !== 'admin' || !authUser || !cloudAgencyRef.current) return false;
       const agencyId = cloudSession.agencyId;
@@ -8403,7 +8656,7 @@ export default function App() {
           : []
       );
       const hasScopedSellers = changedSellerNames !== undefined;
-      if (hasScopedSellers && changedSet.size === 0) {
+      if (hasScopedSellers && changedSet.size === 0 && !limitBillChanged) {
         setRestoredSyncState('synced');
         return true;
       }
@@ -8574,12 +8827,28 @@ export default function App() {
           }
         }
 
+        if (limitBillChanged && updatedLiveLimitBill) {
+          try {
+            await syncAdminPrivateConfigCloud(
+              ownerUid,
+              {
+                ...latestStateRef.current,
+                limitBill: updatedLiveLimitBill,
+              },
+              agencyId
+            );
+          } catch (err) {
+            hadFailure = true;
+            console.error('[KK Agency] Live Limit Bill carry-forward sync failed:', err);
+          }
+        }
+
         if (hadFailure) {
           setRestoredSyncState('error');
           showToast('Live Current Day Due/Joma sync pending — Retry Sync dabayein', 4500);
         } else {
           syncedOk = true;
-          // Archive + Live balances ALL synced cleanly — commit ONLY edited sellers' Due/Joma into liveBackup!
+          // Archive + Live balances ALL synced cleanly — commit ONLY edited sellers' Due/Joma (and Limit Bill if changed) into liveBackup!
           const activeMode = adminRestoredModeRef.current;
           if (activeMode) {
             const mergedChangedNames = Array.from(
@@ -8597,9 +8866,13 @@ export default function App() {
             updateAdminRestoredMode({
               ...activeMode,
               restoredChangedSellerNames: mergedChangedNames,
+              restoredLimitBillChanged: Boolean(activeMode.restoredLimitBillChanged || limitBillChanged),
               liveBackup: {
                 ...activeMode.liveBackup,
                 sellers: nextLiveBackupSellers,
+                ...(limitBillChanged && updatedLiveLimitBill
+                  ? { limitBill: updatedLiveLimitBill }
+                  : {}),
               },
             });
           }
@@ -8651,14 +8924,25 @@ export default function App() {
     const existingSnap = cur.history.find(
       (h) => (mode.restoredSnapId && h.id === mode.restoredSnapId) || h.date === mode.restoredDate
     );
-    const { editedSnap, changedSellerNames, baselineTotalsForDelta } = buildSurgicalRestoredSnapshot(
-      cur,
-      mode,
-      existingSnap
-    );
+    const { editedSnap, changedSellerNames, baselineTotalsForDelta, limitBillChanged } =
+      buildSurgicalRestoredSnapshot(cur, mode, existingSnap);
 
-    const { nextHistory, updatedLiveSellers, cascadedSnapshots, changedSellerNames: finalChanged } =
-      cascadeRestoredEdit(editedSnap, mode, cur.history, changedSellerNames, baselineTotalsForDelta);
+    const {
+      nextHistory,
+      updatedLiveSellers,
+      updatedLiveLimitBill,
+      limitBillChanged: finalLimitBillChanged,
+      cascadedSnapshots,
+      changedSellerNames: finalChanged,
+    } = cascadeRestoredEdit(
+      editedSnap,
+      mode,
+      cur.history,
+      changedSellerNames,
+      baselineTotalsForDelta,
+      limitBillChanged,
+      cur.config
+    );
 
     const isCloudAdminMode =
       cloudSession.kind === 'admin' && Boolean(authUser) && Boolean(cloudAgencyRef.current);
@@ -8669,12 +8953,16 @@ export default function App() {
       restoredChangedSellerNames: Array.from(
         new Set([...(mode.restoredChangedSellerNames || []), ...Array.from(finalChanged)])
       ),
+      restoredLimitBillChanged: Boolean(mode.restoredLimitBillChanged || finalLimitBillChanged),
       ...(isCloudAdminMode
         ? {}
         : {
             liveBackup: {
               ...mode.liveBackup,
               sellers: updatedLiveSellers,
+              ...(finalLimitBillChanged && updatedLiveLimitBill
+                ? { limitBill: updatedLiveLimitBill }
+                : {}),
             },
           }),
     });
@@ -8690,7 +8978,9 @@ export default function App() {
       cascadedSnapshots,
       updatedLiveSellers,
       cur.config,
-      finalChanged
+      finalChanged,
+      updatedLiveLimitBill,
+      finalLimitBillChanged
     );
   }, [
     cloudSession.kind,
@@ -9020,8 +9310,71 @@ export default function App() {
     showToast,
   ]);
 
+  // One-time self-heal if Admin reloaded while ALREADY inside a Restored Archive view created
+  // before per-day limitBill tracking existed (prevents live day's Due/Joma from leaking onto the restored archive).
+  useEffect(() => {
+    if (!adminRestoredMode || state.date !== adminRestoredMode.restoredDate) return;
+    if (adminRestoredMode.restoredOriginalLimitBill) return;
+    const cur = latestStateRef.current;
+    const targetSnap = cur.history.find(
+      (h) =>
+        (adminRestoredMode.restoredSnapId && h.id === adminRestoredMode.restoredSnapId) ||
+        h.date === adminRestoredMode.restoredDate
+    );
+    const liveLB: LimitBillState = adminRestoredMode.liveBackup.limitBill ||
+      cur.limitBill || { rate: 10.3, joma: 0, due: 0 };
+    const updatedLiveBackup: DaySnapshot = {
+      ...adminRestoredMode.liveBackup,
+      limitBill: liveLB,
+    };
+    const effectiveTargetSnap: DaySnapshot =
+      targetSnap ||
+      buildExactSnapshotFromState(cur, adminRestoredMode.restoredTrigger || 'manual');
+    const resolvedLB = resolveSnapshotLimitBill(
+      effectiveTargetSnap,
+      updatedLiveBackup,
+      cur.history,
+      cur.config,
+      liveLB
+    );
+    const origClosingNet = round2(
+      computeLimitBillFreshForDate(
+        effectiveTargetSnap.date,
+        effectiveTargetSnap.winningRaw,
+        cur.config,
+        resolvedLB.rate
+      ).fresh -
+        resolvedLB.joma +
+        resolvedLB.due
+    );
+    lastRestoredEditSigRef.current = '';
+    updateAdminRestoredMode({
+      ...adminRestoredMode,
+      restoredOriginalLimitBill: resolvedLB,
+      restoredOriginalLimitClosingNet: origClosingNet,
+      restoredLimitBillChanged: false,
+      liveBackup: updatedLiveBackup,
+      liveOriginalLimitBill: liveLB,
+    });
+    setState((prev) => {
+      if (prev.date !== adminRestoredMode.restoredDate) return prev;
+      return {
+        ...prev,
+        limitBill: resolvedLB,
+      };
+    });
+  }, [
+    adminRestoredMode,
+    state.date,
+    buildExactSnapshotFromState,
+    resolveSnapshotLimitBill,
+    computeLimitBillFreshForDate,
+    updateAdminRestoredMode,
+    setState,
+  ]);
+
   // Admin-only Restored Archive Auto-Sync:
-  // Whenever Admin edits Joma, Due, Rate, Entries, or Winning numbers on a restored date (e.g. 24/11),
+  // Whenever Admin edits Joma, Due, Rate, Entries, Winning numbers, or Limit Bill on a restored date (e.g. 24/11),
   // automatically update Admin Archive, every Master/Sub-Master/Seller's Archive for that date,
   // AND cleanly cascade the carry-forward Due/Joma adjustment to Current Day (liveDate) without touching live entries!
   useEffect(() => {
@@ -9046,14 +9399,16 @@ export default function App() {
       const existingSnap = cur.history.find(
         (h) => (mode.restoredSnapId && h.id === mode.restoredSnapId) || h.date === mode.restoredDate
       );
-      const { editedSnap, changedSellerNames, baselineTotalsForDelta } =
+      const { editedSnap, changedSellerNames, baselineTotalsForDelta, limitBillChanged } =
         buildSurgicalRestoredSnapshot(cur, mode, existingSnap);
 
-      if (changedSellerNames.size === 0) return;
+      if (changedSellerNames.size === 0 && !limitBillChanged) return;
 
       const {
         nextHistory,
         updatedLiveSellers,
+        updatedLiveLimitBill,
+        limitBillChanged: finalLimitBillChanged,
         cascadedSnapshots,
         changedSellerNames: finalChanged,
       } = cascadeRestoredEdit(
@@ -9061,11 +9416,13 @@ export default function App() {
         mode,
         cur.history,
         changedSellerNames,
-        baselineTotalsForDelta
+        baselineTotalsForDelta,
+        limitBillChanged,
+        cur.config
       );
 
-      // Only update liveBackup.sellers immediately in local-only mode; in Cloud Admin mode
-      // pushRestoredCascadeToCloud commits ONLY edited sellers into liveBackup.sellers strictly AFTER archive cloud sync succeeds!
+      // Only update liveBackup immediately in local-only mode; in Cloud Admin mode
+      // pushRestoredCascadeToCloud commits ONLY edited sellers & Limit Bill into liveBackup strictly AFTER archive cloud sync succeeds!
       const isCloudAdminMode =
         cloudSession.kind === 'admin' && Boolean(authUser) && Boolean(cloudAgencyRef.current);
       const changedList = Array.from(finalChanged);
@@ -9075,12 +9432,16 @@ export default function App() {
         restoredChangedSellerNames: Array.from(
           new Set([...(mode.restoredChangedSellerNames || []), ...changedList])
         ),
+        restoredLimitBillChanged: Boolean(mode.restoredLimitBillChanged || finalLimitBillChanged),
         ...(isCloudAdminMode
           ? {}
           : {
               liveBackup: {
                 ...mode.liveBackup,
                 sellers: updatedLiveSellers,
+                ...(finalLimitBillChanged && updatedLiveLimitBill
+                  ? { limitBill: updatedLiveLimitBill }
+                  : {}),
               },
             }),
       });
@@ -9091,7 +9452,7 @@ export default function App() {
       }));
 
       // Coalesce rapid archive edits (~700ms quiet window; instant flush on minimize/Back-to-Live)
-      // syncing STRICTLY the edited seller(s) only!
+      // syncing STRICTLY the edited seller(s) / Limit Bill only!
       setRestoredSyncState('syncing');
       restoredCloudDirtyRef.current = true;
       pendingRestoredCloudPayloadRef.current = {
@@ -9101,6 +9462,8 @@ export default function App() {
         updatedLiveSellers,
         changedSellerNames: changedList,
         config: cur.config,
+        updatedLiveLimitBill,
+        limitBillChanged: finalLimitBillChanged,
       };
       if (restoredCloudFlushTimerRef.current !== null) {
         window.clearTimeout(restoredCloudFlushTimerRef.current);
@@ -9117,7 +9480,9 @@ export default function App() {
           payload.cascadedSnapshots,
           payload.updatedLiveSellers,
           payload.config,
-          payload.changedSellerNames
+          payload.changedSellerNames,
+          payload.updatedLiveLimitBill,
+          payload.limitBillChanged
         );
       }, 700);
     }, 300);
@@ -9129,6 +9494,7 @@ export default function App() {
     state.sellers,
     state.entries,
     state.winningRaw,
+    state.limitBill,
     serializeRestoredWorkingSig,
     buildSurgicalRestoredSnapshot,
     cascadeRestoredEdit,
@@ -9155,7 +9521,9 @@ export default function App() {
         payload.cascadedSnapshots,
         payload.updatedLiveSellers,
         payload.config,
-        payload.changedSellerNames
+        payload.changedSellerNames,
+        payload.updatedLiveLimitBill,
+        payload.limitBillChanged
       );
     };
     const onVis = () => {
@@ -9190,26 +9558,37 @@ export default function App() {
       cloudSession.kind === 'admin' && Boolean(authUser) && Boolean(cloudAgencyRef.current);
     let nextHistory = cur.history;
     let updatedLiveSellers = liveBackup.sellers;
+    let updatedLiveLimitBill: LimitBillState | undefined =
+      liveBackup.limitBill || mode.liveOriginalLimitBill;
     let cascadedSnapshots: DaySnapshot[] = [];
     let unflushedChangedSet = new Set<string>();
     let unflushedUpdatedLiveForCloud: Seller[] = liveBackup.sellers;
+    let unflushedUpdatedLiveLimitBill: LimitBillState | undefined = updatedLiveLimitBill;
+    let unflushedLimitBillChanged = false;
     if (hasUnflushedEdits) {
       const existingSnap = cur.history.find(
         (h) => (mode.restoredSnapId && h.id === mode.restoredSnapId) || h.date === mode.restoredDate
       );
-      const { editedSnap, changedSellerNames, baselineTotalsForDelta } =
+      const { editedSnap, changedSellerNames, baselineTotalsForDelta, limitBillChanged } =
         buildSurgicalRestoredSnapshot(cur, mode, existingSnap);
       const cascaded = cascadeRestoredEdit(
         editedSnap,
         mode,
         cur.history,
         changedSellerNames,
-        baselineTotalsForDelta
+        baselineTotalsForDelta,
+        limitBillChanged,
+        cur.config
       );
       nextHistory = cascaded.nextHistory;
       // In Cloud Admin mode, do NOT apply unsynced archive deltas onto Current Day before cloud archive sync succeeds!
       updatedLiveSellers = isCloudAdminMode ? liveBackup.sellers : cascaded.updatedLiveSellers;
+      updatedLiveLimitBill = isCloudAdminMode
+        ? liveBackup.limitBill || mode.liveOriginalLimitBill
+        : cascaded.updatedLiveLimitBill || liveBackup.limitBill || mode.liveOriginalLimitBill;
       unflushedUpdatedLiveForCloud = cascaded.updatedLiveSellers;
+      unflushedUpdatedLiveLimitBill = cascaded.updatedLiveLimitBill;
+      unflushedLimitBillChanged = cascaded.limitBillChanged;
       cascadedSnapshots = cascaded.cascadedSnapshots;
       unflushedChangedSet = cascaded.changedSellerNames;
     }
@@ -9256,6 +9635,10 @@ export default function App() {
         markPendingSellerSync(editedKeys);
       }
     }
+    const nextLiveLimitBill: LimitBillState = updatedLiveLimitBill ||
+      liveBackup.limitBill ||
+      mode.liveOriginalLimitBill ||
+      prevCur.limitBill || { rate: 10.3, joma: 0, due: 0 };
     applyImmediateState(
       {
         ...prevCur,
@@ -9265,6 +9648,7 @@ export default function App() {
           pausedAutoArchiveDate: liveDate < today ? liveDate : undefined,
         },
         sellers: mergedLiveSellers,
+        limitBill: nextLiveLimitBill,
         entries: {
           '1PM': normalizeRowsKeepOneTrailing(liveBackup.entries['1PM'] || []),
           '6PM': normalizeRowsKeepOneTrailing(liveBackup.entries['6PM'] || []),
@@ -9276,17 +9660,19 @@ export default function App() {
       true
     );
 
-    // Only push archive cascade to Firestore if Admin actually edited seller(s) on this restored archive
-    if (hasUnflushedEdits && unflushedChangedSet.size > 0) {
+    // Only push archive cascade to Firestore if Admin actually edited seller(s) or Limit Bill on this restored archive
+    if (hasUnflushedEdits && (unflushedChangedSet.size > 0 || unflushedLimitBillChanged)) {
       void pushRestoredCascadeToCloud(
         nextHistory,
         cur.recycleBin || [],
         cascadedSnapshots,
         unflushedUpdatedLiveForCloud,
         cur.config,
-        unflushedChangedSet
+        unflushedChangedSet,
+        unflushedUpdatedLiveLimitBill,
+        unflushedLimitBillChanged
       ).then((syncedOk) => {
-        // Apply updated Due/Joma onto live state ONLY for the edited seller(s) AND only after cloud archive sync succeeded!
+        // Apply updated Due/Joma (and Limit Bill if edited) onto live state ONLY after cloud archive sync succeeded!
         if (syncedOk) {
           setState((prevLive) => {
             if (prevLive.date !== liveDate) return prevLive;
@@ -9303,6 +9689,9 @@ export default function App() {
                 const match = liveByUpper.get(k);
                 return match ? { ...s, due: match.due, joma: match.joma } : s;
               }),
+              ...(unflushedLimitBillChanged && unflushedUpdatedLiveLimitBill
+                ? { limitBill: unflushedUpdatedLiveLimitBill }
+                : {}),
             };
           });
         }
@@ -9423,6 +9812,26 @@ export default function App() {
     const closedTotalPrize = round2(closedSellerBills.reduce((a, b) => a + b.prizeTotal, 0));
     const closedTotalNetPayable = round2(closedSellerBills.reduce((a, b) => a + b.total, 0));
 
+    const currLimitBill: LimitBillState = {
+      rate: round2(curr.limitBill?.rate ?? 10.3),
+      joma: round2(curr.limitBill?.joma ?? 0),
+      due: round2(curr.limitBill?.due ?? 0),
+    };
+    const closedLimitFresh = computeLimitBillFreshForDate(
+      closedDate,
+      closedWinningRaw,
+      closedConfig,
+      currLimitBill.rate
+    ).fresh;
+    const closedLimitBillNet = round2(
+      closedLimitFresh - currLimitBill.joma + currLimitBill.due
+    );
+    const nextLimitBill: LimitBillState = {
+      rate: currLimitBill.rate,
+      due: closedLimitBillNet > 0 ? closedLimitBillNet : 0,
+      joma: closedLimitBillNet < 0 ? round2(Math.abs(closedLimitBillNet)) : 0,
+    };
+
     const snapshot: DaySnapshot = {
       id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       date: closedDate,
@@ -9459,6 +9868,7 @@ export default function App() {
       sellers: curr.sellers,
       entries: closedEntries,
       winningRaw: closedWinningRaw,
+      limitBill: currLimitBill,
     };
 
     const nextDate = explicitNextDate || getNextIsoDate(closedDate);
@@ -9486,62 +9896,6 @@ export default function App() {
     markPendingSellerSync(
       nextSellers.flatMap((s) => [s.id, s.name.trim().toUpperCase()])
     );
-    const currLimitBill: LimitBillState = {
-      rate: curr.limitBill?.rate ?? 10.3,
-      joma: curr.limitBill?.joma ?? 0,
-      due: curr.limitBill?.due ?? 0,
-    };
-    const closedSent1PM = loadSentLimitRecord('sheet', closedDate, '1PM');
-    const closedSent6PM = loadSentLimitRecord('sheet', closedDate, '6PM');
-    const closedSent8PM = loadSentLimitRecord('sheet', closedDate, '8PM');
-    const closedManual1PM = loadManualLimitEntries(closedDate, '1PM');
-    const closedManual6PM = loadManualLimitEntries(closedDate, '6PM');
-    const closedManual8PM = loadManualLimitEntries(closedDate, '8PM');
-    const closedManualCount = round2(
-      closedManual1PM.reduce((a, e) => a + e.totalQty, 0) +
-        closedManual6PM.reduce((a, e) => a + e.totalQty, 0) +
-        closedManual8PM.reduce((a, e) => a + e.totalQty, 0)
-    );
-    const closedLimitBillCount = round2(
-      summarizeSentLimitForBill(closedDate, '1PM', closedConfig.sheetPrefixMap['1PM'] || 'M', closedSent1PM)
-        .billableCount +
-        summarizeSentLimitForBill(closedDate, '6PM', closedConfig.sheetPrefixMap['6PM'] || 'D', closedSent6PM)
-          .billableCount +
-        summarizeSentLimitForBill(closedDate, '8PM', closedConfig.sheetPrefixMap['8PM'] || 'E', closedSent8PM)
-          .billableCount +
-        closedManualCount
-    );
-    const closedSentLimitPrizeTotal = round2(
-      computeSentLimitPrizes(
-        closedSent1PM,
-        closedParsedWinning['1PM'] || [],
-        closedConfig.sheetPrefixMap['1PM'] || 'M'
-      ).total +
-        computeSentLimitPrizes(
-          closedSent6PM,
-          closedParsedWinning['6PM'] || [],
-          closedConfig.sheetPrefixMap['6PM'] || 'D'
-        ).total +
-        computeSentLimitPrizes(
-          closedSent8PM,
-          closedParsedWinning['8PM'] || [],
-          closedConfig.sheetPrefixMap['8PM'] || 'E'
-        ).total +
-        computeManualLimitPrizes(closedManual1PM, closedParsedWinning['1PM'] || []).total +
-        computeManualLimitPrizes(closedManual6PM, closedParsedWinning['6PM'] || []).total +
-        computeManualLimitPrizes(closedManual8PM, closedParsedWinning['8PM'] || []).total
-    );
-    const closedLimitBillNet = round2(
-      round2(closedLimitBillCount * currLimitBill.rate) -
-        closedSentLimitPrizeTotal -
-        currLimitBill.joma +
-        currLimitBill.due
-    );
-    const nextLimitBill: LimitBillState = {
-      rate: currLimitBill.rate,
-      due: closedLimitBillNet > 0 ? closedLimitBillNet : 0,
-      joma: closedLimitBillNet < 0 ? round2(Math.abs(closedLimitBillNet)) : 0,
-    };
     const nextAgencyState: AppState = {
       ...curr,
       date: nextDate,
@@ -10674,26 +11028,55 @@ export default function App() {
 
     // Enter (or switch within) Admin-only Restored Archive mode BEFORE mutating state so
     // NO live cloud sync effect overwrites Master or Sub-Master current-day sheets/date!
+    let resolvedRestoredLimitBill: LimitBillState;
     if (!adminRestoredMode) {
-      const liveSnapshot = buildExactSnapshotFromState(latestStateRef.current, 'manual');
-      const intermediates = state.history.filter(
-        (h) => h.date > snap.date && h.date < state.date
+      const liveCur = latestStateRef.current;
+      const liveSnapshot = buildExactSnapshotFromState(liveCur, 'manual');
+      const liveLimitBill: LimitBillState = liveSnapshot.limitBill ||
+        liveCur.limitBill || { rate: 10.3, joma: 0, due: 0 };
+      const liveBackupWithLB: DaySnapshot = {
+        ...liveSnapshot,
+        limitBill: liveLimitBill,
+      };
+      resolvedRestoredLimitBill = resolveSnapshotLimitBill(
+        snap,
+        liveBackupWithLB,
+        liveCur.history,
+        liveCur.config,
+        liveLimitBill
+      );
+      const restoredOrigClosingNet = round2(
+        computeLimitBillFreshForDate(
+          snap.date,
+          snap.winningRaw,
+          liveCur.config,
+          resolvedRestoredLimitBill.rate
+        ).fresh -
+          resolvedRestoredLimitBill.joma +
+          resolvedRestoredLimitBill.due
+      );
+      const intermediates = liveCur.history.filter(
+        (h) => h.date > snap.date && h.date < liveCur.date
       );
       updateAdminRestoredMode({
         restoredDate: snap.date,
         restoredSnapId: snap.id,
         restoredTrigger: snap.trigger,
         restoredOriginalTotals: buildTotalsMap(snap),
-        restoredComputedBaselineTotals: buildComputedBaselineTotals(snap, latestStateRef.current.config),
+        restoredComputedBaselineTotals: buildComputedBaselineTotals(snap, liveCur.config),
         restoredOriginalSellers: (snap.sellers || []).map((s) => ({ ...s })),
         restoredOriginalEntriesWinSig: serializeEntriesAndWinningSig(
           snap.entries || { '1PM': [], '6PM': [], '8PM': [] },
           snap.winningRaw || { '1PM': '', '6PM': '', '8PM': '' }
         ),
         restoredChangedSellerNames: [],
-        liveDate: state.date,
-        liveBackup: liveSnapshot,
-        liveOriginalSellers: (liveSnapshot.sellers || []).map((s) => ({ ...s })),
+        restoredOriginalLimitBill: resolvedRestoredLimitBill,
+        restoredOriginalLimitClosingNet: restoredOrigClosingNet,
+        restoredLimitBillChanged: false,
+        liveDate: liveCur.date,
+        liveBackup: liveBackupWithLB,
+        liveOriginalSellers: (liveBackupWithLB.sellers || []).map((s) => ({ ...s })),
+        liveOriginalLimitBill: liveLimitBill,
         intermediateOriginalHistory: intermediates,
       });
     } else {
@@ -10708,37 +11091,69 @@ export default function App() {
 
       let nextHistory = cur.history;
       let nextLiveSellers = adminRestoredMode.liveBackup.sellers;
+      let nextLiveLimitBill: LimitBillState = adminRestoredMode.liveBackup.limitBill ||
+        adminRestoredMode.liveOriginalLimitBill ||
+        cur.limitBill || { rate: 10.3, joma: 0, due: 0 };
       if (hadPrevEdits) {
         const prevExisting = cur.history.find(
           (h) =>
             (adminRestoredMode.restoredSnapId && h.id === adminRestoredMode.restoredSnapId) ||
             h.date === adminRestoredMode.restoredDate
         );
-        const { editedSnap, changedSellerNames, baselineTotalsForDelta } =
+        const { editedSnap, changedSellerNames, baselineTotalsForDelta, limitBillChanged } =
           buildSurgicalRestoredSnapshot(cur, adminRestoredMode, prevExisting);
-        if (changedSellerNames.size > 0) {
+        if (changedSellerNames.size > 0 || limitBillChanged) {
           const cascaded = cascadeRestoredEdit(
             editedSnap,
             adminRestoredMode,
             cur.history,
             changedSellerNames,
-            baselineTotalsForDelta
+            baselineTotalsForDelta,
+            limitBillChanged,
+            cur.config
           );
           nextHistory = cascaded.nextHistory;
           nextLiveSellers = cascaded.updatedLiveSellers;
+          if (cascaded.limitBillChanged && cascaded.updatedLiveLimitBill) {
+            nextLiveLimitBill = cascaded.updatedLiveLimitBill;
+          }
           void pushRestoredCascadeToCloud(
             cascaded.nextHistory,
             cur.recycleBin || [],
             cascaded.cascadedSnapshots,
             cascaded.updatedLiveSellers,
             cur.config,
-            cascaded.changedSellerNames
+            cascaded.changedSellerNames,
+            cascaded.updatedLiveLimitBill,
+            cascaded.limitBillChanged
           );
         }
       }
 
       const refreshedTarget =
         nextHistory.find((h) => h.id === snap.id || h.date === snap.date) || snap;
+      const updatedLiveBackup: DaySnapshot = {
+        ...adminRestoredMode.liveBackup,
+        sellers: nextLiveSellers,
+        limitBill: nextLiveLimitBill,
+      };
+      resolvedRestoredLimitBill = resolveSnapshotLimitBill(
+        refreshedTarget,
+        updatedLiveBackup,
+        nextHistory,
+        cur.config,
+        nextLiveLimitBill
+      );
+      const restoredOrigClosingNet = round2(
+        computeLimitBillFreshForDate(
+          refreshedTarget.date,
+          refreshedTarget.winningRaw,
+          cur.config,
+          resolvedRestoredLimitBill.rate
+        ).fresh -
+          resolvedRestoredLimitBill.joma +
+          resolvedRestoredLimitBill.due
+      );
       const intermediates = nextHistory.filter(
         (h) => h.date > refreshedTarget.date && h.date < adminRestoredMode.liveDate
       );
@@ -10755,11 +11170,12 @@ export default function App() {
           refreshedTarget.winningRaw || { '1PM': '', '6PM': '', '8PM': '' }
         ),
         restoredChangedSellerNames: [],
-        liveBackup: {
-          ...adminRestoredMode.liveBackup,
-          sellers: nextLiveSellers,
-        },
+        restoredOriginalLimitBill: resolvedRestoredLimitBill,
+        restoredOriginalLimitClosingNet: restoredOrigClosingNet,
+        restoredLimitBillChanged: false,
+        liveBackup: updatedLiveBackup,
         liveOriginalSellers: (nextLiveSellers || []).map((s) => ({ ...s })),
+        liveOriginalLimitBill: nextLiveLimitBill,
         intermediateOriginalHistory: intermediates,
       });
     }
@@ -10788,6 +11204,7 @@ export default function App() {
           pausedAutoArchiveDate: snap.date < today ? snap.date : undefined,
         },
         sellers: mergedRestoredSellers,
+        limitBill: resolvedRestoredLimitBill,
         entries: {
           '1PM': normalizeRowsKeepOneTrailing(snap.entries['1PM'] || []),
           '6PM': normalizeRowsKeepOneTrailing(snap.entries['6PM'] || []),
