@@ -327,17 +327,19 @@ function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialP
   return [
     `OCR all clear front-side ticket rows top-edge to bottom-edge (left col then right col on 2-col slips; include bottom/top edge rows near translucent bars). Ignore crossed lines & bleed-through.`,
     `Output ONLY raw 3-col Tab-separated TSV: Col1<TAB>Col2<TAB>Col3. Zero markdown, explanations, brackets, or [span]/[cite] tags.`,
-    `Col1: ALWAYS ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 from explicit prefix before - / = * _to space (5*65871->${prefixLetter}5, 5=51510->${prefixLetter}5, 10-87986->${prefixLetter}10, (5)->${prefixLetter}5, 10.Sm=->${prefixLetter}10) or trailing 53680=10->${prefixLetter}10 / "12000 M5". Carry down above row when omitted (start ${initialPrefix}).`,
+    `Col1: ALWAYS ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 ONLY (items are 5 to 20 only: 5, 10, 15, 20).`,
+    `Col1 RULE 1 (Front Item Priority): If an item is written in FRONT/left margin (or header above) like item${prefixLetter}5, ${prefixLetter}5, 5=, 5*, 10-, (5), 10.Sm=, 5|50058, autofill/carry it down to ALL rows below and NEVER treat any number after the 5-digit ticket as Col1 (e.g. 28492-93-10 or 53680=10 keeps the front item!).`,
+    `Col1 RULE 2 (Trailing Fallback ONLY when NO front item exists): If NO front/header item is written at all, a trailing 5/10/15/20 on a SINGLE-ticket row (e.g. 53680=10->${prefixLetter}10, 41484-20->${prefixLetter}20) sets Col1. NEVER treat written Qty/totals as Col1 — especially on range rows (28492-93-10 -> 2 tickets x 5 = 10 qty, Col1 stays ${prefixLetter}5, Col3=93), =50ps, /10pcs, or numbers >20 (25/30/50/100). Start default ${initialPrefix}.`,
     `Col2: Full 5-digit number (separate lines = separate rows; never merge stacked numbers).`,
-    `Col3: ONLY same-line dash/to range suffix (53680-89->89, 12340-3->3, 13400 to 13409->09, 19600-04=50->04). Empty otherwise.`,
-    `Exclude =50ps, /5, /10, BOX, BOOK, headers, draw digits (1/6/8), & block totals (e.g. 15/10). Never alter Col1/Col2/Col3 from written Qty.`,
+    `Col3: ONLY same-line dash/to range suffix (53680-89->89, 12340-3->3, 13400 to 13409->09, 28492-93-10->93, 19600-04=50->04). Empty otherwise.`,
+    `Exclude =50ps, /5, /10, BOX, BOOK, headers, draw digits (1/6/8), & block totals (e.g. 15/10/130). Never alter Col1/Col2/Col3 from written Qty.`,
   ].join('\n');
 }
 
 function buildFastHydrogenOcrInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
     `Fast OCR: output ONLY raw 3-col TSV (Col1<TAB>Col2<TAB>Col3) for every clear ticket row top-to-bottom (left col then right col). Ignore crossed lines & bleed-through. Zero markdown or explanations.`,
-    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 from row prefix (carry down, start ${initialPrefix}). Col2: 5-digit number. Col3: same-line range suffix only (e.g. 53680-89->89), else empty. Skip totals, /5, /10, =50ps, BOX, BOOK.`,
+    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 ONLY (5-20). If front/header item exists (5=, 5|, item${prefixLetter}5), autofill down & ignore numbers after 5-digit ticket. ONLY if NO front item exists, trailing 5/10/15/20 on a single-ticket row (53680=10->${prefixLetter}10) sets Col1; NEVER treat range Qty (28492-93-10->Col3=93, Qty=10 not item) or >20 totals as Col1 (start ${initialPrefix}). Col2: 5-digit number. Col3: same-line range suffix only, else empty.`,
   ].join('\n');
 }
 

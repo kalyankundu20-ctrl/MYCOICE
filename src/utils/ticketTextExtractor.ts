@@ -191,12 +191,12 @@ function isLikelyQuantityNotRange(
   const val = parseInt(clean, 10);
   if (!Number.isFinite(val) || val < 0) return true;
 
-  // Single-digit suffix: only '-5' on M5 rows (or same last digit as start5) is qty/noop;
-  // other 1-digit end numbers (e.g. 12340-3, 12345-9, 12345-3, 12345-0) are valid ranges.
+  // Single-digit suffix: '-5' on M5 rows, space-separated ' 5', or val < lastDigit is qty/item, not range;
+  // other 1-digit end numbers after '-' (e.g. 12340-3, 12345-9, 12345-3, 12345-0) are valid ranges.
   if (clean.length === 1) {
     const lastDigit = parseInt(start5[4], 10);
     if (val === lastDigit) return true;
-    if (val === 5 && (lineMult === 5 || val < lastDigit)) return true;
+    if (val === 5 && (lineMult === 5 || separator === ' ' || val < lastDigit)) return true;
     return false;
   }
 
@@ -297,8 +297,9 @@ function cleanLineForParsing(rawLine: string): string {
     ''
   );
 
-  // Strip leading "Booking:" / "Book:" / "Ticket:" labels (keep numbers after it)
+  // Strip leading "Booking:" / "Book:" / "Ticket:" / "Item:" labels (keep item code & numbers after it)
   s = s.replace(/^(?:booking|ticket|no\.?|sl\.?)\s*[:.-]?\s*/i, '');
+  s = s.replace(/^item\s*[:=\-.\s]*/i, '');
 
   // Strip date prefixes like "25/12/2026. 8 pm " or "27*12-2026=8pm " if on same line as numbers
   s = s.replace(/^\d{1,2}[/.\-*]\d{1,2}[/.\-*]\d{2,4}[.,=*\-\s]*(?:\d{1,2}\s*(?:am|pm))?[.,:\s]*/i, '');
@@ -326,8 +327,14 @@ function cleanLineForParsing(rawLine: string): string {
 function parseTicketLine(
   rawLine: string,
   prefixLetter: TicketPrefixLetter,
-  currentPrefix: string
-): { rows: ExtractedTicketRow[]; nextPrefix: string; hadExplicitPrefix: boolean } {
+  currentPrefix: string,
+  hasFrontPrefixInBlock: boolean
+): {
+  rows: ExtractedTicketRow[];
+  nextPrefix: string;
+  hadExplicitPrefix: boolean;
+  hadFrontPrefix: boolean;
+} {
   // Fast path: already strict 2-, 3-, or 4-column TSV (e.g. from AI, Excel, or KK Sheet Copy)
   if (rawLine.includes('\t')) {
     const cols = rawLine.split('\t').map((c) => c.trim());
@@ -349,6 +356,7 @@ function parseTicketLine(
           rows: [{ prefix: normPrefix, number: sNum, range: normRange }],
           nextPrefix: normPrefix,
           hadExplicitPrefix: VALID_MULTIPLIERS.has(mult),
+          hadFrontPrefix: VALID_MULTIPLIERS.has(mult),
         };
       }
     }
@@ -379,6 +387,7 @@ function parseTicketLine(
           rows: [{ prefix: normPrefix, number: c1, range: normRange }],
           nextPrefix: normPrefix,
           hadExplicitPrefix: VALID_MULTIPLIERS.has(mult),
+          hadFrontPrefix: VALID_MULTIPLIERS.has(mult),
         };
       }
       // Also handle blank Col1 with autofill: "\t53680\t89"
@@ -395,6 +404,7 @@ function parseTicketLine(
           rows: [{ prefix: currentPrefix, number: c1, range: normRange }],
           nextPrefix: currentPrefix,
           hadExplicitPrefix: false,
+          hadFrontPrefix: false,
         };
       }
     }
@@ -402,22 +412,22 @@ function parseTicketLine(
 
   const line = cleanLineForParsing(rawLine);
   if (!line || shouldSkipWholeLine(line)) {
-    return { rows: [], nextPrefix: currentPrefix, hadExplicitPrefix: false };
+    return { rows: [], nextPrefix: currentPrefix, hadExplicitPrefix: false, hadFrontPrefix: false };
   }
 
   let activePrefix = currentPrefix;
   let hasExplicitLeadingPrefix = false;
   let rest = line;
 
-  // Normalize "(E) (10)", "(10)", "M 5", "M/5", "E-10", "D(10)", "M:15", "M5*98486" at line start
-  rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*\((\d{1,3})\)(?=\s|[=\-/_*×]|$)/, '$1$2');
-  rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*(\d{1,3})\)?(?=\s|[=\-/_)*×]|$)/, '$1$2');
-  rest = rest.replace(/^\((\d{1,3})\)(?=\s|[=\-/_*×]|$)/, '$1');
-  rest = rest.replace(/^([A-Za-z]{1,2})\s*[-:(/*×]?\s*(\d{1,3})\)?(?=\s|[=\-/_)*×]|$)/, '$1$2');
+  // Normalize "(E) (10)", "(10)", "M 5", "M/5", "E-10", "D(10)", "M:15", "M5*98486", "5|50058" at line start
+  rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*\((\d{1,3})\)(?=\s|[=\-/_|*×]|$)/, '$1$2');
+  rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*(\d{1,3})\)?(?=\s|[=\-/_)|*×]|$)/, '$1$2');
+  rest = rest.replace(/^\((\d{1,3})\)(?=\s|[=\-/_|*×]|$)/, '$1');
+  rest = rest.replace(/^([A-Za-z]{1,2})\s*[-:(/|*×]?\s*(\d{1,3})\)?(?=\s|[=\-/_)|*×]|$)/, '$1$2');
 
   // Normalize number-first Indian lottery shorthand: "10.Sm=15953", "10 sem=15953", "10 same 15953", "10m=15953", "10.5m=15953"
   rest = rest.replace(
-    /^(\d{1,3})\s*(?:[.,-]?\s*(?:same|sem|sm|5m|pis|pcs|ps|m|d|e|s|p))\s*(?=[=)\]:/\\_*×-]|\s+\d{5}\b)/i,
+    /^(\d{1,3})\s*(?:[.,-]?\s*(?:same|sem|sm|5m|pis|pcs|ps|m|d|e|s|p))\s*(?=[=)\]:/\\|_*×-]|\s+\d{5}\b)/i,
     (full, mult: string) => {
       const mv = parseInt(mult, 10);
       return VALID_MULTIPLIERS.has(mv) ? `${mult} ` : full;
@@ -425,15 +435,15 @@ function parseTicketLine(
   );
 
   // Split compact glued codes like "E1062213" -> "E10 62213" or "M2060054-59" -> "M20 60054-59"
-  rest = rest.replace(/^([A-Za-z]{1,2})(\d{1,3})(\d{5})(?=$|\s|[-=/_*×])/, (full, l: string, mult: string, num: string) => {
+  rest = rest.replace(/^([A-Za-z]{1,2})(\d{1,3})(\d{5})(?=$|\s|[-=/|_*×])/, (full, l: string, mult: string, num: string) => {
     const mv = parseInt(mult, 10);
     return VALID_MULTIPLIERS.has(mv) ? `${l}${mult} ${num}` : full;
   });
 
-  // Detect explicit leading prefix before any separator (-, /, =, *, ×, _to, space) + 5-digit number:
-  // Examples: "E5=41484", "M10 53680", "5=23456", "5*65871", "10=13400", "5) 95200", "M5-53680", "5/53680"
+  // Detect explicit leading prefix before any separator (-, /, |, =, *, ×, _to, space) + 5-digit number:
+  // Examples: "E5=41484", "M10 53680", "5=23456", "5*65871", "10=13400", "5) 95200", "M5-53680", "5/53680", "5|50058"
   const leadingPrefixMatch = rest.match(
-    /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:(?:[=)\]:/\\_*×-]|_?to\b)+\s*|\s+)(?=\d{5}\b)/i
+    /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:(?:[=)\]:/\\|_*×-]|_?to\b)+\s*|\s+)(?=\d{5}\b)/i
   );
   if (leadingPrefixMatch) {
     const multStr = leadingPrefixMatch[2] || leadingPrefixMatch[3];
@@ -453,23 +463,27 @@ function parseTicketLine(
   const commaParts = rest.split(/[,;|+]+/).map((p) => p.trim()).filter(Boolean);
   if (commaParts.length > 1 && commaParts.every((p) => /\d{5}/.test(p))) {
     const multiRows: ExtractedTicketRow[] = [];
+    let anyFrontOnLine = hasExplicitLeadingPrefix;
     for (const part of commaParts) {
       const sub = parseSingleSegment(
         part,
         prefixLetter,
         activePrefix,
         activeMult,
-        hasExplicitLeadingPrefix
+        hasExplicitLeadingPrefix,
+        hasFrontPrefixInBlock || anyFrontOnLine
       );
       if (sub) {
-        activePrefix = sub.prefix;
-        multiRows.push(sub);
+        activePrefix = sub.row.prefix;
+        if (sub.hadFrontPrefix) anyFrontOnLine = true;
+        multiRows.push(sub.row);
       }
     }
     return {
       rows: multiRows,
       nextPrefix: activePrefix,
-      hadExplicitPrefix: hasExplicitLeadingPrefix || multiRows.some((r) => r.prefix !== currentPrefix),
+      hadExplicitPrefix: anyFrontOnLine || multiRows.some((r) => r.prefix !== currentPrefix),
+      hadFrontPrefix: anyFrontOnLine,
     };
   }
 
@@ -486,6 +500,7 @@ function parseTicketLine(
         rows: [{ prefix: activePrefix, number: pStart, range: normEnd }],
         nextPrefix: activePrefix,
         hadExplicitPrefix: hasExplicitLeadingPrefix,
+        hadFrontPrefix: hasExplicitLeadingPrefix,
       };
     }
     const second5 =
@@ -500,6 +515,7 @@ function parseTicketLine(
         ],
         nextPrefix: activePrefix,
         hadExplicitPrefix: hasExplicitLeadingPrefix,
+        hadFrontPrefix: hasExplicitLeadingPrefix,
       };
     }
   }
@@ -509,19 +525,25 @@ function parseTicketLine(
     prefixLetter,
     activePrefix,
     activeMult,
-    hasExplicitLeadingPrefix
+    hasExplicitLeadingPrefix,
+    hasFrontPrefixInBlock
   );
   if (!single) {
-    return { rows: [], nextPrefix: currentPrefix, hadExplicitPrefix: false };
+    return { rows: [], nextPrefix: currentPrefix, hadExplicitPrefix: false, hadFrontPrefix: false };
   }
 
+  const hadFrontPrefix = hasExplicitLeadingPrefix || single.hadFrontPrefix;
   const explicitOnLine =
-    hasExplicitLeadingPrefix ||
-    single.prefix !== currentPrefix ||
-    /(?:^|[\s=\-/,:])([MDEmde])\s*[-:(/]?\s*(5|10|15|20)\s*$/.test(rest) ||
-    /[=/\-\s](5|10|15|20)\s*$/.test(rest);
+    hadFrontPrefix ||
+    single.hadTrailingItem ||
+    single.row.prefix !== currentPrefix;
 
-  return { rows: [single], nextPrefix: single.prefix, hadExplicitPrefix: explicitOnLine };
+  return {
+    rows: [single.row],
+    nextPrefix: single.row.prefix,
+    hadExplicitPrefix: explicitOnLine,
+    hadFrontPrefix,
+  };
 }
 
 function parseSingleSegment(
@@ -529,8 +551,9 @@ function parseSingleSegment(
   prefixLetter: TicketPrefixLetter,
   activePrefix: string,
   activeMult: number,
-  hasExplicitLeadingPrefix: boolean
-): ExtractedTicketRow | null {
+  hasExplicitLeadingPrefix: boolean,
+  hasFrontPrefixInBlock: boolean
+): { row: ExtractedTicketRow; hadFrontPrefix: boolean; hadTrailingItem: boolean } | null {
   let s = segment.trim();
   if (!s) return null;
 
@@ -538,9 +561,10 @@ function parseSingleSegment(
   let segPrefix = activePrefix;
   let segMult = activeMult;
   let segHasLeadingPrefix = hasExplicitLeadingPrefix;
+  let segHadTrailingItem = false;
 
   const inlinePrefix = s.match(
-    /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:(?:[=)\]:/\\_*×-]|_?to\b)+\s*|\s+)(?=\d{5}\b)/i
+    /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:(?:[=)\]:/\\|_*×-]|_?to\b)+\s*|\s+)(?=\d{5}\b)/i
   );
   if (inlinePrefix) {
     const mVal = parseInt(inlinePrefix[2] || inlinePrefix[3], 10);
@@ -551,6 +575,8 @@ function parseSingleSegment(
     }
     s = s.slice(inlinePrefix[0].length).trim();
   }
+
+  const allowTrailingBareItem = !segHasLeadingPrefix && !hasFrontPrefixInBlock;
 
   // Find the primary 5-digit number
   const startMatch = s.match(/(\d{5})/);
@@ -566,39 +592,59 @@ function parseSingleSegment(
     if (!segHasLeadingPrefix && VALID_MULTIPLIERS.has(tVal)) {
       segPrefix = `${prefixLetter}${tVal}`;
       segMult = tVal;
+      segHadTrailingItem = true;
     }
     afterStart = afterStart.slice(0, trailingLetterMult.index).trimEnd();
   }
 
   if (!afterStart.trim()) {
-    return { prefix: segPrefix, number: start5, range: '' };
+    return {
+      row: { prefix: segPrefix, number: start5, range: '' },
+      hadFrontPrefix: segHasLeadingPrefix,
+      hadTrailingItem: segHadTrailingItem,
+    };
   }
 
   // Case 1: Explicit "to" / "_to" / ". To." range (e.g. "to 13409. =50", ". To. 86709. =25", "_to_89")
+  // Any trailing =N after a range is total Qty — NEVER treated as Item.
   const toMatch = afterStart.match(/^[.\s_-]*to[.\s_-]*(\d{1,5})\b(?:[.\s]*=\s*(\d{1,4})\b)?/i);
   if (toMatch) {
     const normRange = normalizeRangeSuffix(start5, toMatch[1]);
-    return { prefix: segPrefix, number: start5, range: normRange };
+    return {
+      row: { prefix: segPrefix, number: start5, range: normRange },
+      hadFrontPrefix: segHasLeadingPrefix,
+      hadTrailingItem: segHadTrailingItem,
+    };
   }
 
-  // Case 2: Two trailing numbers: "- 19 - 50", "-455=10", "=89=25", "/83=20", "- 876 - 5", "- 809 5", "- 884 10"
-  // First is exact range suffix from photo; second is written total qty (ignored so seller's qty typo never alters Start/End/Item).
-  const twoTrailing = afterStart.match(/^[-/_+=*\s]+(\d{1,5})(?:\s*[=-]\s*|\s+)(\d{1,5})\b/);
+  // Case 2: Two trailing numbers: "- 19 - 50", "-455=10", "=89=25", "/83=20", "- 93 - 10", "- 809 5", "- 884 10"
+  // First is exact range suffix; second is written total Qty — NEVER treated as Item.
+  const twoTrailing = afterStart.match(/^[-/_+=*\s]+(\d{1,5})(?:\s*[=\-/*×]\s*|\s+)(\d{1,5})\b/);
   if (twoTrailing) {
     const rawRange = twoTrailing[1];
     const normRange = normalizeRangeSuffix(start5, rawRange);
-    return { prefix: segPrefix, number: start5, range: normRange };
+    return {
+      row: { prefix: segPrefix, number: start5, range: normRange },
+      hadFrontPrefix: segHasLeadingPrefix,
+      hadTrailingItem: segHadTrailingItem,
+    };
   }
 
-  // Case 3: Trailing "=N" or "*N" (e.g. "53680=10" -> M10, "E5=41484=5" -> qty excluded, "5=65985=89" -> range 89)
+  // Case 3: Trailing "=N" or "*N" on a single ticket (no range):
+  // - If NO front item exists in block: 5/10/15/20 is Item (never >20 qty).
+  // - If front item exists in block: keep autofilled front item and ignore trailing qty.
   const eqMatch = afterStart.match(/^\s*[=*×]\s*(\d{1,5})\b/);
   if (eqMatch) {
     const rawEq = eqMatch[1];
     const eqVal = parseInt(rawEq, 10);
-    // User rule: "Agar 53680=10 jaisa format ho, toh prefix M10 banega."
-    if (!segHasLeadingPrefix && VALID_MULTIPLIERS.has(eqVal) && !rawEq.startsWith('0')) {
+    if (allowTrailingBareItem && VALID_MULTIPLIERS.has(eqVal) && !rawEq.startsWith('0')) {
       segPrefix = `${prefixLetter}${eqVal}`;
-      return { prefix: segPrefix, number: start5, range: '' };
+      segHadTrailingItem = true;
+      return {
+        row: { prefix: segPrefix, number: start5, range: '' },
+        hadFrontPrefix: segHasLeadingPrefix,
+        hadTrailingItem: segHadTrailingItem,
+      };
     }
     const isLikelyQty =
       !rawEq.startsWith('0') &&
@@ -606,47 +652,81 @@ function parseSingleSegment(
     if (!isLikelyQty) {
       const normRange = normalizeRangeSuffix(start5, rawEq);
       if (normRange) {
-        return { prefix: segPrefix, number: start5, range: normRange };
+        return {
+          row: { prefix: segPrefix, number: start5, range: normRange },
+          hadFrontPrefix: segHasLeadingPrefix,
+          hadTrailingItem: segHadTrailingItem,
+        };
       }
     }
-    return { prefix: segPrefix, number: start5, range: '' };
+    return {
+      row: { prefix: segPrefix, number: start5, range: '' },
+      hadFrontPrefix: segHasLeadingPrefix,
+      hadTrailingItem: segHadTrailingItem,
+    };
   }
 
-  // Case 4: Trailing "/N" (e.g. "53680/5", "53680/10", "53680/15", "53680/20") — Rule 3 excludes /5, /10 from Col 3
+  // Case 4: Trailing "/N" on a single ticket (e.g. "53680/10"):
+  // - If NO front item exists in block: 5/10/15/20 is Item (never >20 qty).
+  // - Always exclude /5, /10, etc. from Col 3.
   const slashMatch = afterStart.match(/^\s*\/\s*(\d{1,5})\b/);
   if (slashMatch) {
     const rawSl = slashMatch[1];
     const slVal = parseInt(rawSl, 10);
     if (STANDARD_QTY_TOKENS.has(slVal) && !rawSl.startsWith('0')) {
-      if (!segHasLeadingPrefix && VALID_MULTIPLIERS.has(slVal)) {
+      if (allowTrailingBareItem && VALID_MULTIPLIERS.has(slVal)) {
         segPrefix = `${prefixLetter}${slVal}`;
+        segHadTrailingItem = true;
       }
-      return { prefix: segPrefix, number: start5, range: '' };
+      return {
+        row: { prefix: segPrefix, number: start5, range: '' },
+        hadFrontPrefix: segHasLeadingPrefix,
+        hadTrailingItem: segHadTrailingItem,
+      };
     }
     const normRange = normalizeRangeSuffix(start5, rawSl);
-    return { prefix: segPrefix, number: start5, range: normRange };
+    return {
+      row: { prefix: segPrefix, number: start5, range: normRange },
+      hadFrontPrefix: segHasLeadingPrefix,
+      hadTrailingItem: segHadTrailingItem,
+    };
   }
 
-  // Case 5: Single trailing "-N", "_N", "+N", or " N" (up to 7 digits to catch glued "04=50" -> "04250")
+  // Case 5: Single trailing "-N", "_N", "+N", or " N" (up to 7 digits to catch glued "04=50" -> "04250"):
+  // - If it's NOT a range (isLikelyQuantityNotRange) AND no front item exists in block: 5/10/15/20 is Item (never >20 qty).
+  // - If front item exists in block: keep autofilled front item.
   const dashOrSpaceMatch = afterStart.match(/^([-_+\s]+)(\d{1,7})\b/);
   if (dashOrSpaceMatch) {
     const sep = dashOrSpaceMatch[1].includes('-') ? '-' : ' ';
     const candidate = dashOrSpaceMatch[2];
     const candVal = parseInt(candidate, 10);
     if (isLikelyQuantityNotRange(start5, candidate, segMult, sep)) {
-      if (!segHasLeadingPrefix && VALID_MULTIPLIERS.has(candVal) && !candidate.startsWith('0')) {
+      if (allowTrailingBareItem && VALID_MULTIPLIERS.has(candVal) && !candidate.startsWith('0')) {
         segPrefix = `${prefixLetter}${candVal}`;
+        segHadTrailingItem = true;
       }
-      return { prefix: segPrefix, number: start5, range: '' };
+      return {
+        row: { prefix: segPrefix, number: start5, range: '' },
+        hadFrontPrefix: segHasLeadingPrefix,
+        hadTrailingItem: segHadTrailingItem,
+      };
     }
     let normRange = normalizeRangeSuffix(start5, candidate);
     if (!normRange && candidate.length >= 4) {
       normRange = recoverGluedRangeToken(start5, candidate, segPrefix);
     }
-    return { prefix: segPrefix, number: start5, range: normRange };
+    return {
+      row: { prefix: segPrefix, number: start5, range: normRange },
+      hadFrontPrefix: segHasLeadingPrefix,
+      hadTrailingItem: segHadTrailingItem,
+    };
   }
 
-  return { prefix: segPrefix, number: start5, range: '' };
+  return {
+    row: { prefix: segPrefix, number: start5, range: '' },
+    hadFrontPrefix: segHasLeadingPrefix,
+    hadTrailingItem: segHadTrailingItem,
+  };
 }
 
 /**
@@ -672,6 +752,7 @@ export function extractTicketsToTsv(
   let skippedLines = 0;
   let pendingBareRowIndices: number[] = [];
   let hasActiveTopHeader = false;
+  let hasFrontPrefixInBlock = false;
   let blockRowCount = 0;
   let blockQtySum = 0;
 
@@ -694,6 +775,7 @@ export function extractTicketsToTsv(
     if (isBlockBoundaryHeader(trimmed)) {
       pendingBareRowIndices = [];
       hasActiveTopHeader = false;
+      hasFrontPrefixInBlock = false;
       blockRowCount = 0;
       blockQtySum = 0;
     }
@@ -703,7 +785,7 @@ export function extractTicketsToTsv(
     const standaloneSource = cleanedCandidate || trimmed;
 
     const standalonePrefix = standaloneSource.match(
-      /^(?:([A-Za-z]{1,2})\s*[-:(/*]?\s*(\d{1,3})\)?|(\d{1,3})\s*(?:[=):/.-]|\s*(?:same|sem|sm|m|d|e))?)\s*$/i
+      /^(?:([A-Za-z]{1,2})\s*[-:(/*|]?\s*(\d{1,3})\)?|(\d{1,3})\s*(?:[=):/|. -]|\s*(?:same|sem|sm|m|d|e))?)\s*$/i
     );
     if (standalonePrefix && !/\d{5}/.test(standaloneSource)) {
       const mVal = parseInt(standalonePrefix[2] || standalonePrefix[3], 10);
@@ -712,18 +794,35 @@ export function extractTicketsToTsv(
         const hasLetterOrToken = Boolean(
           standalonePrefix[1] || /(?:same|sem|sm|m|d|e|[=):/])/i.test(standaloneSource)
         );
-        if (pendingBareRowIndices.length > 0 && !hasActiveTopHeader) {
-          // Pattern: "94536" on line above, standalone "10" directly below -> attach to the row(s) above!
+        if (pendingBareRowIndices.length > 0 && !hasActiveTopHeader && !hasFrontPrefixInBlock) {
+          // Guard: if 2+ tickets are pending and a bare number matches their total qty (e.g. 2 tickets -> "10"),
+          // it's a total Qty, NOT an Item!
+          let pendingTicketCount = 0;
           for (const idx of pendingBareRowIndices) {
-            const oldRow = rows[idx];
-            const oldMult = parseInt(oldRow.prefix.replace(/\D/g, ''), 10) || 5;
-            const tickets = oldRow.range ? getRangeTicketCount(oldRow.number, oldRow.range) : 1;
-            blockQtySum = blockQtySum - tickets * oldMult + tickets * mVal;
-            rows[idx] = { ...oldRow, prefix: nextPref };
+            const r = rows[idx];
+            pendingTicketCount += r.range ? getRangeTicketCount(r.number, r.range) : 1;
           }
-          pendingBareRowIndices = [];
-          currentPrefix = nextPref;
-          hasActiveTopHeader = false;
+          const curMult = parseInt(currentPrefix.replace(/\D/g, ''), 10) || 5;
+          const looksLikePendingQtyTotal =
+            !hasLetterOrToken &&
+            pendingTicketCount >= 2 &&
+            (mVal === pendingTicketCount * curMult || mVal === pendingTicketCount * 5);
+
+          if (looksLikePendingQtyTotal) {
+            skippedLines++;
+          } else {
+            // Pattern: "94536" on line above (with NO front item yet), standalone "10" directly below -> attach to row(s) above
+            for (const idx of pendingBareRowIndices) {
+              const oldRow = rows[idx];
+              const oldMult = parseInt(oldRow.prefix.replace(/\D/g, ''), 10) || 5;
+              const tickets = oldRow.range ? getRangeTicketCount(oldRow.number, oldRow.range) : 1;
+              blockQtySum = blockQtySum - tickets * oldMult + tickets * mVal;
+              rows[idx] = { ...oldRow, prefix: nextPref };
+            }
+            pendingBareRowIndices = [];
+            currentPrefix = nextPref;
+            hasActiveTopHeader = false;
+          }
         } else {
           // Exclude trailing block-sum totals like:
           //   "10-87986" + "5*65871" + "15"  OR  "5-20585" + "5-68392" + "10"
@@ -739,6 +838,7 @@ export function extractTicketsToTsv(
             currentPrefix = nextPref;
             pendingBareRowIndices = [];
             hasActiveTopHeader = true;
+            hasFrontPrefixInBlock = true;
             blockRowCount = 0;
             blockQtySum = 0;
           } else {
@@ -749,7 +849,7 @@ export function extractTicketsToTsv(
       }
     }
 
-    const parsed = parseTicketLine(trimmed, prefixLetter, currentPrefix);
+    const parsed = parseTicketLine(trimmed, prefixLetter, currentPrefix, hasFrontPrefixInBlock);
     if (parsed.rows.length > 0) {
       const startIdx = rows.length;
       rows.push(...parsed.rows);
@@ -760,10 +860,14 @@ export function extractTicketsToTsv(
         blockRowCount += 1;
         blockQtySum += tickets * mult;
       }
-      if (parsed.hadExplicitPrefix) {
+      if (parsed.hadFrontPrefix) {
         pendingBareRowIndices = [];
         hasActiveTopHeader = false;
-      } else if (!hasActiveTopHeader) {
+        hasFrontPrefixInBlock = true;
+      } else if (parsed.hadExplicitPrefix) {
+        pendingBareRowIndices = [];
+        hasActiveTopHeader = false;
+      } else if (!hasActiveTopHeader && !hasFrontPrefixInBlock) {
         for (let k = 0; k < parsed.rows.length; k++) {
           pendingBareRowIndices.push(startIdx + k);
         }
