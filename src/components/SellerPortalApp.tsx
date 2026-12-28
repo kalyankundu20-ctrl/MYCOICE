@@ -8,11 +8,8 @@ import {
   Clock,
   Copy,
   ExternalLink,
-  Eye,
-  EyeOff,
   FileSpreadsheet,
   FileText,
-  KeyRound,
   Loader2,
   Lock,
   LogOut,
@@ -47,7 +44,6 @@ import {
 } from '../firebase';
 import {
   carryForwardSubSellerBalancesCloud,
-  changeOwnPartyPasswordCloud,
   CloudAgencyDoc,
   CloudPartyDoc,
   CloudPartyPrivateDoc,
@@ -57,7 +53,6 @@ import {
   fetchAgencyDocOnce,
   fetchPartyArchivesOnce,
   fetchSellerPartyAndSheetOnce,
-  fetchSinglePartyPrivateOnce,
   getFirestoreTimestampMs,
   isPartyArchiveExpired,
   makeUniquePartyArchiveId,
@@ -314,24 +309,6 @@ export function SellerPortalApp({
   const [liveChainAlert, setLiveChainAlert] = useState<string>('');
   const prevSubSheetSigsRef = useRef<Record<string, string>>({});
   const subSheetsHydratedRef = useRef<boolean>(false);
-
-  // Self-service Change Password Modal state (for Master & Sub-Master / Client)
-  const [changePassOpen, setChangePassOpen] = useState(false);
-  const [changePassLoadingInfo, setChangePassLoadingInfo] = useState(false);
-  const [ownLoginId, setOwnLoginId] = useState('');
-  const [hasExistingPassword, setHasExistingPassword] = useState(true);
-  const [currentPassInput, setCurrentPassInput] = useState('');
-  const [newPassInput, setNewPassInput] = useState('');
-  const [confirmPassInput, setConfirmPassInput] = useState('');
-  const [showCurrentPass, setShowCurrentPass] = useState(false);
-  const [showNewPass, setShowNewPass] = useState(false);
-  const [changePassSaving, setChangePassSaving] = useState(false);
-  const [changePassError, setChangePassError] = useState('');
-  const [changePassSuccess, setChangePassSuccess] = useState<{
-    loginId: string;
-    loginPassword: string;
-  } | null>(null);
-  const selfPasswordRotatedAtRef = useRef<number>(0);
 
   // Per-Party Daily Archive Records (Master, Sub-Master & Sub-Seller: current day + previous day only, no Recycle Bin)
   const [partyArchives, setPartyArchives] = useState<DaySnapshot[]>([]);
@@ -1557,14 +1534,6 @@ export function SellerPortalApp({
         setParty(updatedParty);
       },
       onPaused: (reason) => {
-        // Ignore transient reset notifications for 15s right after this phone rotated its own password
-        if (
-          selfPasswordRotatedAtRef.current > 0 &&
-          Date.now() - selfPasswordRotatedAtRef.current < 15_000 &&
-          reason.toLowerCase().includes('reset')
-        ) {
-          return;
-        }
         setRevokedReason(reason);
         setLoading(false);
       },
@@ -3617,48 +3586,18 @@ export function SellerPortalApp({
               <span>Admin</span>
             </button>
           ) : (
-            <>
-              <button
-                type="button"
-                onClick={async () => {
-                  AppSounds.tap();
-                  setChangePassOpen(true);
-                  setChangePassError('');
-                  setChangePassSuccess(null);
-                  setCurrentPassInput('');
-                  setNewPassInput('');
-                  setConfirmPassInput('');
-                  setShowCurrentPass(false);
-                  setShowNewPass(false);
-                  setChangePassLoadingInfo(true);
-                  try {
-                    const priv = await fetchSinglePartyPrivateOnce(agencyId, party.partyId);
-                    setOwnLoginId(priv?.loginId || '');
-                    setHasExistingPassword(Boolean(priv?.loginPassword?.trim()));
-                  } finally {
-                    setChangePassLoadingInfo(false);
-                  }
-                }}
-                aria-label="Change Password"
-                title="Apna Password Change Karein"
-                className="inline-flex items-center gap-1 h-9 px-2.5 text-xs font-bold text-white bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl cursor-pointer shadow-xs transition-colors"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>Pass</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  AppSounds.tap();
-                  void onSignOut();
-                }}
-                aria-label="Sign out"
-                className="inline-flex items-center gap-1 h-9 px-2.5 text-xs font-bold text-[var(--kk-brand)] bg-white hover:bg-slate-100 rounded-xl cursor-pointer shadow-xs"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Logout</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => {
+                AppSounds.tap();
+                void onSignOut();
+              }}
+              aria-label="Sign out"
+              className="inline-flex items-center gap-1 h-9 px-2.5 text-xs font-bold text-[var(--kk-brand)] bg-white hover:bg-slate-100 rounded-xl cursor-pointer shadow-xs"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Logout</span>
+            </button>
           )}
         </div>
         </div>
@@ -4413,294 +4352,6 @@ export function SellerPortalApp({
           billData={previewModal.billData}
           onClose={() => setPreviewModal((prev) => ({ ...prev, isOpen: false }))}
         />
-      )}
-
-      {changePassOpen && !adminPreviewMode && party && (
-        <div
-          onClick={() => {
-            if (!changePassSaving) setChangePassOpen(false);
-          }}
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-0 pt-[env(safe-area-inset-top)] sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="self-change-pass-title"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white dark:bg-[#0B1528] rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-teal-400/25 shadow-2xl overflow-hidden flex flex-col max-h-[90%]"
-          >
-            <div className="kk-brand-gradient text-white px-5 py-4 flex items-center justify-between gap-3 shrink-0">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-9 h-9 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
-                  <KeyRound className="w-4 h-4 text-white" />
-                </span>
-                <div className="min-w-0">
-                  <h2 id="self-change-pass-title" className="text-sm font-black tracking-tight truncate">
-                    Change Password
-                  </h2>
-                  <p className="text-[11px] text-indigo-100 font-medium truncate">
-                    {party.name} · {isSubSeller ? 'Sub-Master / Seller' : isMasterSeller ? 'Master' : 'Seller'}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={changePassSaving}
-                onClick={() => {
-                  AppSounds.tap();
-                  setChangePassOpen(false);
-                }}
-                aria-label="Close Change Password modal"
-                className="p-2 rounded-xl hover:bg-white/15 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-y-auto space-y-4">
-              {changePassSuccess ? (
-                <div className="space-y-4">
-                  <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-500/40 p-4 space-y-2.5">
-                    <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 text-sm font-black">
-                      <Check className="w-4 h-4 shrink-0" />
-                      <span>Password Successfully Changed!</span>
-                    </div>
-                    <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 leading-relaxed">
-                      Aapka naya password save ho gaya hai aur Admin ke paas bhi live update ho gaya hai. Agli baar login ke liye yeh naya password use karein:
-                    </p>
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <div className="rounded-xl bg-white dark:bg-[#091326] border border-emerald-200 dark:border-emerald-500/30 px-3 py-2">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                          Login ID
-                        </div>
-                        <div className="text-sm font-black font-mono-tabular text-slate-950 dark:text-white select-all">
-                          {changePassSuccess.loginId}
-                        </div>
-                      </div>
-                      <div className="rounded-xl bg-white dark:bg-[#091326] border border-emerald-200 dark:border-emerald-500/30 px-3 py-2">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                          New Password
-                        </div>
-                        <div className="text-sm font-black font-mono-tabular text-emerald-700 dark:text-emerald-300 select-all">
-                          {changePassSuccess.loginPassword}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      AppSounds.tap();
-                      setChangePassOpen(false);
-                    }}
-                    className="w-full py-2.5 px-4 rounded-xl kk-brand-gradient text-white text-sm font-extrabold shadow-sm cursor-pointer"
-                  >
-                    Done
-                  </button>
-                </div>
-              ) : (
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (changePassSaving) return;
-                    setChangePassError('');
-                    const nextPass = newPassInput.trim();
-                    const confirmPass = confirmPassInput.trim();
-                    if (hasExistingPassword && !currentPassInput.trim()) {
-                      setChangePassError('Apna purana (current) password daalein.');
-                      return;
-                    }
-                    if (nextPass.length < 4 || nextPass.length > 32) {
-                      setChangePassError('Naya password kam se kam 4 aur max 32 characters ka hona chahiye.');
-                      return;
-                    }
-                    if (nextPass !== confirmPass) {
-                      setChangePassError('New Password aur Confirm Password match nahi kar rahe hain.');
-                      return;
-                    }
-                    setChangePassSaving(true);
-                    try {
-                      selfPasswordRotatedAtRef.current = Date.now();
-                      const updated = await changeOwnPartyPasswordCloud(
-                        uid,
-                        party,
-                        currentPassInput,
-                        nextPass
-                      );
-                      setParty((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              accessKey: updated.accessKey,
-                              assignedUid: uid,
-                            }
-                          : prev
-                      );
-                      setOwnLoginId(updated.loginId);
-                      setHasExistingPassword(true);
-                      setChangePassSuccess({
-                        loginId: updated.loginId,
-                        loginPassword: updated.loginPassword,
-                      });
-                      AppSounds.success();
-                    } catch (err) {
-                      selfPasswordRotatedAtRef.current = 0;
-                      const msg =
-                        err instanceof Error
-                          ? err.message
-                          : 'Password change nahi ho paya. Dubara try karein.';
-                      setChangePassError(msg);
-                      AppSounds.warning();
-                    } finally {
-                      setChangePassSaving(false);
-                    }
-                  }}
-                  className="space-y-3.5"
-                >
-                  <div className="rounded-xl bg-slate-50 dark:bg-[#091326] border border-slate-200 dark:border-slate-700/80 px-3.5 py-2.5 flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                        Your Login ID
-                      </div>
-                      <div className="text-sm font-black font-mono-tabular text-slate-950 dark:text-white">
-                        {changePassLoadingInfo ? 'Loading...' : ownLoginId || party.name}
-                      </div>
-                    </div>
-                    <span className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
-                      Fixed ID
-                    </span>
-                  </div>
-
-                  {changePassError && (
-                    <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 text-xs font-bold text-rose-800 dark:text-rose-200">
-                      {changePassError}
-                    </div>
-                  )}
-
-                  {hasExistingPassword && (
-                    <div className="space-y-1">
-                      <label
-                        htmlFor="self-current-password"
-                        className="block text-xs font-extrabold text-slate-700 dark:text-slate-200"
-                      >
-                        Current Password (Purana Password)
-                      </label>
-                      <div className="relative">
-                        <input
-                          id="self-current-password"
-                          type={showCurrentPass ? 'text' : 'password'}
-                          value={currentPassInput}
-                          onChange={(e) => setCurrentPassInput(e.target.value)}
-                          placeholder="Purana password daalein"
-                          autoComplete="current-password"
-                          required
-                          maxLength={32}
-                          className="w-full pl-3.5 pr-10 py-2.5 text-sm font-bold font-mono-tabular bg-slate-50 dark:bg-[#091326] text-slate-950 dark:text-white border border-slate-300 dark:border-slate-600 rounded-xl outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowCurrentPass((v) => !v)}
-                          aria-label={showCurrentPass ? 'Hide current password' : 'Show current password'}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
-                        >
-                          {showCurrentPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="self-new-password"
-                      className="block text-xs font-extrabold text-slate-700 dark:text-slate-200"
-                    >
-                      New Password (Naya Password)
-                    </label>
-                    <div className="relative">
-                      <input
-                        id="self-new-password"
-                        type={showNewPass ? 'text' : 'password'}
-                        value={newPassInput}
-                        onChange={(e) => setNewPassInput(e.target.value)}
-                        placeholder="Min 4 digits / characters"
-                        autoComplete="new-password"
-                        required
-                        minLength={4}
-                        maxLength={32}
-                        className="w-full pl-3.5 pr-10 py-2.5 text-sm font-bold font-mono-tabular bg-slate-50 dark:bg-[#091326] text-slate-950 dark:text-white border border-slate-300 dark:border-slate-600 rounded-xl outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowNewPass((v) => !v)}
-                        aria-label={showNewPass ? 'Hide new password' : 'Show new password'}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
-                      >
-                        {showNewPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="self-confirm-password"
-                      className="block text-xs font-extrabold text-slate-700 dark:text-slate-200"
-                    >
-                      Confirm New Password (Dubara Daalein)
-                    </label>
-                    <input
-                      id="self-confirm-password"
-                      type={showNewPass ? 'text' : 'password'}
-                      value={confirmPassInput}
-                      onChange={(e) => setConfirmPassInput(e.target.value)}
-                      placeholder="Naya password confirm karein"
-                      autoComplete="new-password"
-                      required
-                      minLength={4}
-                      maxLength={32}
-                      className="w-full px-3.5 py-2.5 text-sm font-bold font-mono-tabular bg-slate-50 dark:bg-[#091326] text-slate-950 dark:text-white border border-slate-300 dark:border-slate-600 rounded-xl outline-none focus:border-[var(--kk-brand)] dark:focus:border-teal-400"
-                    />
-                  </div>
-
-                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Note: Naya password turant activate hoga aur Main Admin ke login panel me bhi update ho jayega.
-                  </p>
-
-                  <div className="flex items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      disabled={changePassSaving}
-                      onClick={() => {
-                        AppSounds.tap();
-                        setChangePassOpen(false);
-                      }}
-                      className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-extrabold cursor-pointer disabled:opacity-50"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={changePassSaving || changePassLoadingInfo}
-                      className="flex-1 py-2.5 px-4 rounded-xl kk-brand-gradient text-white text-xs font-extrabold shadow-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-                    >
-                      {changePassSaving ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Updating Password...</span>
-                        </>
-                      ) : (
-                        <>
-                          <KeyRound className="w-3.5 h-3.5" />
-                          <span>Save New Password</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

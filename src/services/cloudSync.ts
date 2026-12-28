@@ -2248,165 +2248,6 @@ export async function updatePartyLoginCredentials(
 }
 
 /**
- * Ultra-low-read single-doc fetch of a party's private credentials (1 read).
- * Allowed for Admin, owning Parent Master, or the active party themselves.
- */
-export async function fetchSinglePartyPrivateOnce(
-  agencyId: string,
-  partyId: string
-): Promise<CloudPartyPrivateDoc | null> {
-  if (!agencyId || !partyId || isFirestoreQuotaCooldownActive()) return null;
-  try {
-    const snap = await withNetworkTimeout(
-      getDocLite(docLite(dbLite, 'agencies', agencyId, 'partyPrivate', partyId)),
-      10000
-    );
-    recordFirestoreReadUnits(snap.exists() ? 600 : 512, 1, 'agency');
-    if (!snap.exists()) return null;
-    return snap.data() as CloudPartyPrivateDoc;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Self-service atomic password rotation for an active Master or Sub-Master/Client.
- * Keeps Login ID unchanged, verifies current password, updates partyInvites + parties +
- * partyPrivate + own member doc atomically so the updated password is immediately visible
- * to Main Admin (and Parent Master) while keeping the current phone smoothly logged in.
- */
-export async function changeOwnPartyPasswordCloud(
-  actorUid: string,
-  party: CloudPartyDoc,
-  rawCurrentPassword: string,
-  rawNewPassword: string
-): Promise<{ loginId: string; loginPassword: string; accessKey: string }> {
-  const activeActorUid = auth.currentUser?.uid || actorUid;
-  if (!activeActorUid) {
-    throw new Error('Session expire ho gaya hai. Dubara login karein.');
-  }
-  if (party.role !== 'master' && party.role !== 'client') {
-    throw new Error('Sirf Master aur Sub-Master/Client apna password yahan se badal sakte hain.');
-  }
-  if (party.active === false) {
-    throw new Error('Aapka account abhi paused hai. Admin se sampark karein.');
-  }
-
-  const currentPassword = rawCurrentPassword.trim();
-  const newPassword = rawNewPassword.trim();
-  if (newPassword.length < 4 || newPassword.length > 32) {
-    throw new Error('Naya password kam se kam 4 aur max 32 characters ka hona chahiye.');
-  }
-
-  const agencyId = party.agencyId || AGENCY_ID;
-  const ownPrivate = await fetchSinglePartyPrivateOnce(agencyId, party.partyId);
-  if (!ownPrivate) {
-    throw new Error(
-      'Aapka credential record nahi mila. Admin ko IDs modal me "Sync IDs" dabane bolein.'
-    );
-  }
-
-  const loginId = normalizeLoginId(ownPrivate.loginId || '');
-  if (loginId.length < 2 || loginId.length > 32) {
-    throw new Error(
-      'Aapka Login ID set nahi hai. Admin ko IDs modal me "Sync IDs" dabane bolein.'
-    );
-  }
-
-  const storedCurrentPass = (ownPrivate.loginPassword || '').trim();
-  if (storedCurrentPass) {
-    if (!currentPassword) {
-      throw new Error('Apna purana (current) password daalein.');
-    }
-    if (currentPassword !== storedCurrentPass) {
-      throw new Error('Purana password galat hai! Sahi current password daal kar try karein.');
-    }
-    if (newPassword === storedCurrentPass) {
-      throw new Error('Naya password purane password se alag hona chahiye.');
-    }
-  }
-
-  const newKey = await computeCredentialAccessKey(loginId, newPassword);
-  if (newKey === party.accessKey) {
-    throw new Error('Naya password purane password se alag hona chahiye.');
-  }
-
-  // Prevent collision with any existing invite doc
-  const existingNewInvite = await lookupPartyInvite(newKey);
-  if (existingNewInvite) {
-    throw new Error(
-      'Yeh password kisi aur account me match kar raha hai. Thoda alag password rakhein.'
-    );
-  }
-
-  // Verify old invite doc still exists before queueing its atomic deletion
-  const existingOldInvite =
-    party.accessKey && party.accessKey !== newKey
-      ? await lookupPartyInvite(party.accessKey)
-      : null;
-
-  const path = `agencies/${agencyId}/parties/${party.partyId}`;
-  const batch = writeBatchLite(dbLite);
-
-  // 1. Create new secret credential lookup doc
-  batch.set(docLite(dbLite, 'partyInvites', newKey), {
-    accessKey: newKey,
-    agencyId,
-    partyId: party.partyId,
-    partyName: party.name,
-    role: party.role,
-    parentMasterId: party.parentMasterId || '',
-    parentMasterUid: party.parentMasterUid || '',
-    ownerUid: party.ownerUid,
-    createdByUid: activeActorUid,
-    active: true,
-    createdAt: serverTimestampLite(),
-    updatedAt: serverTimestampLite(),
-  });
-
-  // 2. Atomically rotate active accessKey on party doc (keeps current phone bound)
-  batch.update(docLite(dbLite, 'agencies', agencyId, 'parties', party.partyId), {
-    accessKey: newKey,
-    assignedUid: activeActorUid,
-    updatedAt: serverTimestampLite(),
-  });
-
-  // 3. Atomically save new visible loginPassword in partyPrivate so Main Admin & Parent Master see it live
-  batch.update(docLite(dbLite, 'agencies', agencyId, 'partyPrivate', party.partyId), {
-    loginPassword: newPassword,
-    updatedAt: serverTimestampLite(),
-  });
-
-  // 4. Atomically sync current phone's member doc accessKey so session stays active uninterrupted
-  batch.update(docLite(dbLite, 'agencies', agencyId, 'members', activeActorUid), {
-    accessKey: newKey,
-    updatedAt: serverTimestampLite(),
-  });
-
-  // 5. Atomically remove old credential invite so old password stops working immediately
-  if (
-    existingOldInvite &&
-    existingOldInvite.partyId === party.partyId &&
-    party.accessKey &&
-    party.accessKey !== newKey
-  ) {
-    batch.delete(docLite(dbLite, 'partyInvites', party.accessKey));
-  }
-
-  try {
-    await withNetworkTimeout(
-      batch.commit(),
-      15000,
-      'NETWORK_TIMEOUT: Password change save timeout ho gaya. Internet check karke dubara try karein.'
-    );
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
-
-  return { loginId, loginPassword: newPassword, accessKey: newKey };
-}
-
-/**
  * Reset a Seller's Password (unbinds old phone and generates a brand-new 6-digit Password, keeping easy Login ID).
  */
 export async function resetSellerAccessKey(
@@ -4591,7 +4432,6 @@ export function subscribeMasterSubChain(
     }
   };
 
-  const prevDirectAccessKeys = new Map<string, string>();
   const trackDirectPartiesSync = createSnapshotReadTracker();
   const unsubDirectParties = onSnapshot(
     query(
@@ -4611,39 +4451,12 @@ export function subscribeMasterSubChain(
           );
         }
       }
-      const rotatedSubIds: string[] = [];
       directPartyMap.clear();
       snap.docs.forEach((d) => {
         const p = d.data() as CloudPartyDoc;
-        const prevKey = prevDirectAccessKeys.get(p.partyId);
-        if (prevKey && p.accessKey && prevKey !== p.accessKey) {
-          rotatedSubIds.push(p.partyId);
-        }
-        if (p.accessKey) {
-          prevDirectAccessKeys.set(p.partyId, p.accessKey);
-        }
         directPartyMap.set(p.partyId, p);
       });
       emitParties();
-      // If a Sub-Master rotated their own password, pull ONLY their updated partyPrivate doc (1 read)
-      if (rotatedSubIds.length > 0 && !cancelled) {
-        void Promise.all(
-          rotatedSubIds.map(async (pid) => {
-            const freshPriv = await fetchSinglePartyPrivateOnce(agencyId, pid);
-            if (freshPriv && !cancelled) {
-              privMap.set(pid, freshPriv);
-            }
-          })
-        ).then(() => {
-          if (cancelled) return;
-          emitPrivates();
-          try {
-            window.localStorage.setItem(privCacheKey, JSON.stringify(Array.from(privMap.values())));
-          } catch {
-            // Ignore storage quota errors
-          }
-        });
-      }
     },
     (err) => {
       handleFirestoreError(err, OperationType.LIST, `agencies/${agencyId}/parties`);

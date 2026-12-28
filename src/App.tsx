@@ -63,7 +63,6 @@ import {
   fetchAgentAccountOnce,
   fetchPublicAnnouncementCached,
   fetchSellerPartyDocOnce,
-  fetchSinglePartyPrivateOnce,
   generateEasyLoginId,
   generateEasyPassword,
   getFirestoreTimestampMs,
@@ -2180,20 +2179,9 @@ export default function App() {
       }
     }, 3500);
 
-    const prevAdminPartyAccessKeys = new Map<string, string>();
     const unsubParties = subscribeAdminParties(
       ownerUid,
       (parties) => {
-        const rotatedParties: Array<{ agencyId: string; partyId: string }> = [];
-        for (const p of parties) {
-          const prevKey = prevAdminPartyAccessKeys.get(p.partyId);
-          if (prevKey && p.accessKey && prevKey !== p.accessKey) {
-            rotatedParties.push({ agencyId: p.agencyId || AGENCY_ID, partyId: p.partyId });
-          }
-          if (p.accessKey) {
-            prevAdminPartyAccessKeys.set(p.partyId, p.accessKey);
-          }
-        }
         cloudPartiesRef.current = parties;
         setCloudParties(parties);
         setActiveCloudAudienceCount(
@@ -2208,30 +2196,6 @@ export default function App() {
         );
         if (hasUnknownParty) {
           void loadPrivatesOnce(false);
-        } else if (rotatedParties.length > 0) {
-          // If a Master or Sub-Master changed their own password, fetch ONLY that 1 updated partyPrivate doc live
-          void Promise.all(
-            rotatedParties.map((rp) => fetchSinglePartyPrivateOnce(rp.agencyId, rp.partyId))
-          ).then((freshDocs) => {
-            if (cancelled) return;
-            const validFresh = freshDocs.filter((d): d is CloudPartyPrivateDoc => Boolean(d?.partyId));
-            if (validFresh.length === 0) return;
-            const merged = new Map<string, CloudPartyPrivateDoc>();
-            for (const existing of cloudPrivatesRef.current) {
-              merged.set(existing.partyId, existing);
-            }
-            for (const fresh of validFresh) {
-              merged.set(fresh.partyId, fresh);
-            }
-            const nextList = Array.from(merged.values());
-            cloudPrivatesRef.current = nextList;
-            setCloudPrivates(nextList);
-            try {
-              window.localStorage.setItem(privCacheKey, JSON.stringify(nextList));
-            } catch {
-              // Ignore storage quota errors
-            }
-          });
         }
         gotParties = true;
         markHydrated();
@@ -2691,7 +2655,7 @@ export default function App() {
   // Refresh partyPrivate cache on demand when Admin opens the Seller IDs manager modal
   useEffect(() => {
     if (!sellerIdsOpen || adminSubKind !== 'admin') return;
-    if (Date.now() - privatesFetchedAtRef.current > 15_000) {
+    if (Date.now() - privatesFetchedAtRef.current > 2 * 60_000) {
       void refreshAdminPrivatesRef.current?.(true);
     }
   }, [sellerIdsOpen, adminSubKind]);

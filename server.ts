@@ -1078,10 +1078,7 @@ app.post('/api/relay/admin/sync-registry', async (req: Request, res: Response) =
           type: 'relay:party-paused',
           reason: 'Admin ne aapka Seller ID pause kar diya hai.',
         });
-      } else if (
-        accessKeyChanged &&
-        (!incomingAssignedUid || (prev?.assignedUid && incomingAssignedUid !== prev.assignedUid))
-      ) {
+      } else if (accessKeyChanged) {
         broadcastToParty(agencyId, partyId, {
           type: 'relay:party-paused',
           reason: 'Admin ne aapka ID/Password ya Link reset kar diya hai. Naye ID/Link se login karein.',
