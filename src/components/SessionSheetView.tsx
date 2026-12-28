@@ -503,7 +503,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
         style={readOnlyCellDragStyle}
         className={`relative p-0 sm:px-1 sm:py-1 border-r border-slate-200/70 dark:border-slate-700/55 ${readOnlyCellDragClass}`}
       >
-        <div className="ios-compact-wrap">
+        <div className="ios-compact-wrap-lg">
           <FastCellInput
             disabled={readOnly}
             debounceMs={commitDelayMs}
@@ -534,7 +534,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
               }
             }}
             onPaste={(e) => onSmartPaste(e, row.id)}
-            className={`ios-compact-input w-full px-0 sm:px-1 py-1.5 sm:py-2 text-center text-xs sm:text-sm font-bold font-mono-tabular uppercase text-slate-800 dark:text-teal-200 placeholder:text-slate-300 dark:placeholder:text-slate-600 bg-transparent focus:bg-blue-50/70 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90 ${readOnlyInputBlockClass}`}
+            className={`ios-compact-input-lg w-full px-0 sm:px-1 py-1.5 sm:py-2 text-center text-[15px] sm:text-base font-bold font-mono-tabular uppercase text-slate-800 dark:text-teal-200 placeholder:text-slate-300 dark:placeholder:text-slate-600 bg-transparent focus:bg-blue-50/70 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90 ${readOnlyInputBlockClass}`}
           />
         </div>
       </td>
@@ -548,7 +548,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
         style={readOnlyCellDragStyle}
         className={`relative p-0 sm:px-1 sm:py-1 border-r border-slate-200/70 dark:border-slate-700/55 ${readOnlyCellDragClass}`}
       >
-        <div className="ios-compact-wrap">
+        <div className="ios-compact-wrap-lg">
           <FastCellInput
             disabled={readOnly}
             debounceMs={commitDelayMs}
@@ -577,7 +577,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
                 onFocusField(`input[data-row-field="table-end-${row.id}"]`);
               }
             }}
-            className={`ios-compact-input w-full px-0.5 sm:px-1 py-1.5 sm:py-2 text-center text-xs sm:text-sm font-bold font-mono-tabular text-slate-900 dark:text-white placeholder:text-slate-300 dark:placeholder:text-slate-600 bg-transparent focus:bg-slate-50 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90 ${readOnlyInputBlockClass}`}
+            className={`ios-compact-input-lg w-full px-0.5 sm:px-1 py-1.5 sm:py-2 text-center text-[15px] sm:text-base font-bold font-mono-tabular text-slate-900 dark:text-white placeholder:text-slate-300 dark:placeholder:text-slate-600 bg-transparent focus:bg-slate-50 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90 ${readOnlyInputBlockClass}`}
           />
         </div>
       </td>
@@ -591,7 +591,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
         style={readOnlyCellDragStyle}
         className={`relative p-0 sm:px-1 sm:py-1 border-r border-slate-200/70 dark:border-slate-700/55 ${readOnlyCellDragClass}`}
       >
-        <div className="ios-compact-wrap">
+        <div className="ios-compact-wrap-lg">
           <FastCellInput
             disabled={readOnly}
             debounceMs={commitDelayMs}
@@ -616,7 +616,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
                 onFocusField(`input[data-row-field="table-start-${nextVisibleRowId}"]`);
               }
             }}
-            className={`ios-compact-input w-full px-0.5 sm:px-1 py-1.5 sm:py-2 text-center text-xs sm:text-sm font-bold font-mono-tabular text-slate-900 dark:text-slate-100 placeholder:text-slate-300 dark:placeholder:text-slate-500 bg-transparent focus:bg-slate-50 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90 ${readOnlyInputBlockClass}`}
+            className={`ios-compact-input-lg w-full px-0.5 sm:px-1 py-1.5 sm:py-2 text-center text-[15px] sm:text-base font-bold font-mono-tabular text-slate-900 dark:text-slate-100 placeholder:text-slate-300 dark:placeholder:text-slate-500 bg-transparent focus:bg-slate-50 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90 ${readOnlyInputBlockClass}`}
           />
         </div>
       </td>
@@ -4663,22 +4663,22 @@ export const SessionSheetView = memo(function SessionSheetView({
                       <th className="hidden sm:table-cell sm:w-[5.5%] px-1 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Time
                       </th>
-                      <th className="w-[19%] sm:w-[17.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[17.5%] sm:w-[16.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Name
                       </th>
-                      <th className="w-[9.5%] sm:w-[9.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[12%] sm:w-[12%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Item
                       </th>
-                      <th className="w-[14%] sm:w-[14%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[18.5%] sm:w-[17.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Start
                       </th>
-                      <th className="w-[11.5%] sm:w-[12.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[15.5%] sm:w-[15.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         End
                       </th>
-                      <th className="w-[12%] sm:w-[11%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[10.5%] sm:w-[10.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Qty
                       </th>
-                      <th className="w-[28.5%] sm:w-[26%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center whitespace-nowrap">
+                      <th className="w-[20.5%] sm:w-[18.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center text-[9.5px] sm:text-xs tracking-[0.01em] sm:tracking-[0.03em] whitespace-nowrap">
                         Limit Status
                       </th>
                     </tr>

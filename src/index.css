@@ -59,7 +59,9 @@
 
   /* Hide Chrome/Android native datalist arrow inside compact sheet cells so ITEM (M5/M10/M20) never clips */
   input.ios-compact-input::-webkit-calendar-picker-indicator,
-  input.ios-compact-input::-webkit-list-button {
+  input.ios-compact-input::-webkit-list-button,
+  input.ios-compact-input-lg::-webkit-calendar-picker-indicator,
+  input.ios-compact-input-lg::-webkit-list-button {
     display: none !important;
     opacity: 0 !important;
     width: 0 !important;
@@ -71,9 +73,9 @@
 
   /* Prevent iOS Safari / WebView auto-zoom on ANY input, select, or textarea focus */
   @media (max-width: 639px) {
-    input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.ios-compact-input):not(.ios-compact-input-md):not(.ios-compact-input-bill),
-    select:not(.ios-compact-input):not(.ios-compact-input-md):not(.ios-compact-input-bill),
-    textarea:not(.ios-compact-input):not(.ios-compact-input-md):not(.ios-compact-input-bill) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.ios-compact-input):not(.ios-compact-input-lg):not(.ios-compact-input-md):not(.ios-compact-input-bill),
+    select:not(.ios-compact-input):not(.ios-compact-input-lg):not(.ios-compact-input-md):not(.ios-compact-input-bill),
+    textarea:not(.ios-compact-input):not(.ios-compact-input-lg):not(.ios-compact-input-md):not(.ios-compact-input-bill) {
       font-size: 16px !important;
     }
 
@@ -93,6 +95,28 @@
       font-size: 16px !important;
       line-height: 1.3 !important;
       transform: scale(0.76);
+      transform-origin: top left;
+      -webkit-user-select: text;
+      user-select: text;
+      -webkit-tap-highlight-color: rgba(37, 99, 235, 0.12);
+    }
+
+    .ios-compact-wrap-lg {
+      position: relative;
+      width: 100%;
+      height: 38px;
+      overflow: hidden;
+    }
+
+    .ios-compact-input-lg {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 108.7% !important;
+      height: 41.5px !important;
+      font-size: 16px !important;
+      line-height: 1.25 !important;
+      transform: scale(0.92);
       transform-origin: top left;
       -webkit-user-select: text;
       user-select: text;
