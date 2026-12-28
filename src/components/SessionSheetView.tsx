@@ -4789,28 +4789,28 @@ export const SessionSheetView = memo(function SessionSheetView({
                       );
                     })()}
                   </td>
-                  <td className="py-2 text-center font-extrabold whitespace-nowrap">
+                  <td className="py-2 px-0.5 text-center font-extrabold">
                     {computation.overLimitTotal > 0 ? (
                       <div className="flex flex-col items-center leading-tight gap-0.5">
-                        <span className="text-slate-950 dark:text-rose-200">
+                        <span className="text-[10.5px] sm:text-xs text-slate-950 dark:text-rose-200 whitespace-nowrap">
                           Total {computation.overLimitTotal}
                         </span>
                         {incrementalLimit.hasSentHistory && incrementalLimit.alreadySentTotal > 0 && (
-                          <span className="text-[9.5px] font-bold font-mono-tabular">
+                          <div className="flex flex-col sm:flex-row sm:items-center sm:gap-1 text-[9.5px] font-bold font-mono-tabular text-emerald-700 dark:text-emerald-300 leading-tight">
                             {incrementalLimit.newTotal > 0 ? (
-                              <span className="text-emerald-700 dark:text-emerald-300">
-                                New {incrementalLimit.newTotal} · Sent {incrementalLimit.alreadySentTotal}
-                              </span>
+                              <>
+                                <span className="whitespace-nowrap">New {incrementalLimit.newTotal}</span>
+                                <span className="hidden sm:inline">·</span>
+                                <span className="whitespace-nowrap">Sent {incrementalLimit.alreadySentTotal}</span>
+                              </>
                             ) : (
-                              <span className="text-emerald-700 dark:text-emerald-300">
-                                ✓ All Sent
-                              </span>
+                              <span className="whitespace-nowrap">✓ All Sent</span>
                             )}
-                          </span>
+                          </div>
                         )}
                       </div>
                     ) : (
-                      <span className="text-emerald-700 dark:text-emerald-300">
+                      <span className="text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
                         {filledRowCount} {filledRowCount === 1 ? 'row' : 'rows'}
                       </span>
                     )}
@@ -4827,22 +4827,22 @@ export const SessionSheetView = memo(function SessionSheetView({
                     <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5 text-center font-semibold text-slate-400 dark:text-slate-500">
                       {incrementalLimit.newTotal > 0 ? incrementalLimit.newTotal : 0}
                     </td>
-                    <td className="py-1.5 px-1 text-center whitespace-nowrap">
-                      <div className="inline-flex items-center justify-center gap-1.5">
+                    <td className="py-1.5 px-0.5 sm:px-1 text-center">
+                      <div className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5">
                         {incrementalLimit.newTotal > 0 && incrementalLimit.waUrl ? (
                           <a
                             href={incrementalLimit.waUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             onClick={handleDispatchLimitClick}
-                            className="font-bold text-blue-600 dark:text-teal-300 underline hover:text-blue-800 dark:hover:text-teal-200 cursor-pointer"
+                            className="text-[10px] sm:text-xs leading-tight font-bold text-blue-600 dark:text-teal-300 underline hover:text-blue-800 dark:hover:text-teal-200 cursor-pointer whitespace-nowrap"
                           >
                             {incrementalLimit.hasSentHistory
                               ? `Send new (${incrementalLimit.newTotal})`
                               : 'Send limit'}
                           </a>
                         ) : (
-                          <span className="font-extrabold text-emerald-700 dark:text-emerald-300">
+                          <span className="text-[10px] sm:text-xs leading-tight font-extrabold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
                             ✓ Sent ({incrementalLimit.alreadySentTotal})
                           </span>
                         )}
@@ -4851,7 +4851,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                             type="button"
                             onClick={handleResetSentLimit}
                             title="Reset sent history to send full limit again"
-                            className="px-1.5 py-0.5 text-[9.5px] font-bold rounded-md bg-slate-200/90 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer"
+                            className="px-1.5 py-0.5 text-[9.5px] font-bold rounded-md bg-slate-200/90 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap"
                           >
                             Reset
                           </button>
