@@ -733,6 +733,18 @@ service cloud.firestore {
             incoming().parentMasterUid == request.auth.uid &&
             incoming().parentMasterId == getMemberDoc(incoming().agencyId).partyId &&
             incoming().ownerUid == get(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.ownerUid
+          ) ||
+          (
+            // Self-password rotation: active Master/Sub-Master/Client creating their own new credential invite atomically
+            isPartyLinkMember(incoming().agencyId, incoming().partyId) &&
+            (incoming().role == 'client' || incoming().role == 'master') &&
+            incoming().active == true &&
+            incoming().role == get(/databases/$(database)/documents/agencies/$(incoming().agencyId)/parties/$(incoming().partyId)).data.role &&
+            incoming().partyName == get(/databases/$(database)/documents/agencies/$(incoming().agencyId)/parties/$(incoming().partyId)).data.name &&
+            incoming().parentMasterId == get(/databases/$(database)/documents/agencies/$(incoming().agencyId)/parties/$(incoming().partyId)).data.parentMasterId &&
+            incoming().parentMasterUid == get(/databases/$(database)/documents/agencies/$(incoming().agencyId)/parties/$(incoming().partyId)).data.parentMasterUid &&
+            incoming().ownerUid == get(/databases/$(database)/documents/agencies/$(incoming().agencyId)/parties/$(incoming().partyId)).data.ownerUid &&
+            getAfter(/databases/$(database)/documents/agencies/$(incoming().agencyId)/parties/$(incoming().partyId)).data.accessKey == accessKey
           )
         );
       allow update: if isSignedIn() && isValidAccessKey(accessKey) &&
@@ -768,6 +780,13 @@ service cloud.firestore {
             existing().parentMasterUid == request.auth.uid ||
             existing().parentMasterId == getMemberDoc(existing().agencyId).partyId
           )
+        ) ||
+        (
+          // Self-password rotation cleanup: delete own old invite only when atomically replaced by a new valid invite
+          isPartyLinkMember(existing().agencyId, existing().partyId) &&
+          (existing().role == 'client' || existing().role == 'master') &&
+          getAfter(/databases/$(database)/documents/agencies/$(existing().agencyId)/parties/$(existing().partyId)).data.accessKey != accessKey &&
+          existsAfter(/databases/$(database)/documents/partyInvites/$(getAfter(/databases/$(database)/documents/agencies/$(existing().agencyId)/parties/$(existing().partyId)).data.accessKey))
         )
       );
     }
@@ -956,6 +975,20 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'partyId', 'role', 'parentMasterId', 'accessKey', 'active', 'updatedAt'
               ])
+            ) ||
+            (
+              // Self-password rotation: update own active member accessKey atomically with party & new invite
+              memberUid == request.auth.uid &&
+              existing().active == true &&
+              incoming().active == true &&
+              (existing().role == 'client' || existing().role == 'master') &&
+              incoming().partyId == existing().partyId &&
+              incoming().role == existing().role &&
+              incoming().parentMasterId == existing().parentMasterId &&
+              isPartyLinkMember(agencyId, existing().partyId) &&
+              getAfter(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(existing().partyId)).data.accessKey == incoming().accessKey &&
+              existsAfter(/databases/$(database)/documents/partyInvites/$(incoming().accessKey)) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['accessKey', 'updatedAt'])
             )
           );
         allow delete: if isSignedIn() && isValidId(agencyId) && isValidId(memberUid) && (
@@ -1095,6 +1128,19 @@ service cloud.firestore {
               )
             ) ||
             (
+              // Action 4b: Active Master/Sub-Master/Client rotating their own password (accessKey + own assignedUid only, atomic with partyInvites)
+              existing().active == true &&
+              (existing().role == 'client' || existing().role == 'master') &&
+              isPartyLinkMember(agencyId, partyId) &&
+              incoming().assignedUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['accessKey', 'assignedUid', 'updatedAt']) &&
+              existsAfter(/databases/$(database)/documents/partyInvites/$(incoming().accessKey)) &&
+              getAfter(/databases/$(database)/documents/partyInvites/$(incoming().accessKey)).data.agencyId == agencyId &&
+              getAfter(/databases/$(database)/documents/partyInvites/$(incoming().accessKey)).data.partyId == partyId &&
+              getAfter(/databases/$(database)/documents/partyInvites/$(incoming().accessKey)).data.role == existing().role &&
+              getAfter(/databases/$(database)/documents/partyInvites/$(incoming().accessKey)).data.active == true
+            ) ||
+            (
               // Action 5: Co-Admin fallback
               isAgencyAdmin(agencyId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1123,6 +1169,7 @@ service cloud.firestore {
       match /partyPrivate/{partyId} {
         allow get: if isSignedIn() && isValidId(agencyId) && isValidId(partyId) && (
           isAgencyAdmin(agencyId) ||
+          isPartyLinkMember(agencyId, partyId) ||
           (
             isActiveMasterMember(agencyId) && (
               existing().parentMasterUid == request.auth.uid ||
@@ -1183,6 +1230,16 @@ service cloud.firestore {
                 'parentMasterId', 'parentMasterUid', 'mobile', 'assignedEmail',
                 'loginId', 'loginPassword', 'updatedAt'
               ])
+            ) ||
+            (
+              // Self-password rotation: active Master/Sub-Master/Client updating ONLY their own loginPassword atomically with parties/{partyId}
+              isPartyLinkMember(agencyId, partyId) &&
+              ('loginPassword' in incoming()) &&
+              incoming().loginPassword is string &&
+              incoming().loginPassword.size() >= 4 &&
+              incoming().loginPassword.size() <= 32 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['loginPassword', 'updatedAt']) &&
+              getAfter(/databases/$(database)/documents/agencies/$(agencyId)/parties/$(partyId)).data.updatedAt == request.time
             )
           );
         allow delete: if isSignedIn() && isValidId(agencyId) && isValidId(partyId) && (
