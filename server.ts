@@ -2126,6 +2126,10 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   const initMultVal = initMultMatch ? parseInt(initMultMatch[1], 10) : 5;
   const safeInitMult = initMultVal === 5 || initMultVal === 10 || initMultVal === 15 || initMultVal === 20 ? initMultVal : 5;
   const initialPrefix = `${prefixLetter}${safeInitMult}`;
+  const batchIndex =
+    typeof body.batchIndex === 'number' && Number.isFinite(body.batchIndex)
+      ? Math.max(0, Math.floor(body.batchIndex))
+      : 0;
 
   const aiPool = getGenAiPool();
   if (aiPool.length === 0) {
@@ -2165,11 +2169,11 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   }> = [
     {
       name: 'gemini-3.5-flash-lite',
-      timeoutMs: isMulti ? 12_000 : 8_000,
+      timeoutMs: isMulti ? 9_000 : 6_000,
     },
     {
       name: 'gemini-helium',
-      timeoutMs: isMulti ? 16_000 : 10_000,
+      timeoutMs: isMulti ? 11_500 : 7_500,
       thinkingLevel: 'minimal',
     },
     {
@@ -2178,6 +2182,15 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
       thinkingLevel: 'low',
     },
   ];
+
+  const orderedFreeModels =
+    batchIndex % 2 === 1
+      ? [baseFreeModels[1], baseFreeModels[0], baseFreeModels[2]]
+      : baseFreeModels;
+  const orderedPool =
+    aiPool.length > 1
+      ? aiPool.map((_, idx) => aiPool[(idx + batchIndex) % aiPool.length])
+      : aiPool;
 
   interface CandidatePlan {
     keyIdx: number;
@@ -2192,8 +2205,8 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   const healthyCandidates: CandidatePlan[] = [];
   const cooledCandidates: Array<CandidatePlan & { until: number; reason: FreeModelCooldownEntry['reason']; retryIn?: string }> = [];
 
-  for (const modelSpec of baseFreeModels) {
-    for (const poolEntry of aiPool) {
+  for (const modelSpec of orderedFreeModels) {
+    for (const poolEntry of orderedPool) {
       const cooldownKey = `${poolEntry.keyIdx}:${modelSpec.name}`;
       const cd = ticketFreeModelCooldowns.get(cooldownKey);
       const candidate: CandidatePlan = {

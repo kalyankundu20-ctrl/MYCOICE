@@ -340,10 +340,10 @@ async function compressPhotoForAiVision(
       }
     }
 
-    // Keep final canvas <= 640px & JPEG 0.62 (~22-34KB/photo -> 3 photos = ~85KB total upload on 5G+!)
+    // Keep final canvas <= 576px & JPEG 0.58 (~15-24KB/photo -> ~120KB per batch on 5G+!)
     // Still crisp for handwritten 5-digit numbers and always 1 single Gemini Vision tile.
     const EDGE_PAD = 8;
-    const MAX_INNER_DIM = 640 - EDGE_PAD * 2;
+    const MAX_INNER_DIM = 576 - EDGE_PAD * 2;
     const outScale = Math.min(1, MAX_INNER_DIM / Math.max(safeOrigW, srcCropH));
     const outW = Math.max(1, Math.round(safeOrigW * outScale));
     const outH = Math.max(1, Math.round(srcCropH * outScale));
@@ -357,10 +357,10 @@ async function compressPhotoForAiVision(
     outCtx.fillStyle = '#ffffff';
     outCtx.fillRect(0, 0, outCanvas.width, outCanvas.height);
     outCtx.imageSmoothingEnabled = true;
-    outCtx.imageSmoothingQuality = 'high';
+    outCtx.imageSmoothingQuality = 'medium';
     outCtx.drawImage(source, 0, srcCropY, safeOrigW, srcCropH, EDGE_PAD, EDGE_PAD, outW, outH);
 
-    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.62);
+    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.58);
     const commaIdx = dataUrl.indexOf(',');
     return {
       mimeType: 'image/jpeg',
@@ -371,8 +371,11 @@ async function compressPhotoForAiVision(
   }
 }
 
-// Global semaphore so parallel batch workers never decode > 3 full-res images simultaneously on mobile Safari
-const MAX_CONCURRENT_IMAGE_DECODES = 3;
+// Global semaphore so parallel batch workers decode up to 6 images on mobile (8 desktop) without exhausting RAM
+const MAX_CONCURRENT_IMAGE_DECODES =
+  typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
+    ? 6
+    : 8;
 let activeImageDecodes = 0;
 const imageDecodeWaiters: Array<() => void> = [];
 
@@ -412,6 +415,7 @@ async function callAiExtractBatch(params: {
   prefixLetter: TicketPrefixLetter;
   initialPrefix: string;
   authContext: AiScannerAuthContext;
+  batchIndex?: number;
   token?: string;
   signal?: AbortSignal;
   tag?: string;
@@ -456,6 +460,7 @@ async function callAiExtractBatch(params: {
         accessKey: params.authContext.accessKey || '',
         prefixLetter: params.prefixLetter,
         initialPrefix: params.initialPrefix,
+        batchIndex: typeof params.batchIndex === 'number' ? params.batchIndex : 0,
         images: params.images,
       }),
       signal: reqController.signal,
@@ -658,34 +663,26 @@ async function scanPhotosWithAiVision(params: {
   onProgress?: (progress: PhotoBatchProgress) => void;
 }) {
   const totalPhotos = params.files.length;
-  // Fast parallel micro-batching tuned for instant 2-3s first rows, mobile 5G+ stability, & <=9 API calls for 50 photos:
-  // - 1-2 photos   => 1 call (1-2/call)           -> ~1.5-2.5s
-  // - 3-4 photos   => 2 parallel calls (2, 1-2)   -> ~2.5-3.5s
-  // - 5-9 photos   => 3 parallel calls (2 first!) -> first rows in ~2s, all 9 done in ~4-5s!
-  // - 10-16 photos => 4 calls (3-4/call)          -> ~5-7s
-  // - 17-25 photos => 5 calls (4-5/call)          -> ~6-8s
-  // - 26-30 photos => 6 calls (5/call)            -> ~7-9s
-  // - 31-40 photos => 7 calls (5-6/call)          -> ~8-10s
-  // - 41-50 photos => 9 calls (5-6/call)          -> ~9-11s (still < 10 RPM!)
-  const isMobile =
-    typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+  // Single-wave HTTP/2 parallel batching for instant 1-50 photo throughput (zero multi-wave waits):
+  // - 1-4 photos   => 1 call (all concurrent)
+  // - 5-10 photos  => 2 parallel calls
+  // - 11-18 photos => 3 parallel calls
+  // - 19-28 photos => 4 parallel calls
+  // - 29-36 photos => 6 parallel calls
+  // - 37-50 photos => 8 parallel calls (6-7 photos/call, split evenly across fast Free Tier models in 1 single wave!)
   const targetBatches =
-    totalPhotos <= 3
+    totalPhotos <= 4
       ? 1
-      : totalPhotos <= 6
+      : totalPhotos <= 10
         ? 2
-        : totalPhotos <= 9
+        : totalPhotos <= 18
           ? 3
-          : totalPhotos <= 16
+          : totalPhotos <= 28
             ? 4
-            : totalPhotos <= 25
-              ? 5
-              : totalPhotos <= 30
-                ? 6
-                : totalPhotos <= 40
-                  ? 7
-                  : 9;
-  const maxConcurrency = Math.min(isMobile ? (totalPhotos > 16 ? 4 : 3) : 5, targetBatches);
+            : totalPhotos <= 36
+              ? 6
+              : 8;
+  const maxConcurrency = Math.min(8, targetBatches);
 
   const batches: Array<{ batchIndex: number; startPhotoIdx: number; files: File[] }> = [];
   let cursorPhoto = 0;
@@ -860,6 +857,7 @@ async function scanPhotosWithAiVision(params: {
           prefixLetter: params.prefixLetter,
           initialPrefix: params.initialPrefix,
           authContext: params.authContext,
+          batchIndex: batchIdx,
           token,
           signal: params.signal,
           tag: `b${batchIdx}_a${attempt}`,
@@ -895,6 +893,7 @@ async function scanPhotosWithAiVision(params: {
               prefixLetter: params.prefixLetter,
               initialPrefix: params.initialPrefix,
               authContext: params.authContext,
+              batchIndex: batchIdx * 2,
               token,
               signal: params.signal,
               tag: `b${batchIdx}_L`,
@@ -904,6 +903,7 @@ async function scanPhotosWithAiVision(params: {
               prefixLetter: params.prefixLetter,
               initialPrefix: params.initialPrefix,
               authContext: params.authContext,
+              batchIndex: batchIdx * 2 + 1,
               token,
               signal: params.signal,
               tag: `b${batchIdx}_R`,
@@ -924,8 +924,8 @@ async function scanPhotosWithAiVision(params: {
             .join('\n');
         }
         const delayMs = isRateLimit
-          ? 1_800 + Math.round(Math.random() * 500)
-          : 350 + Math.round(Math.random() * 250);
+          ? 1_200 + Math.round(Math.random() * 400)
+          : 250 + Math.round(Math.random() * 150);
         await new Promise((r) => setTimeout(r, delayMs));
         if (params.signal?.aborted) throw err;
       }
@@ -934,10 +934,7 @@ async function scanPhotosWithAiVision(params: {
   };
 
   let nextBatchCursor = 0;
-  const worker = async (workerIdx: number) => {
-    if (workerIdx > 0) {
-      await new Promise((r) => setTimeout(r, workerIdx * 180));
-    }
+  const worker = async () => {
     while (nextBatchCursor < totalBatches) {
       if (params.signal?.aborted) return;
       const myIdx = nextBatchCursor++;
@@ -1002,7 +999,7 @@ async function scanPhotosWithAiVision(params: {
   };
 
   const workerCount = Math.min(maxConcurrency, totalBatches);
-  await Promise.all(Array.from({ length: workerCount }, (_, idx) => worker(idx)));
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
   const finalResult = rebuildOrderedOutput();
   return {
     rows: finalResult.rows,

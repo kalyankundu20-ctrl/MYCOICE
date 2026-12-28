@@ -505,6 +505,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   const initMultVal = initMultMatch ? parseInt(initMultMatch[1], 10) : 5;
   const safeInitMult = initMultVal === 5 || initMultVal === 10 || initMultVal === 15 || initMultVal === 20 ? initMultVal : 5;
   const initialPrefix = `${prefixLetter}${safeInitMult}`;
+  const batchIndex =
+    typeof body.batchIndex === 'number' && Number.isFinite(body.batchIndex)
+      ? Math.max(0, Math.floor(body.batchIndex))
+      : 0;
 
   const aiPool = getGenAiPool();
   if (aiPool.length === 0) {
@@ -539,9 +543,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   const hydrogenSystemInstruction = buildFastHydrogenOcrInstruction(prefixLetter, initialPrefix);
 
   // Prioritized Free Tier Gemini models only (each model has its own Free Tier RPD/RPM bucket):
-  // 1. gemini-3.5-flash-lite (fastest, omit thinking_level -> minimal is default)
-  // 2. gemini-helium (fast multimodal, thinking_level: 'minimal')
-  // 3. gemini-4-hydrogen (Free Tier fallback, thinking_level: 'low' + lean prompt + 48s budget inside 60s Vercel maxDuration)
+  // - Fast pair (gemini-3.5-flash-lite & gemini-helium) load-balanced across parallel batches via batchIndex % 2
+  //   so all 8 parallel batches run simultaneously without slamming one model's RPM limit!
+  // - gemini-4-hydrogen stays last as deep fallback (thinking_level: 'low' is much slower).
   const baseFreeModels: Array<{
     name: FreeTierGeminiModel;
     timeoutMs: number;
@@ -549,11 +553,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   }> = [
     {
       name: 'gemini-3.5-flash-lite',
-      timeoutMs: isMulti ? 12_000 : 8_000,
+      timeoutMs: isMulti ? 9_000 : 6_000,
     },
     {
       name: 'gemini-helium',
-      timeoutMs: isMulti ? 16_000 : 10_000,
+      timeoutMs: isMulti ? 11_500 : 7_500,
       thinkingLevel: 'minimal',
     },
     {
@@ -562,6 +566,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       thinkingLevel: 'low',
     },
   ];
+
+  const orderedFreeModels =
+    batchIndex % 2 === 1
+      ? [baseFreeModels[1], baseFreeModels[0], baseFreeModels[2]]
+      : baseFreeModels;
+  const orderedPool =
+    aiPool.length > 1
+      ? aiPool.map((_, idx) => aiPool[(idx + batchIndex) % aiPool.length])
+      : aiPool;
 
   interface CandidatePlan {
     keyIdx: number;
@@ -576,8 +589,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   const healthyCandidates: CandidatePlan[] = [];
   const cooledCandidates: Array<CandidatePlan & { until: number; reason: FreeModelCooldownEntry['reason']; retryIn?: string }> = [];
 
-  for (const modelSpec of baseFreeModels) {
-    for (const poolEntry of aiPool) {
+  for (const modelSpec of orderedFreeModels) {
+    for (const poolEntry of orderedPool) {
       const cooldownKey = `${poolEntry.keyIdx}:${modelSpec.name}`;
       const cd = freeModelCooldowns.get(cooldownKey);
       const candidate: CandidatePlan = {
