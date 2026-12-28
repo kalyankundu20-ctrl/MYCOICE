@@ -630,7 +630,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
         style={readOnlyCellDragStyle}
         className={`relative p-0 sm:px-1 sm:py-1 ${pastedQtyClass} ${readOnlyCellDragClass}`}
       >
-        <div className="ios-compact-wrap">
+        <div className="ios-compact-wrap-lg">
           <FastCellInput
             type="text"
             inputMode="decimal"
@@ -642,7 +642,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
             transform={qtyNumericTransform}
             onFocus={() => onCellFocus(visibleIdx, 4)}
             onCommit={(nextVal) => onUpdateRow(row.id, { qtyOverride: nextVal })}
-            className={`ios-compact-input w-full px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-center text-xs sm:text-sm font-bold font-mono-tabular text-slate-950 dark:text-cyan-200 placeholder:text-slate-400 dark:placeholder:text-slate-600 bg-transparent focus:bg-blue-50/70 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90 ${readOnlyInputBlockClass}`}
+            className={`ios-compact-input-lg w-full px-0 sm:px-1.5 py-1.5 sm:py-2 text-center text-[15px] sm:text-base font-bold font-mono-tabular text-slate-950 dark:text-cyan-200 placeholder:text-slate-400 dark:placeholder:text-slate-600 bg-transparent focus:bg-blue-50/70 dark:focus:bg-sky-500/20 rounded-md focus:outline-none disabled:opacity-90 ${readOnlyInputBlockClass}`}
           />
         </div>
       </td>
