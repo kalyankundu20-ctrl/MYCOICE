@@ -8,7 +8,6 @@ import {
   ChevronUp,
   ClipboardPaste,
   Copy,
-  Eraser,
   Pencil,
   Plus,
   Redo2,
@@ -344,7 +343,6 @@ interface VirtualSheetRowProps {
   onSmartPaste: (e: React.ClipboardEvent<HTMLInputElement>, rowId: string) => void;
   onFocusField: (selector: string) => void;
   onInspectOverLimit: (row: ComputedTicketRow) => void;
-  onRequestDeleteRow: (row: ComputedTicketRow) => void;
 }
 
 const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
@@ -374,7 +372,6 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
   onSmartPaste,
   onFocusField,
   onInspectOverLimit,
-  onRequestDeleteRow,
 }: VirtualSheetRowProps) {
   const isAutofilled = row.name.trim() === '' && row.resolvedName !== '';
   const canEditSellerCell = !readOnly || allowSellerAutofillWhenReadOnly;
@@ -652,7 +649,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
 
       <td
         title={row.limitStatus || undefined}
-        className="px-0.5 sm:px-1.5 py-1.5 sm:py-2 border-r border-slate-200/70 dark:border-slate-700/55 text-[10px] sm:text-xs font-mono-tabular text-center align-middle"
+        className="px-0.5 sm:px-1.5 py-1.5 sm:py-2 text-[10px] sm:text-xs font-mono-tabular text-center align-middle"
       >
         {row.statusType === 'ok' &&
           (row.overLimitBreakdowns && row.overLimitBreakdowns.length > 0 ? (
@@ -695,20 +692,6 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
                 {line}
               </span>
             ))}
-          </button>
-        )}
-      </td>
-
-      <td className="p-0 text-center align-middle">
-        {!readOnly && (
-          <button
-            type="button"
-            onClick={() => onRequestDeleteRow(row)}
-            title="Delete row"
-            aria-label="Delete row"
-            className="w-full h-8 inline-flex items-center justify-center rounded-md text-rose-500/80 dark:text-rose-400/85 hover:text-rose-600 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
           </button>
         )}
       </td>
@@ -1353,22 +1336,6 @@ export const SessionSheetView = memo(function SessionSheetView({
     AppSounds.tap();
     setInspectedOverLimitRow(row);
   }, []);
-
-  const handleRequestDeleteSingleRow = useCallback((row: ComputedTicketRow) => {
-    if (readOnly) return;
-    const labelParts = [
-      row.resolvedName || row.name || 'Blank row',
-      row.item || '',
-      row.start ? (row.end ? `${row.start}-${row.end}` : row.start) : '',
-      row.qty > 0 ? `Qty ${row.qty}` : '',
-    ].filter(Boolean);
-    AppSounds.warning();
-    setPendingDeleteConfirm({
-      mode: 'single',
-      rowIds: [row.id],
-      summary: labelParts.join(' · '),
-    });
-  }, [readOnly]);
 
   const handleCellInputFocusStable = useCallback((visibleIdx: number, colIdx: number) => {
     if (
@@ -4696,25 +4663,24 @@ export const SessionSheetView = memo(function SessionSheetView({
                       <th className="hidden sm:table-cell sm:w-[5.5%] px-1 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Time
                       </th>
-                      <th className="w-[17%] sm:w-[16%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[19%] sm:w-[17.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Name
                       </th>
-                      <th className="w-[9%] sm:w-[9%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[9.5%] sm:w-[9.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Item
                       </th>
-                      <th className="w-[13%] sm:w-[13%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[14%] sm:w-[14%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Start
                       </th>
-                      <th className="w-[10.5%] sm:w-[12%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[11.5%] sm:w-[12.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         End
                       </th>
-                      <th className="w-[11.5%] sm:w-[10.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[12%] sm:w-[11%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Qty
                       </th>
-                      <th className="w-[26.5%] sm:w-[24.5%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10 whitespace-nowrap">
+                      <th className="w-[28.5%] sm:w-[26%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center whitespace-nowrap">
                         Limit Status
                       </th>
-                      <th className="w-[7%] sm:w-[5.5%] px-0 py-2.5 sm:py-3 text-center"></th>
                     </tr>
                   </thead>
                   <tbody
@@ -4725,7 +4691,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                   >
                     {isVirtualized && virtualWindow.topSpacerPx > 0 && (
                       <tr aria-hidden="true" style={{ height: virtualWindow.topSpacerPx }}>
-                        <td colSpan={9} className="p-0 border-0" />
+                        <td colSpan={8} className="p-0 border-0" />
                       </tr>
                     )}
                     {filteredRows
@@ -4780,18 +4746,17 @@ export const SessionSheetView = memo(function SessionSheetView({
                             onSmartPaste={handleSmartCellPasteStable}
                             onFocusField={focusFieldStable}
                             onInspectOverLimit={handleInspectOverLimitRow}
-                            onRequestDeleteRow={handleRequestDeleteSingleRow}
                           />
                         );
                       })}
                     {isVirtualized && virtualWindow.bottomSpacerPx > 0 && (
                       <tr aria-hidden="true" style={{ height: virtualWindow.bottomSpacerPx }}>
-                        <td colSpan={9} className="p-0 border-0" />
+                        <td colSpan={8} className="p-0 border-0" />
                       </tr>
                     )}
                     {filteredRows.length === 0 && (
                       <tr className="bg-white dark:bg-[#0B1528]/90">
-                        <td colSpan={9} className="px-4 py-8 text-center text-xs font-semibold text-slate-600 dark:text-slate-400">
+                        <td colSpan={8} className="px-4 py-8 text-center text-xs font-semibold text-slate-600 dark:text-slate-400">
                           <span>No entries match the current filter.</span>
                         </td>
                       </tr>
@@ -4824,7 +4789,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                       );
                     })()}
                   </td>
-                  <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-2 text-center font-extrabold whitespace-nowrap">
+                  <td className="py-2 text-center font-extrabold whitespace-nowrap">
                     {computation.overLimitTotal > 0 ? (
                       <div className="flex flex-col items-center leading-tight gap-0.5">
                         <span className="text-slate-950 dark:text-rose-200">
@@ -4850,7 +4815,6 @@ export const SessionSheetView = memo(function SessionSheetView({
                       </span>
                     )}
                   </td>
-                  <td className="py-2" />
                 </tr>
                 {computation.overLimitTotal > 0 && !hideLimitDispatch && (
                   <tr>
@@ -4863,7 +4827,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                     <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5 text-center font-semibold text-slate-400 dark:text-slate-500">
                       {incrementalLimit.newTotal > 0 ? incrementalLimit.newTotal : 0}
                     </td>
-                    <td className="border-r border-slate-200/70 dark:border-slate-700/55 py-1.5 px-1 text-center whitespace-nowrap">
+                    <td className="py-1.5 px-1 text-center whitespace-nowrap">
                       <div className="inline-flex items-center justify-center gap-1.5">
                         {incrementalLimit.newTotal > 0 && incrementalLimit.waUrl ? (
                           <a
@@ -4894,7 +4858,6 @@ export const SessionSheetView = memo(function SessionSheetView({
                         )}
                       </div>
                     </td>
-                    <td className="py-1.5" />
                   </tr>
                 )}
               </tfoot>
@@ -5264,22 +5227,6 @@ export const SessionSheetView = memo(function SessionSheetView({
             {!isTouchDragging && (
               <div className="px-2.5 py-2 bg-[var(--kk-brand)] text-white flex items-center justify-between gap-1.5">
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                  {selectedRowIds.size >= 1 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        AppSounds.tap();
-                        setRangeSelectMode((v) => !v);
-                      }}
-                      className={`shrink-0 px-2.5 py-1.5 text-[11px] font-bold rounded-xl cursor-pointer border ${
-                        rangeSelectMode
-                          ? 'bg-sky-400 text-slate-950 border-sky-300'
-                          : 'bg-white/15 hover:bg-white/25 text-white border-white/25'
-                      }`}
-                    >
-                      {rangeSelectMode ? 'Tap End Row...' : 'Range'}
-                    </button>
-                  )}
                   {(!readOnly || canEditSellerWhenLocked) && (
                     <button
                       type="button"
@@ -5348,14 +5295,6 @@ export const SessionSheetView = memo(function SessionSheetView({
                       >
                         <ClipboardPaste className="w-3 h-3" />
                         <span>Paste</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleClearSelection}
-                        className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl cursor-pointer"
-                      >
-                        <Eraser className="w-3 h-3" />
-                        <span>Clear</span>
                       </button>
                       <button
                         type="button"
