@@ -1015,23 +1015,29 @@ export function TicketAiScannerModal({
 
   const deduplicateImageFilesAsync = async (files: File[]): Promise<File[]> => {
     if (files.length <= 1) return files;
+    const fps = await Promise.all(
+      files.map(async (f) => {
+        try {
+          const tailStart = Math.max(0, f.size - 64);
+          const [headBuf, tailBuf] = await Promise.all([
+            f.slice(0, 64).arrayBuffer(),
+            f.slice(tailStart, f.size).arrayBuffer(),
+          ]);
+          const headArr = Array.from(new Uint8Array(headBuf)).join(',');
+          const tailArr = Array.from(new Uint8Array(tailBuf)).join(',');
+          return `${f.size}|${headArr}|${tailArr}`;
+        } catch {
+          return `${f.name}_${f.size}_${f.type}_${f.lastModified}`;
+        }
+      })
+    );
     const seen = new Set<string>();
     const unique: File[] = [];
-    for (const f of files) {
-      let fp = `${f.size}_${f.type}`;
-      try {
-        const headBuf = await f.slice(0, 64).arrayBuffer();
-        const tailStart = Math.max(0, f.size - 64);
-        const tailBuf = await f.slice(tailStart, f.size).arrayBuffer();
-        const headArr = Array.from(new Uint8Array(headBuf)).join(',');
-        const tailArr = Array.from(new Uint8Array(tailBuf)).join(',');
-        fp = `${f.size}|${headArr}|${tailArr}`;
-      } catch {
-        fp = `${f.name}_${f.size}_${f.type}_${f.lastModified}`;
-      }
+    for (let i = 0; i < files.length; i++) {
+      const fp = fps[i];
       if (!seen.has(fp)) {
         seen.add(fp);
-        unique.push(f);
+        unique.push(files[i]);
       }
     }
     return unique;
@@ -1127,9 +1133,11 @@ export function TicketAiScannerModal({
 
             if (el) {
               const imgs = Array.from(el.querySelectorAll('img'));
+              const converted = await Promise.all(
+                imgs.map((img, i) => imageElementToFile(img, pastedImages.length + i + 1))
+              );
               for (let i = 0; i < imgs.length; i++) {
-                const file = await imageElementToFile(imgs[i], pastedImages.length + i + 1);
-                if (file) domImages.push(file);
+                if (converted[i]) domImages.push(converted[i]!);
                 imgs[i].remove();
               }
             }
@@ -1269,10 +1277,12 @@ export function TicketAiScannerModal({
       isHarvestingPasteRef.current = true;
       void (async () => {
         try {
+          const converted = await Promise.all(
+            inlineImgs.map((img, i) => imageElementToFile(img, i + 1))
+          );
           const recovered: File[] = [];
           for (let i = 0; i < inlineImgs.length; i++) {
-            const f = await imageElementToFile(inlineImgs[i], i + 1);
-            if (f) recovered.push(f);
+            if (converted[i]) recovered.push(converted[i]!);
             inlineImgs[i].remove();
           }
           const cleanText = extractCleanTextFromNode(el);

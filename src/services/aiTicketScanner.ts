@@ -434,8 +434,8 @@ async function callAiExtractBatch(params: {
     if (params.signal.aborted) reqController.abort();
     else params.signal.addEventListener('abort', onParentAbort, { once: true });
   }
-  const firstByteTimeoutMs = 55_000;
-  const idleChunkTimeoutMs = 12_000;
+  const firstByteTimeoutMs = 26_000;
+  const idleChunkTimeoutMs = 9_000;
   let timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), firstByteTimeoutMs);
   const bumpInactivityTimer = (ms: number) => {
     window.clearTimeout(timeoutTimer);
@@ -663,26 +663,23 @@ async function scanPhotosWithAiVision(params: {
   onProgress?: (progress: PhotoBatchProgress) => void;
 }) {
   const totalPhotos = params.files.length;
-  // Single-wave HTTP/2 parallel batching for instant 1-50 photo throughput (zero multi-wave waits):
-  // - 1-4 photos   => 1 call (all concurrent)
-  // - 5-10 photos  => 2 parallel calls
-  // - 11-18 photos => 3 parallel calls
-  // - 19-28 photos => 4 parallel calls
-  // - 29-36 photos => 6 parallel calls
-  // - 37-50 photos => 8 parallel calls (6-7 photos/call, split evenly across fast Free Tier models in 1 single wave!)
+  // Single-wave HTTP/2 parallel batching for ultra-fast 1-50 photo throughput:
+  // - 1-6 photos   => 1 photo per parallel call (tiny ~18KB payload, ~1-2.5s total in 1 wave!)
+  // - 7-14 photos  => 2 photos per parallel call (up to 7 parallel calls)
+  // - 15-24 photos => 3 photos per parallel call (up to 8 parallel calls)
+  // - 25-36 photos => 4 photos per parallel call (up to 9 parallel calls)
+  // - 37-50 photos => 5 photos per parallel call (up to 10 parallel calls, 1 single wave!)
   const targetBatches =
-    totalPhotos <= 4
-      ? 1
-      : totalPhotos <= 10
-        ? 2
-        : totalPhotos <= 18
-          ? 3
-          : totalPhotos <= 28
-            ? 4
-            : totalPhotos <= 36
-              ? 6
-              : 8;
-  const maxConcurrency = Math.min(8, targetBatches);
+    totalPhotos <= 6
+      ? totalPhotos
+      : totalPhotos <= 14
+        ? Math.ceil(totalPhotos / 2)
+        : totalPhotos <= 24
+          ? Math.ceil(totalPhotos / 3)
+          : totalPhotos <= 36
+            ? Math.ceil(totalPhotos / 4)
+            : Math.ceil(totalPhotos / 5);
+  const maxConcurrency = Math.min(10, targetBatches);
 
   const batches: Array<{ batchIndex: number; startPhotoIdx: number; files: File[] }> = [];
   let cursorPhoto = 0;
@@ -827,7 +824,7 @@ async function scanPhotosWithAiVision(params: {
 
   // Fetch Firebase ID token once up front (in parallel with lightweight image compression)
   const tokenPromise = auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve('');
-  const skipLetterboxProbe = totalPhotos > 3;
+  const skipLetterboxProbe = totalPhotos > 2;
 
   const extractBatchWithRetry = async (batchIdx: number, batchFiles: File[]): Promise<string> => {
     if (sharedDailyQuotaError) {
@@ -924,8 +921,8 @@ async function scanPhotosWithAiVision(params: {
             .join('\n');
         }
         const delayMs = isRateLimit
-          ? 1_200 + Math.round(Math.random() * 400)
-          : 250 + Math.round(Math.random() * 150);
+          ? 850 + Math.round(Math.random() * 350)
+          : 180 + Math.round(Math.random() * 120);
         await new Promise((r) => setTimeout(r, delayMs));
         if (params.signal?.aborted) throw err;
       }

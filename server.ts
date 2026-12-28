@@ -2013,21 +2013,21 @@ function getGenAiClient(): GoogleGenAI | null {
 
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `OCR all clear front-side ticket rows top-edge to bottom-edge (left col then right col on 2-col slips; include bottom/top edge rows near translucent bars). Ignore crossed lines & bleed-through.`,
-    `Output ONLY raw 3-col Tab-separated TSV: Col1<TAB>Col2<TAB>Col3. Zero markdown, explanations, brackets, or [span]/[cite] tags.`,
-    `Col1: ALWAYS ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 ONLY (items are 5 to 20 only: 5, 10, 15, 20).`,
-    `Col1 RULE 1 (Front Item Priority): If an item is written in FRONT/left margin (or header above) like item${prefixLetter}5, ${prefixLetter}5, 5=, 5*, 10-, (5), 10.Sm=, 5|50058, autofill/carry it down to ALL rows below and NEVER treat any number after the 5-digit ticket as Col1 (e.g. 28492-93-10 or 53680=10 keeps the front item!).`,
-    `Col1 RULE 2 (Trailing Fallback ONLY when NO front item exists): If NO front/header item is written at all, a trailing 5/10/15/20 on a SINGLE-ticket row (e.g. 53680=10->${prefixLetter}10, 41484-20->${prefixLetter}20) sets Col1. NEVER treat written Qty/totals as Col1 — especially on range rows (28492-93-10 -> 2 tickets x 5 = 10 qty, Col1 stays ${prefixLetter}5, Col3=93), =50ps, /10pcs, or numbers >20 (25/30/50/100). Start default ${initialPrefix}.`,
-    `Col2: Full 5-digit number (separate lines = separate rows; never merge stacked numbers).`,
-    `Col3: ONLY same-line dash/to range suffix (53680-89->89, 12340-3->3, 13400 to 13409->09, 28492-93-10->93, 19600-04=50->04). Empty otherwise.`,
-    `Exclude =50ps, /5, /10, BOX, BOOK, headers, draw digits (1/6/8), & block totals (e.g. 15/10/130). Never alter Col1/Col2/Col3 from written Qty.`,
+    `Fast OCR: extract every clear front-side ticket row top-to-bottom (left col then right col on 2-col slips). Ignore crossed lines & bleed-through.`,
+    `Output ONLY raw 3-col TSV: Col1<TAB>Col2<TAB>Col3. Zero markdown, notes, or brackets.`,
+    `Col1: ALWAYS ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 ONLY (5-20).`,
+    `RULE 1 (Front Item): Any front/left/header item (item${prefixLetter}5, ${prefixLetter}5, 5=, 5*, 10-, (5), 5|50058) autofills ALL rows below; NEVER treat trailing numbers after the 5-digit ticket as Col1 (e.g. 28492-93-10 or 53680=10 keeps front item).`,
+    `RULE 2 (No Front Item): ONLY if no front/header item exists, trailing 5/10/15/20 on a SINGLE-ticket row (53680=10->${prefixLetter}10) sets Col1. NEVER treat range Qty (28492-93-10->Col3=93, Qty=10 not item), =50ps, /10pcs, or >20 totals as Col1. Default ${initialPrefix}.`,
+    `Col2: Full 5-digit number (separate lines = separate rows).`,
+    `Col3: ONLY same-line dash/to range suffix (53680-89->89, 12340-3->3, 28492-93-10->93, 19600-04=50->04), else empty.`,
+    `Skip =50ps, /5, /10, BOX, BOOK, headers, draw digits (1/6/8), & block totals.`,
   ].join('\n');
 }
 
 function buildFastHydrogenOcrInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `Fast OCR: output ONLY raw 3-col TSV (Col1<TAB>Col2<TAB>Col3) for every clear ticket row top-to-bottom (left col then right col). Ignore crossed lines & bleed-through. Zero markdown or explanations.`,
-    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 ONLY (5-20). If front/header item exists (5=, 5|, item${prefixLetter}5), autofill down & ignore numbers after 5-digit ticket. ONLY if NO front item exists, trailing 5/10/15/20 on a single-ticket row (53680=10->${prefixLetter}10) sets Col1; NEVER treat range Qty (28492-93-10->Col3=93, Qty=10 not item) or >20 totals as Col1 (start ${initialPrefix}). Col2: 5-digit number. Col3: same-line range suffix only, else empty.`,
+    `Fast OCR: output ONLY raw 3-col TSV (Col1<TAB>Col2<TAB>Col3) top-to-bottom (left col then right col). Ignore crossed lines & bleed-through. Zero markdown.`,
+    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 ONLY. Front/header item (5=, 5|, item${prefixLetter}5) autofills down & ignores numbers after 5-digit ticket. ONLY if no front item exists, trailing 5/10/15/20 on single-ticket row (53680=10->${prefixLetter}10) sets Col1; NEVER treat range Qty (28492-93-10->Col3=93) or >20 totals as Col1 (start ${initialPrefix}). Col2: 5-digit number. Col3: same-line range suffix only, else empty.`,
   ].join('\n');
 }
 
@@ -2171,16 +2171,16 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   }> = [
     {
       name: 'gemini-3.5-flash-lite',
-      timeoutMs: isMulti ? 9_000 : 6_000,
+      timeoutMs: isMulti ? 15_000 : 11_000,
     },
     {
       name: 'gemini-helium',
-      timeoutMs: isMulti ? 11_500 : 7_500,
+      timeoutMs: isMulti ? 16_000 : 12_000,
       thinkingLevel: 'minimal',
     },
     {
       name: 'gemini-4-hydrogen',
-      timeoutMs: 48_000,
+      timeoutMs: 22_000,
       thinkingLevel: 'low',
     },
   ];
@@ -2259,15 +2259,28 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     }
   };
 
-  const extractInteractionText = (inter: unknown): string => {
+  const extractDeltaText = (evObj: Record<string, unknown>): string => {
+    const evType = typeof evObj.event_type === 'string' ? evObj.event_type : '';
+    if (evType === 'step.delta' || evType === 'content.delta') {
+      const delta = evObj.delta as Record<string, unknown> | undefined;
+      if (delta && typeof delta === 'object' && delta.type === 'text' && typeof delta.text === 'string') {
+        return delta.text;
+      }
+    }
+    return '';
+  };
+
+  const extractCompletedText = (evObj: Record<string, unknown>): string => {
+    const evType = typeof evObj.event_type === 'string' ? evObj.event_type : '';
+    if (evType !== 'interaction.completed' && evType !== 'interaction.complete') return '';
+    const inter = evObj.interaction as Record<string, unknown> | undefined;
     if (!inter || typeof inter !== 'object') return '';
-    const obj = inter as Record<string, unknown>;
-    if (typeof obj.output_text === 'string' && obj.output_text.trim()) {
-      return obj.output_text.trim();
+    if (typeof inter.output_text === 'string' && inter.output_text.trim()) {
+      return inter.output_text;
     }
     const parts: string[] = [];
-    if (Array.isArray(obj.steps)) {
-      for (const s of obj.steps) {
+    if (Array.isArray(inter.steps)) {
+      for (const s of inter.steps) {
         if (!s || typeof s !== 'object') continue;
         const stepObj = s as Record<string, unknown>;
         if (stepObj.type === 'model_output' && Array.isArray(stepObj.content)) {
@@ -2280,15 +2293,15 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
         }
       }
     }
-    if (parts.length === 0 && Array.isArray(obj.outputs)) {
-      for (const o of obj.outputs) {
+    if (parts.length === 0 && Array.isArray(inter.outputs)) {
+      for (const o of inter.outputs) {
         if (o && typeof o === 'object' && (o as Record<string, unknown>).type === 'text') {
           const t = (o as Record<string, unknown>).text;
           if (typeof t === 'string') parts.push(t);
         }
       }
     }
-    return parts.join('').trim();
+    return parts.join('');
   };
 
   const extractGoogleErrorDetail = (err: unknown): string => {
@@ -2328,20 +2341,117 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   const attemptNotes: string[] = [];
   const deadKeyIndexes = new Set<number>();
   const startedAt = Date.now();
+  let responseFinalized = false;
 
-  for (let i = 0; i < candidatePlan.length; i++) {
-    const plan = candidatePlan[i];
-    if (deadKeyIndexes.has(plan.keyIdx)) continue;
-
-    const ac = new AbortController();
-    const abortTimer = setTimeout(() => ac.abort(), plan.timeoutMs);
+  const recordCandidateError = (plan: CandidatePlan, err: unknown, wasAborted: boolean) => {
+    lastError = err;
+    const errMsg = err instanceof Error ? err.message : '';
+    const errDetail = extractGoogleErrorDetail(err);
+    const combinedErrText = `${errMsg} ${errDetail}`;
+    const isAbortOrTimeout =
+      wasAborted || /MODEL_TIMEOUT|AbortError|aborted|timeout/i.test(errMsg);
+    lastStatus = isAbortOrTimeout ? 504 : getHttpStatusFromGenAiError(err);
     const label = aiPool.length > 1 ? `k${plan.keyIdx + 1}:${plan.name}` : plan.name;
+    attemptNotes.push(`${label}:${lastStatus}`);
+
+    if (
+      lastStatus === 401 ||
+      /ACCOUNT_STATE_INVALID|API_KEY_INVALID|UNAUTHENTICATED/i.test(combinedErrText)
+    ) {
+      deadKeyIndexes.add(plan.keyIdx);
+      for (const m of baseFreeModels) {
+        ticketFreeModelCooldowns.set(`${plan.keyIdx}:${m.name}`, {
+          until: Date.now() + 15 * 60_000,
+          reason: 'auth',
+        });
+      }
+      return;
+    }
+
+    sawValidKey = true;
+
+    if (lastStatus === 429) {
+      const isDaily = isDailyQuotaMessage(combinedErrText);
+      const retryIn = extractRetryCountdown(combinedErrText);
+      if (isDaily) {
+        sawDailyQuota = true;
+        if (retryIn && !shortestRetryHint) shortestRetryHint = retryIn;
+        ticketFreeModelCooldowns.set(plan.cooldownKey, {
+          until: Date.now() + 10 * 60_000,
+          reason: 'daily',
+          retryIn,
+        });
+      } else {
+        sawNonQuotaActiveModelError = true;
+        ticketFreeModelCooldowns.set(plan.cooldownKey, {
+          until: Date.now() + 20_000,
+          reason: 'rpm',
+          retryIn,
+        });
+      }
+      return;
+    }
+
+    if (lastStatus === 402 || lastStatus === 403 || lastStatus === 404) {
+      ticketFreeModelCooldowns.set(plan.cooldownKey, {
+        until: Date.now() + 15 * 60_000,
+        reason: 'unavailable',
+      });
+      return;
+    }
+
+    sawNonQuotaActiveModelError = true;
+    if (lastStatus === 503) {
+      ticketFreeModelCooldowns.set(plan.cooldownKey, {
+        until: Date.now() + 15_000,
+        reason: 'rpm',
+      });
+    }
+  };
+
+  type StreamOutcome = 'won' | 'lost' | 'empty' | 'error';
+
+  const runStreamingCandidate = async (
+    plan: CandidatePlan,
+    externalAc: AbortController,
+    tryClaimWin: (winner: CandidatePlan) => boolean,
+    isAlreadyWon: () => boolean
+  ): Promise<StreamOutcome> => {
+    if (deadKeyIndexes.has(plan.keyIdx) || isAlreadyWon()) return 'lost';
+
+    let timedOut = false;
+    const abortTimer = setTimeout(() => {
+      timedOut = true;
+      externalAc.abort();
+    }, plan.timeoutMs);
+
+    let claimedWin = false;
+    let pendingText = '';
+    let completedFallbackText = '';
+
+    const openWinnerStream = (): boolean => {
+      if (claimedWin) return true;
+      if (!tryClaimWin(plan)) return false;
+      claimedWin = true;
+      responseFinalized = true;
+      ticketFreeModelCooldowns.delete(plan.cooldownKey);
+      res.status(200);
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.setHeader('X-Ai-Model', plan.name);
+      res.setHeader('X-Ai-Ms', String(Date.now() - startedAt));
+      res.flushHeaders?.();
+      return true;
+    };
+
     try {
-      const interaction = await withTimeout(
+      const stream = await withTimeout(
         plan.client.interactions.create(
           {
             model: plan.name,
             store: false,
+            stream: true,
             system_instruction:
               plan.name === 'gemini-4-hydrogen' ? hydrogenSystemInstruction : systemInstruction,
             ...(plan.thinkingLevel
@@ -2352,89 +2462,217 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
           {
             timeout_ms: plan.timeoutMs,
             retries: { strategy: 'none' },
-            signal: ac.signal,
+            signal: externalAc.signal,
           }
         ),
         plan.timeoutMs + 400
       );
 
-      const text = extractInteractionText(interaction);
-      if (text || i === candidatePlan.length - 1) {
-        ticketFreeModelCooldowns.delete(plan.cooldownKey);
-        res.setHeader('X-Ai-Model', plan.name);
-        res.setHeader('X-Ai-Ms', String(Date.now() - startedAt));
-        res.json({ ok: true, text, model: plan.name });
-        return;
+      for await (const rawEvent of stream) {
+        if (!claimedWin && isAlreadyWon()) {
+          return 'lost';
+        }
+        if (!rawEvent || typeof rawEvent !== 'object') continue;
+        const evObj = rawEvent as unknown as Record<string, unknown>;
+        if (evObj.event_type === 'error') {
+          const errInfo = evObj.error as { message?: unknown; code?: unknown } | undefined;
+          const streamErr = new Error(
+            typeof errInfo?.message === 'string' ? errInfo.message : 'STREAM_EVENT_ERROR'
+          ) as Error & { code?: unknown };
+          if (errInfo?.code !== undefined) streamErr.code = errInfo.code;
+          throw streamErr;
+        }
+
+        const deltaText = extractDeltaText(evObj);
+        if (deltaText) {
+          if (claimedWin) {
+            res.write(deltaText);
+          } else {
+            pendingText += deltaText;
+            if (pendingText.trim().length > 0) {
+              if (!openWinnerStream()) return 'lost';
+              res.write(pendingText);
+              pendingText = '';
+            }
+          }
+        } else if (!claimedWin) {
+          const snap = extractCompletedText(evObj);
+          if (snap) completedFallbackText = snap;
+        }
       }
+
+      if (claimedWin) {
+        res.end();
+        return 'won';
+      }
+
+      const finalText = (pendingText || completedFallbackText).trim();
+      if (finalText) {
+        if (!openWinnerStream()) return 'lost';
+        res.write(finalText);
+        res.end();
+        return 'won';
+      }
+
+      const label = aiPool.length > 1 ? `k${plan.keyIdx + 1}:${plan.name}` : plan.name;
       attemptNotes.push(`${label}:empty`);
-      continue;
+      return 'empty';
     } catch (err: unknown) {
-      lastError = err;
-      const errMsg = err instanceof Error ? err.message : '';
-      const errDetail = extractGoogleErrorDetail(err);
-      const combinedErrText = `${errMsg} ${errDetail}`;
-      const isAbortOrTimeout =
-        ac.signal.aborted || /MODEL_TIMEOUT|AbortError|aborted|timeout/i.test(errMsg);
-      lastStatus = isAbortOrTimeout ? 504 : getHttpStatusFromGenAiError(err);
-      attemptNotes.push(`${label}:${lastStatus}`);
-
-      if (
-        lastStatus === 401 ||
-        /ACCOUNT_STATE_INVALID|API_KEY_INVALID|UNAUTHENTICATED/i.test(combinedErrText)
-      ) {
-        deadKeyIndexes.add(plan.keyIdx);
-        for (const m of baseFreeModels) {
-          ticketFreeModelCooldowns.set(`${plan.keyIdx}:${m.name}`, {
-            until: Date.now() + 15 * 60_000,
-            reason: 'auth',
-          });
-        }
-        continue;
+      if (claimedWin) {
+        res.end();
+        return 'won';
       }
-
-      sawValidKey = true;
-
-      if (lastStatus === 429) {
-        const isDaily = isDailyQuotaMessage(combinedErrText);
-        const retryIn = extractRetryCountdown(combinedErrText);
-        if (isDaily) {
-          sawDailyQuota = true;
-          if (retryIn && !shortestRetryHint) shortestRetryHint = retryIn;
-          ticketFreeModelCooldowns.set(plan.cooldownKey, {
-            until: Date.now() + 10 * 60_000,
-            reason: 'daily',
-            retryIn,
-          });
-        } else {
-          sawNonQuotaActiveModelError = true;
-          ticketFreeModelCooldowns.set(plan.cooldownKey, {
-            until: Date.now() + 20_000,
-            reason: 'rpm',
-            retryIn,
-          });
-        }
-        continue;
+      if (isAlreadyWon() && !timedOut) {
+        return 'lost';
       }
-
-      if (lastStatus === 402 || lastStatus === 403 || lastStatus === 404) {
-        ticketFreeModelCooldowns.set(plan.cooldownKey, {
-          until: Date.now() + 15 * 60_000,
-          reason: 'unavailable',
-        });
-        continue;
-      }
-
-      sawNonQuotaActiveModelError = true;
-      if (lastStatus === 503) {
-        ticketFreeModelCooldowns.set(plan.cooldownKey, {
-          until: Date.now() + 15_000,
-          reason: 'rpm',
-        });
-      }
-      continue;
+      recordCandidateError(plan, err, timedOut || externalAc.signal.aborted);
+      return 'error';
     } finally {
       clearTimeout(abortTimer);
     }
+  };
+
+  const fastPair: CandidatePlan[] = [];
+  const remainingCandidates: CandidatePlan[] = [];
+  for (const c of candidatePlan) {
+    if (c.name !== 'gemini-4-hydrogen' && fastPair.length < 2) {
+      fastPair.push(c);
+    } else {
+      remainingCandidates.push(c);
+    }
+  }
+
+  let fastEmptyCount = 0;
+
+  if (fastPair.length >= 2) {
+    const primaryPlan = fastPair[0];
+    const secondaryPlan = fastPair[1];
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    let winnerClaimed = false;
+    let secondaryStarted = false;
+    let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+    let resolveSecondaryDone: ((outcome: StreamOutcome) => void) | null = null;
+    const secondaryDonePromise = new Promise<StreamOutcome>((resolve) => {
+      resolveSecondaryDone = resolve;
+    });
+
+    const cancelHedgeTimer = () => {
+      if (hedgeTimer) {
+        clearTimeout(hedgeTimer);
+        hedgeTimer = null;
+      }
+    };
+
+    const tryClaimWin = (winner: CandidatePlan): boolean => {
+      if (winnerClaimed) return false;
+      winnerClaimed = true;
+      cancelHedgeTimer();
+      if (winner === primaryPlan) {
+        ac2.abort();
+      } else {
+        ac1.abort();
+      }
+      return true;
+    };
+
+    const launchSecondary = () => {
+      if (secondaryStarted || winnerClaimed) return;
+      secondaryStarted = true;
+      cancelHedgeTimer();
+      void runStreamingCandidate(secondaryPlan, ac2, tryClaimWin, () => winnerClaimed).then(
+        (outcome) => {
+          resolveSecondaryDone?.(outcome);
+        }
+      );
+    };
+
+    const hedgeDelayMs = isMulti ? 3_500 : 2_200;
+    hedgeTimer = setTimeout(launchSecondary, hedgeDelayMs);
+
+    const primaryOutcome = await runStreamingCandidate(
+      primaryPlan,
+      ac1,
+      tryClaimWin,
+      () => winnerClaimed
+    );
+
+    if (primaryOutcome === 'won') {
+      cancelHedgeTimer();
+      return;
+    }
+
+    if (primaryOutcome === 'empty') {
+      fastEmptyCount++;
+    }
+
+    if (!winnerClaimed && !secondaryStarted) {
+      launchSecondary();
+    }
+
+    if (secondaryStarted) {
+      const secondaryOutcome = await secondaryDonePromise;
+      if (secondaryOutcome === 'won' || responseFinalized) {
+        return;
+      }
+      if (secondaryOutcome === 'empty') {
+        fastEmptyCount++;
+      }
+    }
+
+    if (fastEmptyCount >= 2) {
+      res.json({ ok: true, text: '', model: primaryPlan.name });
+      return;
+    }
+  } else if (fastPair.length === 1) {
+    const plan = fastPair[0];
+    const ac = new AbortController();
+    let won = false;
+    const outcome = await runStreamingCandidate(
+      plan,
+      ac,
+      () => {
+        if (won) return false;
+        won = true;
+        return true;
+      },
+      () => won
+    );
+    if (outcome === 'won' || responseFinalized) return;
+    if (outcome === 'empty') {
+      fastEmptyCount++;
+      if (remainingCandidates.length === 0) {
+        res.json({ ok: true, text: '', model: plan.name });
+        return;
+      }
+    }
+  }
+
+  for (let i = 0; i < remainingCandidates.length; i++) {
+    const plan = remainingCandidates[i];
+    if (deadKeyIndexes.has(plan.keyIdx)) continue;
+    const ac = new AbortController();
+    let won = false;
+    const outcome = await runStreamingCandidate(
+      plan,
+      ac,
+      () => {
+        if (won) return false;
+        won = true;
+        return true;
+      },
+      () => won
+    );
+    if (outcome === 'won' || responseFinalized) return;
+    if (outcome === 'empty' && i === remainingCandidates.length - 1) {
+      res.json({ ok: true, text: '', model: plan.name });
+      return;
+    }
+  }
+
+  if (fastEmptyCount > 0 && !lastError) {
+    res.json({ ok: true, text: '' });
+    return;
   }
 
   const errObj = lastError as { body?: unknown; message?: unknown } | null;
