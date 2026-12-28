@@ -478,19 +478,19 @@ export const PrizeListView = memo(function PrizeListView({
       <div className="kk-surface-card rounded-2xl overflow-hidden">
         <table className="w-full table-fixed border-collapse">
           <thead>
-            <tr className="bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-800 text-emerald-50 text-[9px] sm:text-xs font-bold uppercase tracking-normal sm:tracking-[0.03em]">
-              <th className="w-[7%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">TIME</th>
-              <th className="w-[17.5%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10">NAME</th>
-              <th className="w-[11%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">NUMBER</th>
-              <th className="w-[8%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">RANK</th>
-              <th className="w-[6.5%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">ITEM</th>
-              <th className="w-[13.5%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">PRIZE</th>
-              <th className="w-[11%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">VC</th>
-              <th className="w-[8.5%] px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">SVC</th>
-              <th className="w-[17%] px-1 sm:px-3 py-2.5 sm:py-3 text-center truncate">TOTAL</th>
+            <tr className="bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-800 text-emerald-50 text-[8.5px] sm:text-xs font-bold uppercase tracking-[-0.02em] sm:tracking-[0.03em] whitespace-nowrap">
+              <th className="w-[7.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">TIME</th>
+              <th className="w-[14.5%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">NAME</th>
+              <th className="w-[14%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">NUMBER</th>
+              <th className="w-[8%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">RANK</th>
+              <th className="w-[9%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">ITEM</th>
+              <th className="w-[12.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">PRIZE</th>
+              <th className="w-[9.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">VC</th>
+              <th className="w-[8.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">SVC</th>
+              <th className="w-[16.5%] px-0.5 sm:px-3 py-2.5 sm:py-3 text-center">TOTAL</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-200/80 dark:divide-slate-700/45 text-slate-950 dark:text-slate-100 text-[10.5px] sm:text-[13.5px] font-mono-tabular">
+          <tbody className="divide-y divide-slate-200/80 dark:divide-slate-700/45 text-slate-950 dark:text-slate-100 text-[12px] sm:text-[15px] font-mono-tabular">
             {filtered.length === 0 ? (
               <tr>
                 <td colSpan={9} className="px-4 py-8 text-center font-sans text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-400">
@@ -503,50 +503,76 @@ export const PrizeListView = memo(function PrizeListView({
                 const nameLen = row.name.trim().length;
                 const nameSizeClass =
                   nameLen >= 10
-                    ? 'text-[8px] sm:text-[13px] tracking-[-0.04em] sm:tracking-normal'
+                    ? 'text-[9px] sm:text-[14px] tracking-[-0.04em] sm:tracking-normal'
                     : nameLen >= 8
-                      ? 'text-[9px] sm:text-[13.5px] tracking-[-0.03em] sm:tracking-normal'
+                      ? 'text-[10px] sm:text-[14.5px] tracking-[-0.03em] sm:tracking-normal'
                       : nameLen >= 7
-                        ? 'text-[9.5px] sm:text-[13.5px] tracking-[-0.02em] sm:tracking-normal'
-                        : '';
+                        ? 'text-[11px] sm:text-[14.5px] tracking-[-0.02em] sm:tracking-normal'
+                        : 'text-[12px] sm:text-[15px]';
+                const prizeStr = formatINR(row.prize);
+                const vcStr = formatINR(row.vc);
+                const svcStr = formatINR(row.svc);
+                const totalStr = formatINR(row.total);
+                const prizeSizeClass =
+                  prizeStr.length >= 7
+                    ? 'text-[9.5px] sm:text-[14.5px]'
+                    : prizeStr.length >= 6
+                      ? 'text-[10.5px] sm:text-[15px]'
+                      : 'text-[12px] sm:text-[15px]';
+                const vcSizeClass =
+                  vcStr.length >= 6
+                    ? 'text-[9.5px] sm:text-[14.5px]'
+                    : vcStr.length >= 5
+                      ? 'text-[10.5px] sm:text-[15px]'
+                      : 'text-[12px] sm:text-[15px]';
+                const svcSizeClass =
+                  svcStr.length >= 5
+                    ? 'text-[10px] sm:text-[14.5px]'
+                    : 'text-[12px] sm:text-[15px]';
+                const totalSizeClass =
+                  totalStr.length >= 8
+                    ? 'text-[10px] sm:text-[15px]'
+                    : totalStr.length >= 7
+                      ? 'text-[11px] sm:text-[15.5px]'
+                      : 'text-[12.5px] sm:text-[15.5px]';
                 const cells = (
                   <>
-                    <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-sans font-bold text-slate-600 dark:text-slate-300 border-r border-slate-200/70 dark:border-slate-700/45 truncate">
+                    <td className="px-0 sm:px-2 py-2.5 sm:py-3 text-center font-sans font-bold text-[11px] sm:text-[14px] text-slate-600 dark:text-slate-300 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
                       {row.time}
                     </td>
                     <td
-                      className={`px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-sans font-bold text-slate-950 dark:text-white border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap leading-tight ${nameSizeClass}`}
+                      className={`px-0.5 sm:px-2 py-2.5 sm:py-3 text-center font-sans font-extrabold text-slate-950 dark:text-white border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap leading-tight ${nameSizeClass}`}
                     >
                       <span className="block truncate sm:overflow-visible whitespace-nowrap">
                         {row.name}
                       </span>
                     </td>
-                    <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-extrabold text-[var(--kk-brand)] dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.02em] sm:tracking-normal whitespace-nowrap">
+                    <td className="px-0 sm:px-2 py-2.5 sm:py-3 text-center text-[13px] sm:text-[15.5px] font-extrabold text-[var(--kk-brand)] dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.02em] sm:tracking-normal whitespace-nowrap">
                       {row.number}
                     </td>
-                    <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-sans font-bold border-r border-slate-200/70 dark:border-slate-700/45">
+                    <td className="px-0 sm:px-2 py-2.5 sm:py-3 text-center font-sans font-bold border-r border-slate-200/70 dark:border-slate-700/45">
                       <span
-                        className={`inline-block px-1 sm:px-2 py-0.5 rounded border text-[9.5px] sm:text-xs leading-tight ${getRankBadgeClass(
+                        className={`inline-block px-1 sm:px-2 py-0.5 rounded border text-[10.5px] sm:text-[13px] leading-tight ${getRankBadgeClass(
                           row.rank
                         )}`}
                       >
                         {row.rank}
                       </span>
                     </td>
-                    <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-extrabold text-slate-800 dark:text-slate-200 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                    <td className="px-0 sm:px-2 py-2.5 sm:py-3 text-center text-[13px] sm:text-[15.5px] font-extrabold text-slate-800 dark:text-slate-200 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
                       {row.item}
                     </td>
-                    <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-semibold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
-                      {formatINR(row.prize)}
+                    <td className={`px-0 sm:px-2 py-2.5 sm:py-3 text-center font-bold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap ${prizeSizeClass}`}>
+                      {prizeStr}
                     </td>
-                    <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-semibold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
-                      {formatINR(row.vc)}
+                    <td className={`px-0 sm:px-2 py-2.5 sm:py-3 text-center font-bold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap ${vcSizeClass}`}>
+                      {vcStr}
                     </td>
-                    <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-semibold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
-                      {formatINR(row.svc)}
+                    <td className={`px-0 sm:px-2 py-2.5 sm:py-3 text-center font-bold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap ${svcSizeClass}`}>
+                      {svcStr}
                     </td>
-                    <td className="px-1 sm:px-3 py-2.5 sm:py-3 text-center font-extrabold text-emerald-700 dark:text-emerald-300 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
-                      {formatINR(row.total)}
+                    <td className={`px-0.5 sm:px-3 py-2.5 sm:py-3 text-center font-extrabold text-emerald-700 dark:text-emerald-300 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap ${totalSizeClass}`}>
+                      {totalStr}
                     </td>
                   </>
                 );
@@ -583,27 +609,43 @@ export const PrizeListView = memo(function PrizeListView({
               })
             )}
           </tbody>
-          {filtered.length > 0 && (
-            <tfoot>
-              <tr className="bg-slate-100 dark:bg-[#0D1A32] font-extrabold text-[9.5px] sm:text-[13.5px] font-mono-tabular text-slate-950 dark:text-white border-t border-slate-200 dark:border-slate-700/70 align-middle">
-                <td colSpan={5} className="px-1.5 sm:px-3 py-2.5 sm:py-3 font-sans text-center border-r border-slate-200 dark:border-slate-700/60 truncate">
-                  TOTAL ({filtered.length})
-                </td>
-                <td className="px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-slate-200 dark:border-slate-700/60 tracking-[-0.04em] sm:tracking-normal whitespace-nowrap">
-                  {formatINR(totals.prize)}
-                </td>
-                <td className="px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-slate-200 dark:border-slate-700/60 tracking-[-0.04em] sm:tracking-normal whitespace-nowrap">
-                  {formatINR(totals.vc)}
-                </td>
-                <td className="px-1 sm:px-2.5 py-2.5 sm:py-3 text-center border-r border-slate-200 dark:border-slate-700/60 tracking-[-0.04em] sm:tracking-normal whitespace-nowrap">
-                  {formatINR(totals.svc)}
-                </td>
-                <td className="px-1 sm:px-3 py-2.5 sm:py-3 text-center text-emerald-800 dark:text-emerald-300 tracking-[-0.04em] sm:tracking-normal whitespace-nowrap">
-                  {formatINR(totals.total)}
-                </td>
-              </tr>
-            </tfoot>
-          )}
+          {filtered.length > 0 && (() => {
+            const sumPrize = formatINR(totals.prize);
+            const sumVc = formatINR(totals.vc);
+            const sumSvc = formatINR(totals.svc);
+            const sumTotal = formatINR(totals.total);
+            const footSize = (s: string, big = false) =>
+              s.length >= 8
+                ? 'text-[8.5px] sm:text-[14.5px]'
+                : s.length >= 7
+                  ? 'text-[9.5px] sm:text-[15px]'
+                  : s.length >= 6
+                    ? 'text-[10.5px] sm:text-[15px]'
+                    : big
+                      ? 'text-[12px] sm:text-[15.5px]'
+                      : 'text-[11.5px] sm:text-[15px]';
+            return (
+              <tfoot>
+                <tr className="bg-slate-100 dark:bg-[#0D1A32] font-extrabold font-mono-tabular text-slate-950 dark:text-white border-t border-slate-200 dark:border-slate-700/70 align-middle">
+                  <td colSpan={5} className="px-1.5 sm:px-3 py-2.5 sm:py-3 font-sans text-[11.5px] sm:text-[14.5px] text-center border-r border-slate-200 dark:border-slate-700/60 truncate">
+                    TOTAL ({filtered.length})
+                  </td>
+                  <td className={`px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-slate-200 dark:border-slate-700/60 tracking-[-0.04em] sm:tracking-normal whitespace-nowrap ${footSize(sumPrize)}`}>
+                    {sumPrize}
+                  </td>
+                  <td className={`px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-slate-200 dark:border-slate-700/60 tracking-[-0.04em] sm:tracking-normal whitespace-nowrap ${footSize(sumVc)}`}>
+                    {sumVc}
+                  </td>
+                  <td className={`px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-slate-200 dark:border-slate-700/60 tracking-[-0.04em] sm:tracking-normal whitespace-nowrap ${footSize(sumSvc)}`}>
+                    {sumSvc}
+                  </td>
+                  <td className={`px-0.5 sm:px-3 py-2.5 sm:py-3 text-center text-emerald-800 dark:text-emerald-300 tracking-[-0.04em] sm:tracking-normal whitespace-nowrap ${footSize(sumTotal, true)}`}>
+                    {sumTotal}
+                  </td>
+                </tr>
+              </tfoot>
+            );
+          })()}
         </table>
         {filtered.length > visibleLimit && (
           <div className="px-3 py-2.5 bg-slate-50 dark:bg-slate-950/70 border-t border-slate-200 dark:border-slate-700/60 flex flex-wrap items-center justify-center gap-2">

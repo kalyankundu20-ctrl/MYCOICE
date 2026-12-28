@@ -43,18 +43,18 @@ export const LimitPrizeView = memo(function LimitPrizeView({
       <div className="kk-surface-card rounded-2xl overflow-hidden">
         <table className="w-full table-fixed border-collapse">
           <thead>
-            <tr className="bg-gradient-to-r from-rose-900 via-rose-800 to-red-800 text-rose-50 text-[8.5px] sm:text-xs font-bold uppercase tracking-normal sm:tracking-[0.03em]">
-              <th className="w-[9%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">TIME</th>
-              <th className="w-[19%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">NUMBER</th>
-              <th className="w-[9%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">RANK</th>
-              <th className="w-[9%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">ITEM</th>
-              <th className="w-[15%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">PRIZE</th>
-              <th className="w-[12%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">VC</th>
-              <th className="w-[10%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10 truncate">SVC</th>
-              <th className="w-[17%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center truncate">TOTAL</th>
+            <tr className="bg-gradient-to-r from-rose-900 via-rose-800 to-red-800 text-rose-50 text-[8.5px] sm:text-xs font-bold uppercase tracking-[-0.02em] sm:tracking-[0.03em] whitespace-nowrap">
+              <th className="w-[8.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">TIME</th>
+              <th className="w-[19%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">NUMBER</th>
+              <th className="w-[9%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">RANK</th>
+              <th className="w-[9.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">ITEM</th>
+              <th className="w-[14.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">PRIZE</th>
+              <th className="w-[11.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">VC</th>
+              <th className="w-[10.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">SVC</th>
+              <th className="w-[17.5%] px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center">TOTAL</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-200/80 dark:divide-slate-700/45 text-slate-950 dark:text-slate-100 text-[10px] sm:text-[13.5px] font-mono-tabular">
+          <tbody className="divide-y divide-slate-200/80 dark:divide-slate-700/45 text-slate-950 dark:text-slate-100 text-[12px] sm:text-[15px] font-mono-tabular">
             {groups.length === 0 ? (
               <tr>
                 <td colSpan={8} className="px-4 py-8 text-center font-sans text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-400">
@@ -72,35 +72,35 @@ export const LimitPrizeView = memo(function LimitPrizeView({
                     } hover:bg-rose-50/35 dark:hover:bg-rose-500/15 align-middle`;
                     const rowCells = (
                       <>
-                        <td className="px-1 sm:px-2.5 py-2.5 sm:py-3 text-center font-sans font-bold text-slate-600 dark:text-slate-300 border-r border-slate-200/70 dark:border-slate-700/45 truncate">
+                        <td className="px-0 sm:px-2.5 py-2.5 sm:py-3 text-center font-sans text-[11px] sm:text-[14px] font-bold text-slate-600 dark:text-slate-300 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
                           {row.time}
                         </td>
-                        <td className="px-1 sm:px-2.5 py-2.5 sm:py-3 text-center font-extrabold text-[var(--kk-brand)] dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/45">
+                        <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center text-[13px] sm:text-[15.5px] font-extrabold text-[var(--kk-brand)] dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/45">
                           <div className="whitespace-nowrap">{row.number}</div>
                           {row.sellers && row.sellers.length > 0 && (
-                            <div className="font-sans text-[9.5px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300 leading-tight mt-0.5 whitespace-normal break-words">
+                            <div className="font-sans text-[10px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300 leading-tight mt-0.5 whitespace-normal break-words">
                               {row.sellers.map((s) => `${s.sellerName}(${s.qty})`).join(' · ')}
                             </div>
                           )}
                         </td>
-                        <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-sans font-bold border-r border-slate-200/70 dark:border-slate-700/45">
-                          <span className="inline-block px-1 sm:px-2 py-0.5 rounded border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-[9.5px] sm:text-xs leading-tight">
+                        <td className="px-0 sm:px-2.5 py-2.5 sm:py-3 text-center font-sans font-bold border-r border-slate-200/70 dark:border-slate-700/45">
+                          <span className="inline-block px-1 sm:px-2 py-0.5 rounded border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-[10.5px] sm:text-[13px] leading-tight">
                             {row.rank}
                           </span>
                         </td>
-                        <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-extrabold text-rose-700 dark:text-rose-400 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                        <td className="px-0 sm:px-2.5 py-2.5 sm:py-3 text-center text-[13px] sm:text-[15.5px] font-extrabold text-rose-700 dark:text-rose-400 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
                           {row.item}
                         </td>
-                        <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-semibold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
+                        <td className="px-0 sm:px-2.5 py-2.5 sm:py-3 text-center font-bold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
                           {formatINR(row.prize)}
                         </td>
-                        <td className="px-0.5 sm:px-2 py-2.5 sm:py-3 text-center font-semibold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
+                        <td className="px-0 sm:px-2 py-2.5 sm:py-3 text-center font-bold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
                           {formatINR(row.vc)}
                         </td>
-                        <td className="px-0.5 sm:px-2 py-2.5 sm:py-3 text-center font-semibold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
+                        <td className="px-0 sm:px-2 py-2.5 sm:py-3 text-center font-bold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
                           {formatINR(row.svc ?? 0)}
                         </td>
-                        <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center font-extrabold text-slate-950 dark:text-white tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
+                        <td className="px-0.5 sm:px-2.5 py-2.5 sm:py-3 text-center text-[12.5px] sm:text-[15.5px] font-extrabold text-slate-950 dark:text-white tracking-[-0.03em] sm:tracking-normal whitespace-nowrap">
                           {formatINR(row.total)}
                         </td>
                       </>
