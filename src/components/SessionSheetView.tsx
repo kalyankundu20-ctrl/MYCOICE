@@ -676,14 +676,23 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
             className="w-full text-center cursor-pointer hover:opacity-75"
             title="Tap to see all sellers who contributed to over-limit"
           >
-            {row.limitStatus.split('\n').map((line, idx) => (
-              <span
-                key={idx}
-                className="block whitespace-nowrap font-extrabold text-slate-950 dark:text-rose-200 tracking-[-0.03em] sm:tracking-[-0.01em] leading-[1.25]"
-              >
-                {line}
-              </span>
-            ))}
+            {row.limitStatus.split('\n').map((line, idx) => {
+              const len = line.trim().length;
+              const sizeClass =
+                len >= 13
+                  ? 'text-[10.5px] sm:text-sm tracking-[-0.04em] sm:tracking-[-0.01em]'
+                  : len >= 11
+                    ? 'text-[11px] sm:text-sm tracking-[-0.035em] sm:tracking-[-0.01em]'
+                    : 'tracking-[-0.03em] sm:tracking-[-0.01em]';
+              return (
+                <span
+                  key={idx}
+                  className={`block whitespace-nowrap font-extrabold text-slate-950 dark:text-rose-200 leading-[1.25] ${sizeClass}`}
+                >
+                  {line}
+                </span>
+              );
+            })}
           </button>
         )}
       </td>
@@ -1859,21 +1868,6 @@ export const SessionSheetView = memo(function SessionSheetView({
       sum += filteredRows[i].qty;
     }
     return round2(sum);
-  }, [filteredRows]);
-
-  const hasWideOverLimitStatus = useMemo(() => {
-    for (let i = 0; i < filteredRows.length; i++) {
-      const r = filteredRows[i];
-      if (r.statusType !== 'overlimit' || !r.limitStatus) continue;
-      const lines = r.limitStatus.split('\n');
-      for (let j = 0; j < lines.length; j++) {
-        const clean = lines[j].trim();
-        if (clean.length >= 11 || (clean.includes('-') && clean.length >= 9)) {
-          return true;
-        }
-      }
-    }
-    return false;
   }, [filteredRows]);
 
   const searchStats = useMemo(() => {
@@ -4550,11 +4544,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                 <table className="w-full table-fixed border-collapse">
                   <thead ref={theadRef}>
                     <tr className="kk-table-head text-white text-[10.5px] sm:text-xs font-bold uppercase tracking-[0.03em] whitespace-nowrap">
-                      <th
-                        className={`${
-                          hasWideOverLimitStatus ? 'w-[5%] sm:w-[4%]' : 'w-[5.5%] sm:w-[4%]'
-                        } px-0.5 py-2.5 sm:py-3 text-center border-r border-white/10`}
-                      >
+                      <th className="w-[5.5%] sm:w-[4%] px-0.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         <input
                           type="checkbox"
                           aria-label="Select all rows"
@@ -4566,46 +4556,22 @@ export const SessionSheetView = memo(function SessionSheetView({
                       <th className="hidden sm:table-cell sm:w-[5.5%] px-1 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Time
                       </th>
-                      <th
-                        className={`${
-                          hasWideOverLimitStatus ? 'w-[21%] sm:w-[19%]' : 'w-[22.5%] sm:w-[20.5%]'
-                        } px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10`}
-                      >
+                      <th className="w-[22.5%] sm:w-[20%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Name
                       </th>
-                      <th
-                        className={`${
-                          hasWideOverLimitStatus ? 'w-[9%] sm:w-[9%]' : 'w-[10%] sm:w-[9.5%]'
-                        } px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10`}
-                      >
+                      <th className="w-[10%] sm:w-[9.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Item
                       </th>
-                      <th
-                        className={`${
-                          hasWideOverLimitStatus ? 'w-[13%] sm:w-[13.5%]' : 'w-[14.5%] sm:w-[14.5%]'
-                        } px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10`}
-                      >
+                      <th className="w-[14.5%] sm:w-[14%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Start
                       </th>
-                      <th
-                        className={`${
-                          hasWideOverLimitStatus ? 'w-[8.5%] sm:w-[9.5%]' : 'w-[10.5%] sm:w-[11%]'
-                        } px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10`}
-                      >
+                      <th className="w-[10.5%] sm:w-[11%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         End
                       </th>
-                      <th
-                        className={`${
-                          hasWideOverLimitStatus ? 'w-[9%] sm:w-[9.5%]' : 'w-[10.5%] sm:w-[10.5%]'
-                        } px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10`}
-                      >
+                      <th className="w-[10%] sm:w-[10.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Qty
                       </th>
-                      <th
-                        className={`${
-                          hasWideOverLimitStatus ? 'w-[34.5%] sm:w-[30%]' : 'w-[26.5%] sm:w-[24.5%]'
-                        } px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center whitespace-nowrap`}
-                      >
+                      <th className="w-[27%] sm:w-[25.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center whitespace-nowrap">
                         Limit Status
                       </th>
                     </tr>
