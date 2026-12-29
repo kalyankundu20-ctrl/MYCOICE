@@ -326,20 +326,21 @@ async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
     `Fast OCR: extract every clear front-side ticket row top-to-bottom (left col then right col on 2-col slips). Ignore crossed lines & bleed-through.`,
-    `Output ONLY raw 3-col TSV: Col1<TAB>Col2<TAB>Col3. Zero markdown, notes, or brackets.`,
+    `Output ONLY raw 3-col TSV: Col1<TAB>Col2<TAB>Col3. Zero markdown, notes, brackets, or 4th column.`,
     `Col1: ALWAYS ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 ONLY (5-20).`,
-    `RULE 1 (Front Item): Any front/left/header item (item${prefixLetter}5, ${prefixLetter}5, 5=, 5*, 10-, (5), 5|50058) autofills ALL rows below; NEVER treat trailing numbers after the 5-digit ticket as Col1 (e.g. 28492-93-10 or 53680=10 keeps front item).`,
-    `RULE 2 (No Front Item): ONLY if no front/header item exists, trailing 5/10/15/20 on a SINGLE-ticket row (53680=10->${prefixLetter}10) sets Col1. NEVER treat range Qty (28492-93-10->Col3=93, Qty=10 not item), =50ps, /10pcs, or >20 totals as Col1. Default ${initialPrefix}.`,
+    `RULE 1 (Autofill Header): A standalone item header (${prefixLetter}5, ${prefixLetter}10, 5=, 5*, 10-, (5), 5|50058) autofills ALL ticket rows below it until the next item header (e.g. ${prefixLetter}5 above 12000/12001/12002 then ${prefixLetter}10 above 12000/12001/12002 -> ${prefixLetter}5 for first 3, ${prefixLetter}10 for next 3).`,
+    `RULE 2 (Trailing / Below Prefix): Support trailing item on same line (12000 m5 -> ${prefixLetter}5\\t12000\\t, 12000/09 m5 -> ${prefixLetter}5\\t12000\\t09) OR prefix on the line directly below a bare 5-digit number (12000 then ${prefixLetter}5 below -> ${prefixLetter}5\\t12000\\t). On "5 12000 5" or "10 12000 10", keep front item and drop trailing qty -> ${prefixLetter}5\\t12000\\t.`,
+    `RULE 3 (Trailing Qty Never Col1/Col4): With front item or range, NEVER emit trailing Qty as Col1 or a 4th column (${prefixLetter}5 12000-09=100 -> ${prefixLetter}5\\t12000\\t09; NEVER output 100). ONLY if no front/header item exists, trailing 5/10/15/20 on single-ticket row (53680=10->${prefixLetter}10) sets Col1. Default ${initialPrefix}.`,
     `Col2: Full 5-digit number (separate lines = separate rows).`,
-    `Col3: ONLY same-line dash/to range suffix (53680-89->89, 12340-3->3, 28492-93-10->93, 19600-04=50->04), else empty.`,
+    `Col3: ONLY same-line range suffix from -, /, or "to" (53680-89->89, 12000/09->09, 12000 to 09->09, 12340-3->3, 28492-93-10->93, 19600-04=50->04), else empty.`,
     `Skip =50ps, /5, /10, BOX, BOOK, headers, draw digits (1/6/8), & block totals.`,
   ].join('\n');
 }
 
 function buildFastHydrogenOcrInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `Fast OCR: output ONLY raw 3-col TSV (Col1<TAB>Col2<TAB>Col3) top-to-bottom (left col then right col). Ignore crossed lines & bleed-through. Zero markdown.`,
-    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 ONLY. Front/header item (5=, 5|, item${prefixLetter}5) autofills down & ignores numbers after 5-digit ticket. ONLY if no front item exists, trailing 5/10/15/20 on single-ticket row (53680=10->${prefixLetter}10) sets Col1; NEVER treat range Qty (28492-93-10->Col3=93) or >20 totals as Col1 (start ${initialPrefix}). Col2: 5-digit number. Col3: same-line range suffix only, else empty.`,
+    `Fast OCR: output ONLY raw 3-col TSV (Col1<TAB>Col2<TAB>Col3, NEVER 4th col) top-to-bottom (left col then right col). Ignore crossed lines & bleed-through. Zero markdown.`,
+    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 ONLY (start ${initialPrefix}). Support top header autofill (${prefixLetter}5 above 12000.. then ${prefixLetter}10 above 12000..), trailing item (12000 m5, 12000/09 m5), below item (12000 then ${prefixLetter}5 below), and drop qty ("5 12000 5"->${prefixLetter}5\\t12000\\t, "${prefixLetter}5 12000-09=100"->${prefixLetter}5\\t12000\\t09). Col2: 5-digit number. Col3: same-line range suffix (-, /, "to" e.g. 12000 to 09->09, 12000/09->09), else empty.`,
   ].join('\n');
 }
 
@@ -537,8 +538,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   inputBlocks.push({
     type: 'text',
     text: isMulti
-      ? `Extract ALL rows from Photo 1 to Photo ${validatedImages.length} in exact sequence as raw 3-col TSV (${prefixLetter}5\t53680\t89). Put ===PHOTO N=== before each photo's rows. Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (15, 10).`
-      : `Extract ALL rows top-to-bottom as raw 3-col TSV (${prefixLetter}5\t53680\t89). Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (15, 10).`,
+      ? `Extract ALL rows from EVERY image (Photo 1 through Photo ${validatedImages.length}) in exact order without skipping any photo. Output ===PHOTO 1=== ... ===PHOTO ${validatedImages.length}=== before each photo's raw 3-col TSV (${prefixLetter}5\t12000\t09). Strictly 3 columns only (NEVER output 4th Qty column).`
+      : `Extract ALL rows top-to-bottom as raw 3-col TSV (${prefixLetter}5\t12000\t09). Strictly 3 columns only (NEVER output 4th Qty column). Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (15, 10).`,
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);

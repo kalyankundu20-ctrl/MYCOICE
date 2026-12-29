@@ -743,9 +743,9 @@ export function TicketAiScannerModal({
           );
         } else if (!totalCombinedTsv.trim()) {
           setErrorMsg('Photo me koi 5-digit ticket number nahi mila.');
-        } else if (zeroRowNumbers.length > 0 && result.rows.length === 0) {
+        } else if (zeroRowNumbers.length > 0) {
           setErrorMsg(
-            `Photo ${zeroRowNumbers.join(', ')} me koi 5-digit ticket number nahi mila.`
+            `${zeroRowNumbers.length} photo me data nahi mila (${zeroRowNumbers.join(', ')}) — unhein dobara scan karne ke liye "Re-Scan Failed" dabayein.`
           );
         } else {
           setErrorMsg(null);
