@@ -679,7 +679,7 @@ const VirtualSheetTableRow = memo(function VirtualSheetTableRow({
             {row.limitStatus.split('\n').map((line, idx) => (
               <span
                 key={idx}
-                className="block whitespace-normal break-words font-extrabold text-slate-950 dark:text-rose-200 tracking-[-0.025em] sm:tracking-[-0.01em] leading-[1.25]"
+                className="block whitespace-nowrap font-extrabold text-slate-950 dark:text-rose-200 tracking-[-0.03em] sm:tracking-[-0.01em] leading-[1.25]"
               >
                 {line}
               </span>
@@ -4535,7 +4535,7 @@ export const SessionSheetView = memo(function SessionSheetView({
                 <table className="w-full table-fixed border-collapse">
                   <thead ref={theadRef}>
                     <tr className="kk-table-head text-white text-[10.5px] sm:text-xs font-bold uppercase tracking-[0.03em] whitespace-nowrap">
-                      <th className="w-[5.5%] sm:w-[4%] px-0.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[5%] sm:w-[4%] px-0.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         <input
                           type="checkbox"
                           aria-label="Select all rows"
@@ -4550,19 +4550,19 @@ export const SessionSheetView = memo(function SessionSheetView({
                       <th className="w-[21%] sm:w-[19%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Name
                       </th>
-                      <th className="w-[9.5%] sm:w-[9.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[9%] sm:w-[9%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Item
                       </th>
-                      <th className="w-[13.5%] sm:w-[14%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[13%] sm:w-[13.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Start
                       </th>
-                      <th className="w-[10.5%] sm:w-[11%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[8.5%] sm:w-[9.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         End
                       </th>
-                      <th className="w-[10.5%] sm:w-[10%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
+                      <th className="w-[9%] sm:w-[9.5%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center border-r border-white/10">
                         Qty
                       </th>
-                      <th className="w-[29.5%] sm:w-[27%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center whitespace-nowrap">
+                      <th className="w-[34.5%] sm:w-[30%] px-0.5 sm:px-1.5 py-2.5 sm:py-3 text-center whitespace-nowrap">
                         Limit Status
                       </th>
                     </tr>
