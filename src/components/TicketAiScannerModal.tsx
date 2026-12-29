@@ -41,6 +41,7 @@ import type { SessionId, TicketEntryRow } from '../types/ledger';
 import { AppSounds } from '../utils/sound';
 import {
   extractTicketsToTsv,
+  type ExtractedTicketRow,
   type TicketPrefixLetter,
 } from '../utils/ticketTextExtractor';
 
@@ -166,6 +167,8 @@ export function TicketAiScannerModal({
   const bulkItemOverrideRef = useRef('');
   bulkItemOverrideRef.current = bulkItemOverride;
   const manualOutputTsvRef = useRef<string | null>(null);
+  const sellerManuallyChosenRef = useRef(false);
+  const lastDetectedSignatureRef = useRef('');
   const lastTypingUndoTsRef = useRef<{ source: 'pasteBox' | 'outputBox'; ts: number }>({
     source: 'pasteBox',
     ts: 0,
@@ -324,6 +327,24 @@ export function TicketAiScannerModal({
     return () => window.clearInterval(id);
   }, [scanning]);
 
+  const rawTextExtraction = useMemo(() => {
+    if (!rawTextInput.trim()) {
+      return {
+        rows: [] as ExtractedTicketRow[],
+        tsv: '',
+        lastPrefix: `${activePrefixLetter}5`,
+        skippedLines: 0,
+        detectedSellers: [] as string[],
+        lastSellerName: '',
+      };
+    }
+    return extractTicketsToTsv(rawTextInput, {
+      prefixLetter: activePrefixLetter,
+      initialPrefix: `${activePrefixLetter}5`,
+      knownNames: uniqueSellerNames,
+    });
+  }, [rawTextInput, activePrefixLetter, uniqueSellerNames]);
+
   const computeBaseTsv = useCallback(
     (textVal: string, photoVal: string) => {
       const parts: string[] = [];
@@ -332,6 +353,7 @@ export function TicketAiScannerModal({
         const textRes = extractTicketsToTsv(textVal, {
           prefixLetter: activePrefixLetter,
           initialPrefix: carryPrefix,
+          knownNames: uniqueSellerNames,
         });
         if (textRes.tsv) {
           parts.push(textRes.tsv);
@@ -349,7 +371,7 @@ export function TicketAiScannerModal({
       }
       return parts.join('\n');
     },
-    [activePrefixLetter]
+    [activePrefixLetter, uniqueSellerNames]
   );
 
   // Recompute unified output instantaneously whenever text, photoTsv, or prefix changes (unless manual edit snapshot active)
@@ -376,31 +398,69 @@ export function TicketAiScannerModal({
   }, [rawTextInput, photoTsv, computeBaseTsv, scanning]);
 
   // Parse final editable outputTsv cleanly for live row count & ticket count preview + Sheet Add.
-  // Preserves exact custom item codes (e.g. E10, E25, M10) when rows are already clean 3-column TSV.
+  // Preserves exact custom item codes (e.g. E10, E25, M10) when rows are already clean 3-column TSV,
+  // and preserves auto-detected seller names from pasted text (or explicit 4-column TSV).
   const parsedOutput = useMemo(() => {
     if (!outputTsv.trim()) {
-      return { rows: [], totalQty: 0 };
+      return {
+        rows: [] as Array<{ prefix: string; number: string; range: string; sellerName: string }>,
+        totalQty: 0,
+      };
     }
-    const rows: Array<{ prefix: string; number: string; range: string }> = [];
+    const rawRows: Array<{ prefix: string; number: string; range: string; sellerName: string }> = [];
     const lines = outputTsv.split(/\r?\n/);
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       const strictMatch = trimmed.match(/^([A-Z]{1,2}\d{1,3})\t(\d{5})\t(\d*)$/i);
       if (strictMatch) {
-        rows.push({
+        rawRows.push({
           prefix: strictMatch[1].toUpperCase(),
           number: strictMatch[2],
           range: strictMatch[3] || '',
+          sellerName: '',
         });
       } else {
         const res = extractTicketsToTsv(trimmed, {
           prefixLetter: activePrefixLetter,
           initialPrefix: bulkItemOverride || `${activePrefixLetter}5`,
+          knownNames: uniqueSellerNames,
         });
-        rows.push(...res.rows);
+        for (const r of res.rows) {
+          rawRows.push({
+            prefix: r.prefix,
+            number: r.number,
+            range: r.range,
+            sellerName: (r.sellerName || '').trim().toUpperCase(),
+          });
+        }
       }
     }
+
+    const fallbackPhotoSeller =
+      rawTextExtraction.lastSellerName ||
+      (rawTextExtraction.detectedSellers.length === 1
+        ? rawTextExtraction.detectedSellers[0]
+        : '');
+    const isAutoSyncedOutput = manualOutputTsvRef.current === null;
+    const rows = rawRows.map((r, idx) => {
+      if (r.sellerName) return r;
+      if (isAutoSyncedOutput) {
+        const fromTextRow =
+          idx < rawTextExtraction.rows.length
+            ? (rawTextExtraction.rows[idx].sellerName || '').trim().toUpperCase()
+            : '';
+        return {
+          ...r,
+          sellerName: fromTextRow || fallbackPhotoSeller,
+        };
+      }
+      if (rawTextExtraction.detectedSellers.length === 1) {
+        return { ...r, sellerName: rawTextExtraction.detectedSellers[0] };
+      }
+      return r;
+    });
+
     let totalQty = 0;
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
@@ -416,7 +476,50 @@ export function TicketAiScannerModal({
       totalQty += calc.qty;
     }
     return { rows, totalQty };
-  }, [outputTsv, activePrefixLetter, bulkItemOverride]);
+  }, [outputTsv, activePrefixLetter, bulkItemOverride, uniqueSellerNames, rawTextExtraction]);
+
+  const detectedRowSellers = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const r of parsedOutput.rows) {
+      const s = (r.sellerName || '').trim().toUpperCase();
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        list.push(s);
+      }
+    }
+    if (list.length > 0) return list;
+    return rawTextExtraction.detectedSellers;
+  }, [parsedOutput.rows, rawTextExtraction.detectedSellers]);
+
+  const detectedSignature = detectedRowSellers.join('|');
+
+  useEffect(() => {
+    if (detectedSignature === lastDetectedSignatureRef.current) {
+      return;
+    }
+    lastDetectedSignatureRef.current = detectedSignature;
+    if (detectedRowSellers.length === 1) {
+      sellerManuallyChosenRef.current = false;
+      setSellerName(detectedRowSellers[0]);
+      setErrorMsg((prev) => (prev?.includes('Seller Name') ? null : prev));
+    } else if (detectedRowSellers.length > 1) {
+      sellerManuallyChosenRef.current = false;
+      setSellerName('');
+      setErrorMsg((prev) => (prev?.includes('Seller Name') ? null : prev));
+    } else if (!sellerManuallyChosenRef.current) {
+      setSellerName('');
+    }
+  }, [detectedSignature, detectedRowSellers]);
+
+  const allRowsHaveDetectedSeller =
+    parsedOutput.rows.length > 0 && parsedOutput.rows.every((r) => Boolean(r.sellerName));
+  const hasAutoDetectedSeller =
+    !sellerManuallyChosenRef.current &&
+    (allRowsHaveDetectedSeller ||
+      (detectedRowSellers.length === 1 && parsedOutput.rows.length > 0));
+  const needsSellerSelection =
+    parsedOutput.rows.length > 0 && !sellerName.trim() && !allRowsHaveDetectedSeller;
 
   // Separate Text vs Photo breakdown so user sees exact Text count, Photo count, and Total
   const sourceBreakdown = useMemo(() => {
@@ -439,15 +542,10 @@ export function TicketAiScannerModal({
       return { rows: rows.length, qty };
     };
 
-    let carryPrefix = `${activePrefixLetter}5`;
+    const carryPrefix = rawTextExtraction.lastPrefix || `${activePrefixLetter}5`;
     let textStats = { count: 0, qty: 0 };
     if (rawTextInput.trim().length > 0) {
-      const textRes = extractTicketsToTsv(rawTextInput, {
-        prefixLetter: activePrefixLetter,
-        initialPrefix: carryPrefix,
-      });
-      carryPrefix = textRes.lastPrefix;
-      const sum = sumRows(textRes.rows);
+      const sum = sumRows(rawTextExtraction.rows);
 
       // Count copied messages/blocks (e.g., 8 WhatsApp messages) rather than ticket row count
       const waHeaderRegex =
@@ -481,7 +579,7 @@ export function TicketAiScannerModal({
     }
 
     return { text: textStats, photo: photoStats };
-  }, [rawTextInput, photoTsv, activePrefixLetter, bulkItemOverride]);
+  }, [rawTextInput, rawTextExtraction, photoTsv, activePrefixLetter, bulkItemOverride]);
 
   const handleApplyBulkItem = (code: string) => {
     AppSounds.tap();
@@ -753,11 +851,14 @@ export function TicketAiScannerModal({
     rawTextInputRef.current = '';
     photosRef.current = [];
     bulkItemOverrideRef.current = '';
+    sellerManuallyChosenRef.current = false;
+    lastDetectedSignatureRef.current = '';
     setPhotos([]);
     setRawTextInput('');
     setPhotoTsv('');
     setOutputTsv('');
     setBulkItemOverride('');
+    setSellerName('');
     setProgress(null);
     setElapsedMs(null);
     setErrorMsg(null);
@@ -1401,19 +1502,30 @@ export function TicketAiScannerModal({
   const handleAddToSheet = () => {
     if (readOnly || parsedOutput.rows.length === 0) return;
     const cleanSeller = sellerName.trim().toUpperCase();
-    if (!cleanSeller) {
+    const everyRowDetected = parsedOutput.rows.every((r) => Boolean(r.sellerName));
+    if (!cleanSeller && !everyRowDetected) {
       AppSounds.tap();
       setErrorMsg('Pehle Seller Name select karein, uske baad sheet me Add karein.');
       return;
     }
-    const entries: Array<Omit<TicketEntryRow, 'id'>> = parsedOutput.rows.map((r, idx) => ({
-      name: idx === 0 ? cleanSeller : '',
-      item: r.prefix,
-      start: r.number,
-      end: r.range,
-      qtyOverride: '',
-      rangeOverride: '',
-    }));
+    let prevEffectiveName = '';
+    const entries: Array<Omit<TicketEntryRow, 'id'>> = parsedOutput.rows.map((r, idx) => {
+      const rowDetected = (r.sellerName || '').trim().toUpperCase();
+      const effectiveSeller = sellerManuallyChosenRef.current
+        ? cleanSeller
+        : rowDetected || cleanSeller;
+      const stampedName =
+        idx === 0 || effectiveSeller !== prevEffectiveName ? effectiveSeller : '';
+      prevEffectiveName = effectiveSeller;
+      return {
+        name: stampedName,
+        item: r.prefix,
+        start: r.number,
+        end: r.range,
+        qtyOverride: '',
+        rangeOverride: '',
+      };
+    });
     onAddEntriesToSheet(entries);
 
     // Clear all images whose data was extracted (keep only failed/0-row photos if any) & empty both text/output boxes
@@ -1437,6 +1549,10 @@ export function TicketAiScannerModal({
     rawTextInputRef.current = '';
     bulkItemOverrideRef.current = '';
     manualOutputTsvRef.current = null;
+    if (!sellerManuallyChosenRef.current) {
+      setSellerName('');
+    }
+    lastDetectedSignatureRef.current = '';
     setPhotos(remainingFailedPhotos);
     setPasteHistory({ undo: [], redo: [] });
     setRawTextInput('');
@@ -1889,20 +2005,30 @@ export function TicketAiScannerModal({
                     onChange={(e) => {
                       AppSounds.tap();
                       const val = e.target.value;
+                      sellerManuallyChosenRef.current = Boolean(val.trim());
                       setSellerName(val);
                       if (val.trim() && errorMsg?.includes('Seller Name')) {
                         setErrorMsg(null);
                       }
                     }}
                     className={`w-full h-9 pl-3 pr-8 text-xs font-extrabold uppercase rounded-xl border bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 appearance-none cursor-pointer ${
-                      parsedOutput.rows.length > 0 && !sellerName.trim()
+                      needsSellerSelection
                         ? 'border-amber-500 dark:border-amber-400 ring-1 ring-amber-400/60 focus:ring-amber-500'
-                        : 'border-slate-300 dark:border-slate-700 focus:ring-indigo-500'
+                        : hasAutoDetectedSeller
+                          ? 'border-emerald-500 dark:border-emerald-400 ring-1 ring-emerald-400/40 focus:ring-emerald-500'
+                          : 'border-slate-300 dark:border-slate-700 focus:ring-indigo-500'
                     }`}
                   >
                     <option value="">
-                      -- Select Seller ({uniqueSellerNames.length}) --
+                      {detectedRowSellers.length > 1 && allRowsHaveDetectedSeller
+                        ? `-- Auto (${detectedRowSellers.length}): ${detectedRowSellers.join(', ')} --`
+                        : `-- Select Seller (${uniqueSellerNames.length}) --`}
                     </option>
+                    {sellerName.trim() && !uniqueSellerNames.includes(sellerName.trim().toUpperCase()) && (
+                      <option value={sellerName.trim().toUpperCase()}>
+                        {sellerName.trim().toUpperCase()} (Auto)
+                      </option>
+                    )}
                     {uniqueSellerNames.map((n) => (
                       <option key={n} value={n}>
                         {n}
@@ -1912,9 +2038,16 @@ export function TicketAiScannerModal({
                   <ChevronDown className="w-4 h-4 text-slate-500 dark:text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
                 </div>
               </div>
-              {parsedOutput.rows.length > 0 && !sellerName.trim() && (
+              {needsSellerSelection && (
                 <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300 text-right">
                   Sheet me Add karne ke liye pehle Seller Name select karein
+                </div>
+              )}
+              {!needsSellerSelection && hasAutoDetectedSeller && (
+                <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 text-right">
+                  {detectedRowSellers.length > 1
+                    ? `Auto Sellers detected (${detectedRowSellers.join(', ')}) · Direct Add karein`
+                    : `Auto Seller: ${detectedRowSellers[0]} · Direct Add karein`}
                 </div>
               )}
             </div>
@@ -1938,7 +2071,7 @@ export function TicketAiScannerModal({
             {!readOnly && (
               <button
                 type="button"
-                disabled={parsedOutput.rows.length === 0 || scanning || !sellerName.trim()}
+                disabled={parsedOutput.rows.length === 0 || scanning || needsSellerSelection}
                 onClick={handleAddToSheet}
                 className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl text-xs font-extrabold text-white bg-gradient-to-r from-indigo-600 to-teal-600 hover:from-indigo-700 hover:to-teal-700 disabled:opacity-40 cursor-pointer shadow-xs"
               >

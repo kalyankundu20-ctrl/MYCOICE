@@ -16,6 +16,7 @@ export interface ExtractedTicketRow {
   prefix: string; // e.g. 'M5', 'M10'
   number: string; // 5-digit string e.g. '53680'
   range: string; // e.g. '89', '09', '455', or ''
+  sellerName?: string; // Optional detected seller name (uppercase)
 }
 
 export interface TicketExtractionResult {
@@ -23,6 +24,8 @@ export interface TicketExtractionResult {
   tsv: string;
   lastPrefix: string;
   skippedLines: number;
+  detectedSellers: string[];
+  lastSellerName: string;
 }
 
 const VALID_MULTIPLIERS = new Set([5, 10, 15, 20]);
@@ -313,10 +316,271 @@ function cleanLineForParsing(rawLine: string): string {
   return s.trim();
 }
 
+const NON_SELLER_WORDS = new Set([
+  'AM',
+  'PM',
+  'TO',
+  'NO',
+  'SL',
+  'OK',
+  'ERR',
+  'RS',
+  'TK',
+  'M',
+  'D',
+  'E',
+  'S',
+  'P',
+  'SAME',
+  'SEM',
+  'SM',
+  'PIS',
+  'PCS',
+  'PS',
+  'PC',
+  'PICH',
+  'PIC',
+  'PISH',
+  'PICE',
+  'PIECE',
+  'PIECES',
+  'PISS',
+  'BOX',
+  'BOOK',
+  'BOOKING',
+  'TICKET',
+  'TICKETS',
+  'ITEM',
+  'ITEMS',
+  'TOTAL',
+  'GRAND',
+  'SUM',
+  'QTY',
+  'COUNT',
+  'LIMIT',
+  'STATUS',
+  'PRIZE',
+  'WIN',
+  'MORNING',
+  'DAY',
+  'EVENING',
+  'NIGHT',
+  'DATE',
+  'PAGE',
+  'IMG',
+  'IMAGE',
+  'PHOTO',
+  'PHOTOS',
+  'SLIP',
+  'SLIPS',
+  'TEXT',
+  'TSV',
+  'CSV',
+  'PLAIN',
+  'PLAINTEXT',
+  'START',
+  'END',
+  'NAME',
+  'SELLER',
+  'SELLERS',
+  'NUMBER',
+  'NUMBERS',
+  'RANGE',
+  'SHEET',
+  'DATA',
+  'OUTPUT',
+  'COL',
+  'COLUMN',
+  'ALL',
+  'DEAR',
+  'NAGALAND',
+  'LOTTERY',
+  'DRAW',
+  'RESULT',
+  'RESULTS',
+  'MOR',
+  'EVE',
+  'NEW',
+  'OLD',
+  'ADD',
+  'COPY',
+  'FROM',
+  'SEND',
+  'SENT',
+  'FOR',
+  'AND',
+  'THE',
+  'IN',
+  'ON',
+  'AT',
+  'BY',
+  'OF',
+  'OR',
+  'YOU',
+  'ME',
+  'MY',
+]);
+
+function escapeRegexLiteral(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildKnownNamesLookup(knownNames?: string[]): string[] {
+  if (!knownNames || knownNames.length === 0) return [];
+  const seen = new Set<string>();
+  const list: string[] = [];
+  for (const raw of knownNames) {
+    const clean = (raw || '').trim().replace(/\s+/g, ' ').toUpperCase();
+    if (!clean || seen.has(clean)) continue;
+    if (/^(?:[A-Z]{1,2}\d{1,3}|\d{1,2}\s*(?:AM|PM))$/.test(clean)) continue;
+    seen.add(clean);
+    list.push(clean);
+  }
+  // Match longest multi-word names first
+  list.sort((a, b) => b.length - a.length);
+  return list;
+}
+
+function isValidSellerCandidateText(candidate: string, knownSet: Set<string>): boolean {
+  const clean = candidate.trim().replace(/\s+/g, ' ').toUpperCase();
+  if (!clean || clean.length < 2 || clean.length > 30) return false;
+  if (knownSet.has(clean)) return true;
+  if (/\d/.test(clean)) return false;
+  if (/^[A-Z]{1,2}\d{1,3}$/.test(clean)) return false;
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > 3) return false;
+  let totalLetters = 0;
+  for (const w of words) {
+    const alphaOnly = w.replace(/[^A-Z]/g, '');
+    if (alphaOnly.length < 2 && words.length === 1) return false;
+    totalLetters += alphaOnly.length;
+    if (NON_SELLER_WORDS.has(w) || NON_SELLER_WORDS.has(alphaOnly)) return false;
+  }
+  return totalLetters >= 2 && /^[A-Z][A-Z.\s]*[A-Z.]$/.test(clean);
+}
+
+function extractWhatsAppSenderIfKnown(rawLine: string, knownList: string[]): string {
+  if (knownList.length === 0) return '';
+  const m = rawLine
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim()
+    .match(
+      /^\[?\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4},?\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?\]?\s*(?:-\s*)?([^:\n]{1,40}):\s*/i
+    );
+  if (!m) return '';
+  const senderUpper = m[1].trim().replace(/\s+/g, ' ').toUpperCase();
+  for (const k of knownList) {
+    if (senderUpper === k || senderUpper.includes(k)) {
+      return k;
+    }
+  }
+  return '';
+}
+
+function tryParseStandaloneSellerHeader(
+  rawLine: string,
+  knownList: string[],
+  knownSet: Set<string>
+): string {
+  if (!rawLine || /\d{5}/.test(rawLine)) return '';
+  // Ignore raw WhatsApp timestamp header-only line with timestamp; let cleanLineForParsing expose body if any
+  let s = rawLine
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[—–−―]/g, '-')
+    .replace(/\[(?:span|cite)[^\]]*\]/gi, '')
+    .trim();
+
+  // Strip WhatsApp timestamp prefix if followed by actual header text (not empty)
+  s = s.replace(
+    /^\[?\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4},?\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?\]?\s*(?:-\s*)?[^:\n]{0,40}:\s*/i,
+    ''
+  );
+  // Strip optional explicit labels like "Seller:" / "Name:" / "Party:"
+  s = s.replace(/^(?:seller\s*name|party\s*name|seller|party|name)\s*[:=\-]\s*/i, '');
+  // Strip optional trailing session/time tag like "SUJOY - 1PM" or "SUJOY (6PM)" or trailing colon/dash
+  s = s.replace(/\s*(?:[-–—|/]|[(])\s*(?:1|6|8)\s*pm\)?\s*$/i, '');
+  s = s.replace(/[:.\-\s]+$/, '').trim();
+  if (!s) return '';
+
+  const upper = s.replace(/\s+/g, ' ').toUpperCase();
+  if (knownSet.has(upper)) return upper;
+
+  // Check if line matches "<KNOWN NAME> <session/noise>"
+  for (const k of knownList) {
+    const re = new RegExp(`^${escapeRegexLiteral(k)}(?:\\s*[:\\-]\\s*|\\s+(?:1|6|8)\\s*pm\\s*$|$)`, 'i');
+    if (re.test(upper)) return k;
+  }
+
+  return isValidSellerCandidateText(upper, knownSet) ? upper : '';
+}
+
+function stripLeadingInlineSeller(
+  rawLine: string,
+  knownList: string[],
+  knownSet: Set<string>
+): { sellerName: string; strippedLine: string } {
+  const s = rawLine
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[—–−―]/g, '-')
+    .trim();
+
+  if (!s) return { sellerName: '', strippedLine: rawLine };
+
+  // 1. Exact match against known seller names at the start of line
+  for (const k of knownList) {
+    const re = new RegExp(
+      `^${escapeRegexLiteral(k)}(?:\\s*[:=\\-/]+\\s*|\\s+)(?=(?:[A-Za-z(]{0,4}\\s*[-:(/*]?\\s*)?\\d)`,
+      'i'
+    );
+    const m = s.match(re);
+    if (m) {
+      return {
+        sellerName: k,
+        strippedLine: s.slice(m[0].length).trim(),
+      };
+    }
+  }
+
+  // 2. Generic 1-or-2 alphabetic word leading seller name followed by ticket item/number
+  //    Examples: "SUJOY M10 96281", "SUJOY 10=96281", "SUJOY - 5=96281", "SUJOY: 96281", "RAJ KUMAR M5 12345"
+  const genericLead = s.match(
+    /^\s*([A-Za-z]{2,20}(?:\s+[A-Za-z]{2,20})?)(?:\s*[:=\-/]+\s*|\s+)(?=(?:[A-Za-z]{1,2}\s*[-:(/*]?\s*\d{1,3}|\d{1,3}\s*(?:[=)\]:/\\|_*×-]|\s*(?:same|sem|sm|m|d|e)\b)|\d{5})\b)/i
+  );
+  if (genericLead) {
+    const candidate = genericLead[1].trim().replace(/\s+/g, ' ').toUpperCase();
+    // Avoid misclassifying "E5" or "M10" (already prevented by [A-Za-z]{2,20}), or shorthand keywords like "same 12345"
+    if (isValidSellerCandidateText(candidate, knownSet)) {
+      return {
+        sellerName: candidate,
+        strippedLine: s.slice(genericLead[0].length).trim(),
+      };
+    }
+  }
+
+  // If 2-word check didn't pass (e.g. "SUJOY NO 96281" or first word only), try single leading word
+  const singleLead = s.match(
+    /^\s*([A-Za-z]{2,20})(?:\s*[:=\-/]+\s*|\s+)(?=(?:[A-Za-z]{1,2}\s*[-:(/*]?\s*\d{1,3}|\d{1,3}\s*(?:[=)\]:/\\|_*×-]|\s*(?:same|sem|sm|m|d|e)\b)|\d{5})\b)/i
+  );
+  if (singleLead) {
+    const candidate = singleLead[1].trim().toUpperCase();
+    if (isValidSellerCandidateText(candidate, knownSet)) {
+      return {
+        sellerName: candidate,
+        strippedLine: s.slice(singleLead[0].length).trim(),
+      };
+    }
+  }
+
+  return { sellerName: '', strippedLine: rawLine };
+}
+
 /**
  * Parse a single cleaned line into 0 or more ExtractedTicketRows.
  * Supports:
- * - Already tab-separated rows: "M5\t53680\t89" or "E5\t41484\t"
+ * - Already tab-separated rows: "M5\t53680\t89" or "E5\t41484\t" or "SUJOY\tM10\t96281\t"
+ * - Inline leading seller name: "SUJOY M10 96281", "SUJOY 10=96281"
  * - Prefix=Number: "E5=41484", "5=23456", "10=13400", "M15-53680"
  * - Prefix) Number: "5) 95200 - 19 - 50", "5) 95141 - 5", "10) 18706 - 09 - 20"
  * - Word range: "5=13400 to 13409. =50", "5=86705. To. 86709. =25", "53680_to_89"
@@ -328,23 +592,39 @@ function parseTicketLine(
   rawLine: string,
   prefixLetter: TicketPrefixLetter,
   currentPrefix: string,
-  hasFrontPrefixInBlock: boolean
+  hasFrontPrefixInBlock: boolean,
+  knownList: string[] = [],
+  knownSet: Set<string> = new Set(),
+  currentSeller = ''
 ): {
   rows: ExtractedTicketRow[];
   nextPrefix: string;
   hadExplicitPrefix: boolean;
   hadFrontPrefix: boolean;
+  detectedSeller: string;
 } {
+  const attachSeller = (
+    list: ExtractedTicketRow[],
+    seller: string
+  ): ExtractedTicketRow[] =>
+    seller ? list.map((r) => ({ ...r, sellerName: seller })) : list;
+
   // Fast path: already strict 2-, 3-, or 4-column TSV (e.g. from AI, Excel, or KK Sheet Copy)
   if (rawLine.includes('\t')) {
-    const cols = rawLine.split('\t').map((c) => c.trim());
-    // 4-column copied sheet row: "SONU\tM5\t39960\t65" or "\tM5\t39960\t"
+    let cols = rawLine.split('\t').map((c) => c.trim());
+    // Drop optional leading session label column like "1PM\tSUJOY\tM10\t96281"
+    if (cols.length >= 4 && /^(1PM|6PM|8PM)$/i.test(cols[0])) {
+      cols = cols.slice(1);
+    }
+    // 4-column copied sheet row or 3-col seller row: "SONU\tM5\t39960\t65" or "SUJOY\t10\t96281" or "\tM5\t39960\t"
     if (cols.length >= 3) {
+      const col0Upper = cols[0].replace(/^↳\s*/, '').trim().toUpperCase();
       const sItem = cols[1].replace(/[^A-Za-z0-9]/g, '').toUpperCase();
       const sNum = cols[2].replace(/\D/g, '');
       const sRange = (cols[3] || '').replace(/\D/g, '');
-      const sMatch = sItem.match(/^[A-Z]+(\d{1,3})$/);
-      if (sMatch && /^\d{5}$/.test(sNum)) {
+      const sMatch = sItem.match(/^[A-Z]*(\d{1,3})$/);
+      const col0IsItemOrDigits = /^[A-Z]{1,2}\d{1,3}$/.test(col0Upper) || /^\d+$/.test(col0Upper);
+      if (!col0IsItemOrDigits && sMatch && /^\d{5}$/.test(sNum)) {
         const mult = parseInt(sMatch[1], 10);
         const normPrefix = VALID_MULTIPLIERS.has(mult) ? `${prefixLetter}${mult}` : currentPrefix;
         const effectiveMult = parseInt(normPrefix.replace(/\D/g, ''), 10) || 5;
@@ -352,18 +632,43 @@ function parseTicketLine(
           sRange && !isLikelyQuantityNotRange(sNum, sRange, effectiveMult, '-')
             ? normalizeRangeSuffix(sNum, sRange)
             : '';
+        const tsvSeller = isValidSellerCandidateText(col0Upper, knownSet) ? col0Upper : currentSeller;
         return {
-          rows: [{ prefix: normPrefix, number: sNum, range: normRange }],
+          rows: attachSeller([{ prefix: normPrefix, number: sNum, range: normRange }], tsvSeller),
           nextPrefix: normPrefix,
           hadExplicitPrefix: VALID_MULTIPLIERS.has(mult),
           hadFrontPrefix: VALID_MULTIPLIERS.has(mult),
+          detectedSeller: isValidSellerCandidateText(col0Upper, knownSet) ? col0Upper : '',
         };
       }
     }
     if (cols.length >= 2) {
+      const rawCol0 = cols[0].replace(/^↳\s*/, '').trim();
+      const col0SellerUpper = rawCol0.toUpperCase();
       const c0 = cols[0].replace(/[^A-Za-z0-9]/g, '').toUpperCase();
       let c1 = cols[1].replace(/\D/g, '');
       const c2 = (cols[2] || '').replace(/\D/g, '');
+
+      // Handle 2-column "SUJOY\t96281" or "SUJOY\t96281\t85"
+      if (
+        isValidSellerCandidateText(col0SellerUpper, knownSet) &&
+        !/^[A-Z]{1,2}\d{1,3}$/.test(c0) &&
+        /^\d{5}$/.test(c1)
+      ) {
+        const effectiveMult = parseInt(currentPrefix.replace(/\D/g, ''), 10) || 5;
+        const normRange =
+          c2 && !isLikelyQuantityNotRange(c1, c2, effectiveMult, '-')
+            ? normalizeRangeSuffix(c1, c2)
+            : '';
+        return {
+          rows: attachSeller([{ prefix: currentPrefix, number: c1, range: normRange }], col0SellerUpper),
+          nextPrefix: currentPrefix,
+          hadExplicitPrefix: false,
+          hadFrontPrefix: false,
+          detectedSeller: col0SellerUpper,
+        };
+      }
+
       const pMatch = c0.match(/^[A-Z]*(\d{1,3})$/);
       if (pMatch) {
         const mult = parseInt(pMatch[1], 10);
@@ -384,10 +689,11 @@ function parseTicketLine(
           normRange = recoverGluedRangeToken(c1, c2, normPrefix);
         }
         return {
-          rows: [{ prefix: normPrefix, number: c1, range: normRange }],
+          rows: attachSeller([{ prefix: normPrefix, number: c1, range: normRange }], currentSeller),
           nextPrefix: normPrefix,
           hadExplicitPrefix: VALID_MULTIPLIERS.has(mult),
           hadFrontPrefix: VALID_MULTIPLIERS.has(mult),
+          detectedSeller: '',
         };
       }
       // Also handle blank Col1 with autofill: "\t53680\t89"
@@ -401,18 +707,34 @@ function parseTicketLine(
           normRange = recoverGluedRangeToken(c1, c2, currentPrefix);
         }
         return {
-          rows: [{ prefix: currentPrefix, number: c1, range: normRange }],
+          rows: attachSeller([{ prefix: currentPrefix, number: c1, range: normRange }], currentSeller),
           nextPrefix: currentPrefix,
           hadExplicitPrefix: false,
           hadFrontPrefix: false,
+          detectedSeller: '',
         };
       }
     }
   }
 
-  const line = cleanLineForParsing(rawLine);
+  const waKnownSender = extractWhatsAppSenderIfKnown(rawLine, knownList);
+  const cleanedRaw = cleanLineForParsing(rawLine);
+  const { sellerName: inlineSeller, strippedLine } = stripLeadingInlineSeller(
+    cleanedRaw,
+    knownList,
+    knownSet
+  );
+  const line = strippedLine.trim();
+  const effectiveSeller = inlineSeller || waKnownSender || currentSeller;
+
   if (!line || shouldSkipWholeLine(line)) {
-    return { rows: [], nextPrefix: currentPrefix, hadExplicitPrefix: false, hadFrontPrefix: false };
+    return {
+      rows: [],
+      nextPrefix: currentPrefix,
+      hadExplicitPrefix: false,
+      hadFrontPrefix: false,
+      detectedSeller: inlineSeller || waKnownSender || '',
+    };
   }
 
   let activePrefix = currentPrefix;
@@ -480,10 +802,11 @@ function parseTicketLine(
       }
     }
     return {
-      rows: multiRows,
+      rows: attachSeller(multiRows, effectiveSeller),
       nextPrefix: activePrefix,
       hadExplicitPrefix: anyFrontOnLine || multiRows.some((r) => r.prefix !== currentPrefix),
       hadFrontPrefix: anyFrontOnLine,
+      detectedSeller: inlineSeller || waKnownSender || '',
     };
   }
 
@@ -497,10 +820,11 @@ function parseTicketLine(
     const count = normEnd ? getRangeTicketCount(pStart, normEnd) : 0;
     if (normEnd && count === 2) {
       return {
-        rows: [{ prefix: activePrefix, number: pStart, range: normEnd }],
+        rows: attachSeller([{ prefix: activePrefix, number: pStart, range: normEnd }], effectiveSeller),
         nextPrefix: activePrefix,
         hadExplicitPrefix: hasExplicitLeadingPrefix,
         hadFrontPrefix: hasExplicitLeadingPrefix,
+        detectedSeller: inlineSeller || waKnownSender || '',
       };
     }
     const second5 =
@@ -509,13 +833,17 @@ function parseTicketLine(
         : pStart.slice(0, 5 - pRawEnd.length) + pRawEnd;
     if (/^\d{5}$/.test(second5) && second5 !== pStart) {
       return {
-        rows: [
-          { prefix: activePrefix, number: pStart, range: '' },
-          { prefix: activePrefix, number: second5, range: '' },
-        ],
+        rows: attachSeller(
+          [
+            { prefix: activePrefix, number: pStart, range: '' },
+            { prefix: activePrefix, number: second5, range: '' },
+          ],
+          effectiveSeller
+        ),
         nextPrefix: activePrefix,
         hadExplicitPrefix: hasExplicitLeadingPrefix,
         hadFrontPrefix: hasExplicitLeadingPrefix,
+        detectedSeller: inlineSeller || waKnownSender || '',
       };
     }
   }
@@ -529,7 +857,13 @@ function parseTicketLine(
     hasFrontPrefixInBlock
   );
   if (!single) {
-    return { rows: [], nextPrefix: currentPrefix, hadExplicitPrefix: false, hadFrontPrefix: false };
+    return {
+      rows: [],
+      nextPrefix: currentPrefix,
+      hadExplicitPrefix: false,
+      hadFrontPrefix: false,
+      detectedSeller: inlineSeller || waKnownSender || '',
+    };
   }
 
   const hadFrontPrefix = hasExplicitLeadingPrefix || single.hadFrontPrefix;
@@ -539,10 +873,11 @@ function parseTicketLine(
     single.row.prefix !== currentPrefix;
 
   return {
-    rows: [single.row],
+    rows: attachSeller([single.row], effectiveSeller),
     nextPrefix: single.row.prefix,
     hadExplicitPrefix: explicitOnLine,
     hadFrontPrefix,
+    detectedSeller: inlineSeller || waKnownSender || '',
   };
 }
 
@@ -741,12 +1076,27 @@ export function extractTicketsToTsv(
   options?: {
     prefixLetter?: TicketPrefixLetter;
     initialPrefix?: string;
+    knownNames?: string[];
   }
 ): TicketExtractionResult {
   const prefixLetter: TicketPrefixLetter = options?.prefixLetter || 'M';
   const initMultMatch = (options?.initialPrefix || '').match(/(\d{1,3})/);
   const initMultVal = initMultMatch ? parseInt(initMultMatch[1], 10) : 5;
   let currentPrefix = `${prefixLetter}${VALID_MULTIPLIERS.has(initMultVal) ? initMultVal : 5}`;
+
+  const knownList = buildKnownNamesLookup(options?.knownNames);
+  const knownSet = new Set(knownList);
+  let currentSeller = '';
+  const detectedSellers: string[] = [];
+  const seenSellers = new Set<string>();
+  const recordDetectedSeller = (name: string) => {
+    const clean = (name || '').trim().toUpperCase();
+    if (!clean) return;
+    if (!seenSellers.has(clean)) {
+      seenSellers.add(clean);
+      detectedSellers.push(clean);
+    }
+  };
 
   const rows: ExtractedTicketRow[] = [];
   let skippedLines = 0;
@@ -778,6 +1128,21 @@ export function extractTicketsToTsv(
       hasFrontPrefixInBlock = false;
       blockRowCount = 0;
       blockQtySum = 0;
+    }
+
+    // Check standalone seller header line (e.g. "SUJOY", "MY CHOICE", "SUJOY - 1PM")
+    if (!/\d{5}/.test(trimmed) && !trimmed.includes('\t')) {
+      const headerSeller = tryParseStandaloneSellerHeader(trimmed, knownList, knownSet);
+      if (headerSeller) {
+        currentSeller = headerSeller;
+        recordDetectedSeller(headerSeller);
+        pendingBareRowIndices = [];
+        hasActiveTopHeader = false;
+        hasFrontPrefixInBlock = false;
+        blockRowCount = 0;
+        blockQtySum = 0;
+        continue;
+      }
     }
 
     // Strip WhatsApp timestamps/labels before checking standalone multiplier line ("10", "M10", "10=", "5)", "10 sem")
@@ -849,9 +1214,24 @@ export function extractTicketsToTsv(
       }
     }
 
-    const parsed = parseTicketLine(trimmed, prefixLetter, currentPrefix, hasFrontPrefixInBlock);
+    const parsed = parseTicketLine(
+      trimmed,
+      prefixLetter,
+      currentPrefix,
+      hasFrontPrefixInBlock,
+      knownList,
+      knownSet,
+      currentSeller
+    );
+    if (parsed.detectedSeller) {
+      currentSeller = parsed.detectedSeller;
+      recordDetectedSeller(parsed.detectedSeller);
+    }
     if (parsed.rows.length > 0) {
       const startIdx = rows.length;
+      for (const r of parsed.rows) {
+        if (r.sellerName) recordDetectedSeller(r.sellerName);
+      }
       rows.push(...parsed.rows);
       currentPrefix = parsed.nextPrefix;
       for (const r of parsed.rows) {
@@ -884,6 +1264,8 @@ export function extractTicketsToTsv(
     tsv,
     lastPrefix: currentPrefix,
     skippedLines,
+    detectedSellers,
+    lastSellerName: currentSeller,
   };
 }
 

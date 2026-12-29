@@ -11,7 +11,6 @@ import {
   Pencil,
   Plus,
   Redo2,
-  Scissors,
   Search,
   Sparkles,
   Trash2,
@@ -3370,114 +3369,6 @@ export const SessionSheetView = memo(function SessionSheetView({
     handleClearSelection,
   ]);
 
-  const handlePasteAtSelection = async () => {
-    if (readOnly) return;
-    AppSounds.tap();
-    try {
-      const clip = await navigator.clipboard.readText();
-      if (clip && clip.trim()) {
-        // If user selected a cell column/grid and copied plain column values, paste straight into selected cells
-        if (hasMultiCellRange && cellRangeBounds) {
-          const clipLines = clip
-            .replace(/\r/g, '')
-            .split('\n')
-            .map((l) => l.trim())
-            .filter(Boolean);
-          const isSingleColSelection = cellRangeBounds.minCol === cellRangeBounds.maxCol;
-          const colKey = EDITABLE_COLS[cellRangeBounds.minCol];
-          const looksLikeSimpleValues =
-            isSingleColSelection &&
-            clipLines.length > 0 &&
-            clipLines.every((l) => !l.includes('\t') && !l.includes('='));
-
-          if (looksLikeSimpleValues && colKey) {
-            const patches: Array<{ rowId: string; patch: Partial<TicketEntryRow> }> = [];
-            for (let r = cellRangeBounds.minRow; r <= cellRangeBounds.maxRow; r++) {
-              const targetRow = filteredRows[r];
-              if (!targetRow) continue;
-              const val = clipLines[(r - cellRangeBounds.minRow) % clipLines.length];
-              const patch: Partial<TicketEntryRow> = {};
-              if (colKey === 'name') {
-                patch.name = val.toUpperCase();
-              } else if (colKey === 'item') {
-                patch.item = normalizeSessionItem(val, sessionPrefix, false);
-                patch.qtyOverride = '';
-                patch.rangeOverride = '';
-              } else if (colKey === 'start') {
-                patch.start = val.replace(/\D/g, '').slice(0, 5);
-                patch.qtyOverride = '';
-                patch.rangeOverride = '';
-              } else if (colKey === 'end') {
-                patch.end = val.replace(/\D/g, '').slice(0, 5);
-                patch.qtyOverride = '';
-                patch.rangeOverride = '';
-              } else if (colKey === 'qtyOverride') {
-                patch.qtyOverride = val.replace(/[^\d.]/g, '');
-              }
-              patches.push({ rowId: targetRow.id, patch });
-            }
-            if (patches.length > 0) {
-              let qtySum = 0;
-              for (const p of patches) {
-                const orig = filteredRows.find((r) => r.id === p.rowId);
-                if (!orig) continue;
-                const merged: TicketEntryRow = {
-                  id: orig.id,
-                  name: p.patch.name ?? orig.name,
-                  item: p.patch.item ?? orig.item,
-                  start: p.patch.start ?? orig.start,
-                  end: p.patch.end ?? orig.end,
-                  qtyOverride: p.patch.qtyOverride ?? orig.qtyOverride,
-                  rangeOverride: p.patch.rangeOverride ?? orig.rangeOverride,
-                };
-                const calc = computeRowQtyAndRange(merged);
-                if (Number.isFinite(calc.qty)) qtySum += calc.qty;
-              }
-              const roundedQty = Math.round(qtySum * 100) / 100;
-              AppSounds.success();
-              onBatchPatchRows(patches);
-              setTopCopyPasteBanner({
-                mode: 'paste',
-                rows: patches.length,
-                qty: roundedQty,
-                detail: `${patches.length} cells`,
-              });
-              showPasteNotice(
-                `Pasted ${patches.length} cells · Count: ${formatINR(roundedQty)}`
-              );
-              clearSelection();
-              return;
-            }
-          }
-        }
-
-        const parsed = parsePastedTicketText(clip, {
-          defaultName: qName,
-          defaultItem: normalizeSessionItem(qItem, sessionPrefix, true),
-          knownNames: availableNames,
-          forcePrefix: sessionPrefix,
-        });
-        if (parsed.length > 0) {
-          const targetId =
-            selectedRowIds.size >= 1
-              ? filteredRows.find((r) => selectedRowIds.has(r.id))?.id
-              : cellRangeBounds
-                ? filteredRows[cellRangeBounds.minRow]?.id
-                : rangeAnchor
-                  ? filteredRows[rangeAnchor.rowIdx]?.id
-                  : undefined;
-          commitParsedEntriesWithDupGuard(parsed, targetId, false);
-          clearSelection();
-          return;
-        }
-      }
-    } catch {
-      // Fallback to paste box if clipboard API requires gesture inside box
-    }
-    setPastePanelOpen(true);
-    requestAnimationFrame(() => pasteTextareaRef.current?.focus());
-  };
-
   const handleSmartCellPaste = (
     e: React.ClipboardEvent<HTMLInputElement>,
     targetRowId?: string
@@ -5195,26 +5086,28 @@ export const SessionSheetView = memo(function SessionSheetView({
                   }`}
                 >
             {/* Google Sheets fx Stats Row: fx | SUM | COUNT */}
-            <div className="flex items-stretch border-b border-slate-200 dark:border-slate-700/70 bg-white dark:bg-[#0B162C] overflow-x-auto no-scrollbar font-mono-tabular">
+            <div className="flex items-stretch border-b border-slate-200 dark:border-slate-700/70 bg-white dark:bg-[#0B162C] font-mono-tabular">
               <div className="shrink-0 px-3 py-2 flex items-center justify-center border-r border-slate-200 dark:border-slate-700/70 bg-slate-50 dark:bg-slate-900/90">
                 <span className="font-serif italic font-extrabold text-base text-blue-600 dark:text-teal-300 select-none">
                   fx
                 </span>
               </div>
-              {selectionCalc.numericCount > 0 ? (
-                <>
-                  <div className="shrink-0 px-3 py-2 border-r border-slate-200 dark:border-slate-700/70 text-xs font-extrabold text-slate-950 dark:text-white whitespace-nowrap bg-blue-50/60 dark:bg-teal-500/15">
-                    SUM: <span className="text-blue-700 dark:text-teal-300">{formatINR(selectionCalc.sum)}</span>
+              <div className="flex-1 min-w-0 flex items-center justify-center gap-3.5 px-3 py-2 overflow-x-auto no-scrollbar">
+                {selectionCalc.numericCount > 0 ? (
+                  <>
+                    <div className="shrink-0 px-3 py-0.5 rounded-lg text-sm sm:text-[15px] font-extrabold text-slate-950 dark:text-white whitespace-nowrap bg-blue-50/80 dark:bg-teal-500/15 border border-blue-200/70 dark:border-teal-400/30">
+                      SUM: <span className="text-blue-700 dark:text-teal-300">{formatINR(selectionCalc.sum)}</span>
+                    </div>
+                    <div className="shrink-0 text-sm sm:text-[15px] font-extrabold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                      COUNT: <span className="text-slate-950 dark:text-white">{selectionCalc.count}</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-sm sm:text-[15px] font-sans font-extrabold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                    COUNT: {selectionCalc.count} {selectionCalc.mode === 'rows' ? 'rows' : 'cells'}
                   </div>
-                  <div className="shrink-0 px-3 py-2 text-xs font-bold text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                    COUNT: {selectionCalc.count}
-                  </div>
-                </>
-              ) : (
-                <div className="px-3 py-2 text-xs font-sans font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                  COUNT: {selectionCalc.count} {selectionCalc.mode === 'rows' ? 'rows' : 'cells'}
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
             {!isTouchDragging && (
@@ -5272,32 +5165,14 @@ export const SessionSheetView = memo(function SessionSheetView({
                     <span>Copy</span>
                   </button>
                   {!readOnly && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => void handleCutSelection()}
-                        className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold bg-white/15 hover:bg-white/25 text-white rounded-xl cursor-pointer"
-                      >
-                        <Scissors className="w-3 h-3" />
-                        <span>Cut</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handlePasteAtSelection()}
-                        className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold bg-indigo-500/40 hover:bg-indigo-500/60 border border-indigo-300/30 text-white rounded-xl cursor-pointer"
-                      >
-                        <ClipboardPaste className="w-3 h-3" />
-                        <span>Paste</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleDeleteSelectedRows}
-                        className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-xl cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        <span>Delete</span>
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      onClick={handleDeleteSelectedRows}
+                      className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-xl cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Delete</span>
+                    </button>
                   )}
                 </div>
                 <button
