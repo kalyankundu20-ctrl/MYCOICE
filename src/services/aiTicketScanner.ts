@@ -289,8 +289,8 @@ async function compressPhotoForAiVision(
   }
 ): Promise<{ mimeType: 'image/jpeg'; data: string }> {
   const skipLetterboxProbe = Boolean(options?.skipLetterboxProbe);
-  const maxTotalDim = options?.maxDim ?? 768;
-  const jpegQuality = options?.jpegQuality ?? 0.68;
+  const maxTotalDim = options?.maxDim ?? 592;
+  const jpegQuality = options?.jpegQuality ?? 0.6;
   const { source, width: origW, height: origH, cleanup } = await loadImageSource(file);
   try {
     const safeOrigW = Math.max(1, origW || 1);
@@ -347,7 +347,7 @@ async function compressPhotoForAiVision(
       }
     }
 
-    const EDGE_PAD = 8;
+    const EDGE_PAD = 6;
     const MAX_INNER_DIM = maxTotalDim - EDGE_PAD * 2;
     const outScale = Math.min(1, MAX_INNER_DIM / Math.max(safeOrigW, srcCropH));
     const outW = Math.max(1, Math.round(safeOrigW * outScale));
@@ -444,8 +444,8 @@ async function callAiExtractBatch(params: {
     if (params.signal.aborted) reqController.abort();
     else params.signal.addEventListener('abort', onParentAbort, { once: true });
   }
-  const firstByteTimeoutMs = 32_000;
-  const idleChunkTimeoutMs = 15_000;
+  const firstByteTimeoutMs = 22_000;
+  const idleChunkTimeoutMs = 12_000;
   let timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), firstByteTimeoutMs);
   const bumpInactivityTimer = (ms: number) => {
     window.clearTimeout(timeoutTimer);
@@ -673,16 +673,17 @@ async function scanPhotosWithAiVision(params: {
   onProgress?: (progress: PhotoBatchProgress) => void;
 }) {
   const totalPhotos = params.files.length;
-  // Balanced HTTP/2 parallel batching (max 3 photos per batch, max 5 concurrent calls)
-  // so 20-30 photos stay fast (~5-10s) without triggering Free Tier 429 RPM drops,
-  // followed by an automatic single-photo high-res rescue pass for any missed photo.
+  // Fast 1-2s HTTP/2 parallel streaming:
+  // - 1-6 photos: 1 photo/call concurrently (instant ~1-2s results)
+  // - 7-16 photos: max 2 photos/batch, up to 7 concurrent calls
+  // - 17-50 photos: max 3 photos/batch, up to 7 concurrent calls + automatic single-photo rescue pass
   const targetBatches =
-    totalPhotos <= 4
+    totalPhotos <= 6
       ? totalPhotos
-      : totalPhotos <= 12
+      : totalPhotos <= 16
         ? Math.ceil(totalPhotos / 2)
         : Math.ceil(totalPhotos / 3);
-  const maxConcurrency = Math.min(5, targetBatches);
+  const maxConcurrency = totalPhotos <= 6 ? totalPhotos : Math.min(7, targetBatches);
 
   const batches: Array<{ batchIndex: number; startPhotoIdx: number; files: File[] }> = [];
   let cursorPhoto = 0;
@@ -1046,8 +1047,8 @@ async function scanPhotosWithAiVision(params: {
             const hiResImg = await withImageDecodeSlot(() =>
               compressPhotoForAiVision(params.files[pIdx], {
                 skipLetterboxProbe: false,
-                maxDim: 1024,
-                jpegQuality: 0.78,
+                maxDim: 960,
+                jpegQuality: 0.75,
               })
             );
             if (params.signal?.aborted) return;

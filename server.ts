@@ -2013,22 +2013,19 @@ function getGenAiClient(): GoogleGenAI | null {
 
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `Fast OCR: extract every clear front-side ticket row top-to-bottom (left col then right col on 2-col slips). Ignore crossed lines & bleed-through.`,
-    `Output ONLY raw 3-col TSV: Col1<TAB>Col2<TAB>Col3. Zero markdown, notes, brackets, or 4th column.`,
-    `Col1: ALWAYS ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 ONLY (5-20).`,
-    `RULE 1 (Autofill Header): A standalone item header (${prefixLetter}5, ${prefixLetter}10, 5=, 5*, 10-, (5), 5|50058) autofills ALL ticket rows below it until the next item header (e.g. ${prefixLetter}5 above 12000/12001/12002 then ${prefixLetter}10 above 12000/12001/12002 -> ${prefixLetter}5 for first 3, ${prefixLetter}10 for next 3).`,
-    `RULE 2 (Trailing / Below Prefix): Support trailing item on same line (12000 m5 -> ${prefixLetter}5\\t12000\\t, 12000/09 m5 -> ${prefixLetter}5\\t12000\\t09) OR prefix on the line directly below a bare 5-digit number (12000 then ${prefixLetter}5 below -> ${prefixLetter}5\\t12000\\t). On "5 12000 5" or "10 12000 10", keep front item and drop trailing qty -> ${prefixLetter}5\\t12000\\t.`,
-    `RULE 3 (Trailing Qty Never Col1/Col4): With front item or range, NEVER emit trailing Qty as Col1 or a 4th column (${prefixLetter}5 12000-09=100 -> ${prefixLetter}5\\t12000\\t09; NEVER output 100). ONLY if no front/header item exists, trailing 5/10/15/20 on single-ticket row (53680=10->${prefixLetter}10) sets Col1. Default ${initialPrefix}.`,
-    `Col2: Full 5-digit number (separate lines = separate rows).`,
-    `Col3: ONLY same-line range suffix from -, /, or "to" (53680-89->89, 12000/09->09, 12000 to 09->09, 12340-3->3, 28492-93-10->93, 19600-04=50->04), else empty.`,
-    `Skip =50ps, /5, /10, BOX, BOOK, headers, draw digits (1/6/8), & block totals.`,
+    `OCR lottery slips top-to-bottom (left col then right col) in exact order. Skip crossed lines & bleed-through.`,
+    `Output ONLY raw 3-col TAB-separated lines (Col1\\tCol2\\tCol3) or a single \`\`\`text block. Zero notes, explanations, [span], [cite], brackets, or 4th column.`,
+    `1. Col1 (Prefix): ONLY ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, ${prefixLetter}20. E.g. 53680=10 -> ${prefixLetter}10. Autofill previous item prefix when omitted until a new prefix appears. Also support trailing/below item (12000 m5, 12000/09 m5, 12000 then ${prefixLetter}5 below -> ${prefixLetter}5; "5 12000 5" -> ${prefixLetter}5\\t12000\\t). Default ${initialPrefix}.`,
+    `2. Col2 (5-Digit): Full 5-digit number after any -, /, =, _to, to, or space.`,
+    `3. Col3 (Range/Empty): ONLY dash/slash/to range suffix (53680-89->89, 12000/09->09, 12000 to 09->09). If only qty (-5, -10, =100) or single number, leave Col3 empty (NEVER output 4th col: ${prefixLetter}5 12000-09=100 -> ${prefixLetter}5\\t12000\\t09).`,
+    `4. Exclude =50ps, /5, /10, BOX, BOOK total lines, dates & headers.`,
   ].join('\n');
 }
 
 function buildFastHydrogenOcrInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `Fast OCR: output ONLY raw 3-col TSV (Col1<TAB>Col2<TAB>Col3, NEVER 4th col) top-to-bottom (left col then right col). Ignore crossed lines & bleed-through. Zero markdown.`,
-    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 ONLY (start ${initialPrefix}). Support top header autofill (${prefixLetter}5 above 12000.. then ${prefixLetter}10 above 12000..), trailing item (12000 m5, 12000/09 m5), below item (12000 then ${prefixLetter}5 below), and drop qty ("5 12000 5"->${prefixLetter}5\\t12000\\t, "${prefixLetter}5 12000-09=100"->${prefixLetter}5\\t12000\\t09). Col2: 5-digit number. Col3: same-line range suffix (-, /, "to" e.g. 12000 to 09->09, 12000/09->09), else empty.`,
+    `Fast OCR: output ONLY 3-col TAB-separated rows (Col1\\tCol2\\tCol3) in order inside \`\`\`text. Zero extra text, [span], [cite], brackets, or 4th col.`,
+    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 (53680=10->${prefixLetter}10, 12000 m5->${prefixLetter}5, 12000 above + ${prefixLetter}5 below->${prefixLetter}5, "5 12000 5"->${prefixLetter}5; autofill from line above, start ${initialPrefix}). Col2: 5-digit number after -, /, =, _to, space. Col3: range suffix (53680-89->89, 12000/09->09, 12000 to 09->09), else empty (ignore -5, -10, =100). Skip =50ps, /5, /10, BOX, BOOK.`,
   ].join('\n');
 }
 
@@ -2589,7 +2586,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
       );
     };
 
-    const hedgeDelayMs = isMulti ? 3_500 : 2_200;
+    const hedgeDelayMs = isMulti ? 2_400 : 1_500;
     hedgeTimer = setTimeout(launchSecondary, hedgeDelayMs);
 
     const primaryOutcome = await runStreamingCandidate(

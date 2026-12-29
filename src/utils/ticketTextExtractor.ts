@@ -194,26 +194,27 @@ function isLikelyQuantityNotRange(
   const val = parseInt(clean, 10);
   if (!Number.isFinite(val) || val < 0) return true;
 
-  // Single-digit suffix: '-5' on M5 rows, space-separated ' 5', or val < lastDigit is qty/item, not range;
-  // other 1-digit end numbers after '-' (e.g. 12340-3, 12345-9, 12345-3, 12345-0) are valid ranges.
+  // Single-digit '-5' after dash is always quantity 5, or val === lastDigit, or ' 5' space-separated / < lastDigit
   if (clean.length === 1) {
     const lastDigit = parseInt(start5[4], 10);
     if (val === lastDigit) return true;
-    if (val === 5 && (lineMult === 5 || separator === ' ' || val < lastDigit)) return true;
+    if (val === 5 && (separator === '-' || separator === ' ' || lineMult === 5 || val < lastDigit)) {
+      return true;
+    }
     return false;
   }
 
-  // Standard quantity suffix like '-5', '-10', '-15', '-20', '-25', '-50'
-  if (clean.length === 2 && STANDARD_QTY_TOKENS.has(val)) {
+  // Standard quantity suffix like '-5', '-10', '-15', '-20', '-25', '-50', '-100'
+  if ((clean.length === 2 || clean.length === 3) && STANDARD_QTY_TOKENS.has(val)) {
     const startLast2 = parseInt(start5.slice(3), 10);
     // If suffix <= start's last 2 digits (e.g. 53680-10 where 10 <= 80), it's a quantity!
-    if (val <= startLast2) return true;
+    if (clean.length === 2 && val <= startLast2) return true;
     // Space-separated standard qty after 5-digit number (e.g. "10 12000 10", "5 12000 50") is qty, never range
     if (separator === ' ' && (val === lineMult || val >= 20 || val - startLast2 > 9)) {
       return true;
     }
-    // If suffix exactly equals the line's multiplier with large gap (e.g. M10 53602-10), it's qty
-    if (val === lineMult && val <= 25 && startLast2 > 0 && val - startLast2 > 9) {
+    // Standard qty token with gap > 9 (e.g. 53600-10, 53602-10, 53600-50, 53600-100) is qty, never range
+    if (val >= 10 && (val === lineMult || val - startLast2 > 9)) {
       return true;
     }
   }
@@ -255,8 +256,12 @@ function shouldSkipWholeLine(line: string): boolean {
     return true;
   }
 
-  // Whole-line total markers like "50000 = 50ps TOTAL" or "BOX 12345" (only skip if explicit BOX/BOOK total line without prefix)
-  if (/^\s*(?:total|grand\s*total|sum|box|book)\b/i.test(trimmed) && !/[=:*\-\s]\d{5}/.test(trimmed)) {
+  // Whole-line total markers like "BOX 12345", "12345 BOX", "BOOK 12345", "TOTAL 12345", or "/5", "/10" total lines
+  if (
+    /\b(?:box|book)\b/i.test(trimmed) ||
+    /^\s*(?:grand\s*)?total\b/i.test(trimmed) ||
+    /^\s*sum\b/i.test(trimmed)
+  ) {
     return true;
   }
 
@@ -311,11 +316,19 @@ function cleanLineForParsing(rawLine: string): string {
   // Strip date prefixes like "25/12/2026. 8 pm " or "27*12-2026=8pm " if on same line as numbers
   s = s.replace(/^\d{1,2}[/.\-*]\d{1,2}[/.\-*]\d{2,4}[.,=*\-\s]*(?:\d{1,2}\s*(?:am|pm))?[.,:\s]*/i, '');
 
+  // Remove metadata tags like [span], [cite] and stray bracketed annotations
+  s = s.replace(/\[[^\]]*\]/g, '').trim();
+
+  // Preserve BOX / BOOK / leading TOTAL / SUM lines so shouldSkipWholeLine excludes them cleanly
+  if (/\b(?:box|book)\b/i.test(s) || /^\s*(?:grand\s*)?total\b/i.test(s) || /^\s*sum\b/i.test(s)) {
+    return s;
+  }
+
   // Remove explicit total/exclusion tokens anywhere on line:
-  //   =50ps, =50piss, =50pich, =70 pis, =50pcs, /5, /10 (when followed by end/space/non-5-digit), BOX, BOOK
-  s = s.replace(/=\s*\d+\s*(?:pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc|p|box|book|tk|rs)\b\.?/gi, '');
-  s = s.replace(/\b\d+\s*(?:pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc|box|book)\b\.?/gi, '');
-  s = s.replace(/\b(?:box|book|total|pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc)\b/gi, '');
+  //   =50ps, =50piss, =50pich, =70 pis, =50pcs
+  s = s.replace(/=\s*\d+\s*(?:pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc|p|tk|rs)\b\.?/gi, '');
+  s = s.replace(/\b\d+\s*(?:pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc)\b\.?/gi, '');
+  s = s.replace(/\b(?:total|pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc)\b/gi, '');
 
   return s.trim();
 }
@@ -769,7 +782,7 @@ function parseTicketLine(
   // Detect explicit leading prefix before any separator (-, /, |, =, *, ×, _to, space) + 5-digit number:
   // Examples: "E5=41484", "M10 53680", "5=23456", "5*65871", "10=13400", "5) 95200", "M5-53680", "5/53680", "5|50058"
   const leadingPrefixMatch = rest.match(
-    /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:(?:[=)\]:/\\|_*×-]|_?to\b)+\s*|\s+)(?=\d{5}\b)/i
+    /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:(?:[=)\]:/\\|_*×-]+|_?to(?=\s|\d{5}\b))+\s*|\s+)(?=\d{5}\b)/i
   );
   if (leadingPrefixMatch) {
     const multStr = leadingPrefixMatch[2] || leadingPrefixMatch[3];
@@ -903,7 +916,7 @@ function parseSingleSegment(
   let segHadTrailingItem = false;
 
   const inlinePrefix = s.match(
-    /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:(?:[=)\]:/\\|_*×-]|_?to\b)+\s*|\s+)(?=\d{5}\b)/i
+    /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:(?:[=)\]:/\\|_*×-]+|_?to(?=\s|\d{5}\b))+\s*|\s+)(?=\d{5}\b)/i
   );
   if (inlinePrefix) {
     const mVal = parseInt(inlinePrefix[2] || inlinePrefix[3], 10);
@@ -981,7 +994,7 @@ function parseSingleSegment(
   if (eqMatch) {
     const rawEq = eqMatch[1];
     const eqVal = parseInt(rawEq, 10);
-    if (allowTrailingBareItem && VALID_MULTIPLIERS.has(eqVal) && !rawEq.startsWith('0')) {
+    if (!segHasLeadingPrefix && VALID_MULTIPLIERS.has(eqVal) && !rawEq.startsWith('0')) {
       segPrefix = `${prefixLetter}${eqVal}`;
       segHadTrailingItem = true;
       return {
@@ -1116,11 +1129,12 @@ export function extractTicketsToTsv(
   let blockRowCount = 0;
   let blockQtySum = 0;
 
-  // Strip fenced markdown wrappers before line iteration
+  // Strip fenced markdown wrappers & [span...]/[cite...] metadata tags before line iteration
   const cleaned = rawText
     .replace(/\r\n/g, '\n')
     .replace(/```[a-zA-Z]*\n?/g, '\n')
-    .replace(/```/g, '\n');
+    .replace(/```/g, '\n')
+    .replace(/\[(?:span|cite)[^\]]*\](?:\([^)]*\))?/gi, '');
 
   const lines = cleaned
     .split('\n')
