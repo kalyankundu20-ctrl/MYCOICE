@@ -479,15 +479,15 @@ export const PrizeListView = memo(function PrizeListView({
         <table className="w-full table-fixed border-collapse">
           <thead>
             <tr className="bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-800 text-emerald-50 text-[8.5px] sm:text-xs font-bold uppercase tracking-[-0.02em] sm:tracking-[0.03em] whitespace-nowrap">
-              <th className="w-[7.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">TIME</th>
-              <th className="w-[14.5%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">NAME</th>
-              <th className="w-[14%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">NUMBER</th>
-              <th className="w-[8%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">RANK</th>
-              <th className="w-[9%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">ITEM</th>
+              <th className="w-[7%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">TIME</th>
+              <th className="w-[19.5%] px-0.5 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">NAME</th>
+              <th className="w-[12.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">NUMBER</th>
+              <th className="w-[7.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">RANK</th>
+              <th className="w-[8%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">ITEM</th>
               <th className="w-[12.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">PRIZE</th>
               <th className="w-[9.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">VC</th>
               <th className="w-[8.5%] px-0 sm:px-2 py-2.5 sm:py-3 text-center border-r border-white/10">SVC</th>
-              <th className="w-[16.5%] px-0.5 sm:px-3 py-2.5 sm:py-3 text-center">TOTAL</th>
+              <th className="w-[15%] px-0.5 sm:px-3 py-2.5 sm:py-3 text-center">TOTAL</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200/80 dark:divide-slate-700/45 text-slate-950 dark:text-slate-100 text-[12px] sm:text-[15px] font-mono-tabular">
@@ -503,11 +503,11 @@ export const PrizeListView = memo(function PrizeListView({
                 const nameLen = row.name.trim().length;
                 const nameSizeClass =
                   nameLen >= 10
-                    ? 'text-[9px] sm:text-[14px] tracking-[-0.04em] sm:tracking-normal'
+                    ? 'text-[9.5px] sm:text-[14px] tracking-[-0.03em] sm:tracking-normal'
                     : nameLen >= 8
-                      ? 'text-[10px] sm:text-[14.5px] tracking-[-0.03em] sm:tracking-normal'
+                      ? 'text-[10.5px] sm:text-[14.5px] tracking-[-0.025em] sm:tracking-normal'
                       : nameLen >= 7
-                        ? 'text-[11px] sm:text-[14.5px] tracking-[-0.02em] sm:tracking-normal'
+                        ? 'text-[11.5px] sm:text-[14.5px] tracking-[-0.02em] sm:tracking-normal'
                         : 'text-[12px] sm:text-[15px]';
                 const prizeStr = formatINR(row.prize);
                 const vcStr = formatINR(row.vc);
@@ -541,25 +541,25 @@ export const PrizeListView = memo(function PrizeListView({
                       {row.time}
                     </td>
                     <td
-                      className={`px-0.5 sm:px-2 py-2.5 sm:py-3 text-center font-sans font-extrabold text-slate-950 dark:text-white border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap leading-tight ${nameSizeClass}`}
+                      className={`px-0.5 sm:px-2 py-2.5 sm:py-3 text-center font-sans font-extrabold text-slate-950 dark:text-white border-r border-slate-200/70 dark:border-slate-700/45 leading-[1.15] ${nameSizeClass}`}
                     >
-                      <span className="block truncate sm:overflow-visible whitespace-nowrap">
+                      <span className="block whitespace-normal break-words">
                         {row.name}
                       </span>
                     </td>
-                    <td className="px-0 sm:px-2 py-2.5 sm:py-3 text-center text-[13px] sm:text-[15.5px] font-extrabold text-[var(--kk-brand)] dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.02em] sm:tracking-normal whitespace-nowrap">
+                    <td className="px-0 sm:px-2 py-2.5 sm:py-3 text-center text-[12.5px] sm:text-[15.5px] font-extrabold text-[var(--kk-brand)] dark:text-sky-300 border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.025em] sm:tracking-normal whitespace-nowrap">
                       {row.number}
                     </td>
                     <td className="px-0 sm:px-2 py-2.5 sm:py-3 text-center font-sans font-bold border-r border-slate-200/70 dark:border-slate-700/45">
                       <span
-                        className={`inline-block px-1 sm:px-2 py-0.5 rounded border text-[10.5px] sm:text-[13px] leading-tight ${getRankBadgeClass(
+                        className={`inline-block px-0.5 sm:px-2 py-0.5 rounded border text-[10px] sm:text-[13px] leading-tight ${getRankBadgeClass(
                           row.rank
                         )}`}
                       >
                         {row.rank}
                       </span>
                     </td>
-                    <td className="px-0 sm:px-2 py-2.5 sm:py-3 text-center text-[13px] sm:text-[15.5px] font-extrabold text-slate-800 dark:text-slate-200 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
+                    <td className="px-0 sm:px-2 py-2.5 sm:py-3 text-center text-[12.5px] sm:text-[15.5px] font-extrabold text-slate-800 dark:text-slate-200 border-r border-slate-200/70 dark:border-slate-700/45 whitespace-nowrap">
                       {row.item}
                     </td>
                     <td className={`px-0 sm:px-2 py-2.5 sm:py-3 text-center font-bold border-r border-slate-200/70 dark:border-slate-700/45 tracking-[-0.03em] sm:tracking-normal whitespace-nowrap ${prizeSizeClass}`}>
