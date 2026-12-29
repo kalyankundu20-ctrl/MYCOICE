@@ -126,7 +126,7 @@ export function TicketAiScannerModal({
   const [rawTextInput, setRawTextInput] = useState('');
   const [photos, setPhotos] = useState<QueuedPhoto[]>([]);
   const [photoTsv, setPhotoTsv] = useState('');
-  const [outputTsv, setOutputTsv] = useState('');
+  const [manualOutputTsv, setManualOutputTsv] = useState<string | null>(null);
   const [sellerName, setSellerName] = useState('');
   const [bulkItemOverride, setBulkItemOverride] = useState('');
   const [pasteHistory, setPasteHistory] = useState<PasteHistoryState>({ undo: [], redo: [] });
@@ -167,6 +167,7 @@ export function TicketAiScannerModal({
   const bulkItemOverrideRef = useRef('');
   bulkItemOverrideRef.current = bulkItemOverride;
   const manualOutputTsvRef = useRef<string | null>(null);
+  manualOutputTsvRef.current = manualOutputTsv;
   const sellerManuallyChosenRef = useRef(false);
   const lastDetectedSignatureRef = useRef('');
   const lastTypingUndoTsRef = useRef<{ source: 'pasteBox' | 'outputBox'; ts: number }>({
@@ -237,9 +238,7 @@ export function TicketAiScannerModal({
     setPhotos(snap.photos);
     setPhotoTsv(combinePhotoTsvs(snap.photos));
     setBulkItemOverride(snap.bulkItemOverride);
-    if (snap.manualOutputTsv !== null) {
-      setOutputTsv(snap.manualOutputTsv);
-    }
+    setManualOutputTsv(snap.manualOutputTsv);
     if (pasteBoxRef.current) {
       pasteBoxRef.current.innerText = snap.rawTextInput;
     }
@@ -374,28 +373,32 @@ export function TicketAiScannerModal({
     [activePrefixLetter, uniqueSellerNames]
   );
 
-  // Recompute unified output instantaneously whenever text, photoTsv, or prefix changes (unless manual edit snapshot active)
-  useEffect(() => {
-    if (manualOutputTsvRef.current !== null) {
-      return;
-    }
+  // Compute unified output synchronously during render whenever text, photoTsv, prefix, or bulk override changes
+  // (unless a manual output textarea edit is active). Guarantees rawTextInput and outputTsv never fall out of sync.
+  const autoOutput = useMemo(() => {
     const hasText = rawTextInput.trim().length > 0;
     const hasPhotoTsv = photoTsv.trim().length > 0;
-
     if (!hasText && !hasPhotoTsv) {
-      setOutputTsv('');
-      if (!scanning) setElapsedMs(null);
-      return;
+      return { tsv: '', ms: null as number | null };
     }
-
     const t0 = performance.now();
     const baseTsv = computeBaseTsv(rawTextInput, photoTsv);
-    const activeOverride = bulkItemOverrideRef.current;
-    setOutputTsv(activeOverride ? applyBulkItemToTsv(baseTsv, activeOverride) : baseTsv);
-    if (hasText && !hasPhotoTsv && !scanning) {
-      setElapsedMs(Math.max(1, Math.round(performance.now() - t0)));
-    }
-  }, [rawTextInput, photoTsv, computeBaseTsv, scanning]);
+    const tsv = bulkItemOverride ? applyBulkItemToTsv(baseTsv, bulkItemOverride) : baseTsv;
+    const ms =
+      hasText && !hasPhotoTsv && !scanning
+        ? Math.max(1, Math.round(performance.now() - t0))
+        : null;
+    return { tsv, ms };
+  }, [rawTextInput, photoTsv, computeBaseTsv, bulkItemOverride, scanning]);
+
+  const outputTsv = manualOutputTsv !== null ? manualOutputTsv : autoOutput.tsv;
+  const displayElapsedMs =
+    manualOutputTsv === null &&
+    rawTextInput.trim().length > 0 &&
+    photoTsv.trim().length === 0 &&
+    !scanning
+      ? autoOutput.ms
+      : elapsedMs;
 
   // Parse final editable outputTsv cleanly for live row count & ticket count preview + Sheet Add.
   // Preserves exact custom item codes (e.g. E10, E25, M10) when rows are already clean 3-column TSV,
@@ -442,7 +445,7 @@ export function TicketAiScannerModal({
       (rawTextExtraction.detectedSellers.length === 1
         ? rawTextExtraction.detectedSellers[0]
         : '');
-    const isAutoSyncedOutput = manualOutputTsvRef.current === null;
+    const isAutoSyncedOutput = manualOutputTsv === null;
     const rows = rawRows.map((r, idx) => {
       if (r.sellerName) return r;
       if (isAutoSyncedOutput) {
@@ -476,7 +479,14 @@ export function TicketAiScannerModal({
       totalQty += calc.qty;
     }
     return { rows, totalQty };
-  }, [outputTsv, activePrefixLetter, bulkItemOverride, uniqueSellerNames, rawTextExtraction]);
+  }, [
+    outputTsv,
+    manualOutputTsv,
+    activePrefixLetter,
+    bulkItemOverride,
+    uniqueSellerNames,
+    rawTextExtraction,
+  ]);
 
   const detectedRowSellers = useMemo(() => {
     const seen = new Set<string>();
@@ -586,9 +596,9 @@ export function TicketAiScannerModal({
     pushUndoSnapshot();
     setErrorMsg(null);
     manualOutputTsvRef.current = null;
+    setManualOutputTsv(null);
     bulkItemOverrideRef.current = code;
     setBulkItemOverride(code);
-    setOutputTsv((prev) => applyBulkItemToTsv(prev, code));
   };
 
   const handleResetBulkItem = () => {
@@ -596,9 +606,9 @@ export function TicketAiScannerModal({
     pushUndoSnapshot();
     setErrorMsg(null);
     manualOutputTsvRef.current = null;
+    setManualOutputTsv(null);
     bulkItemOverrideRef.current = '';
     setBulkItemOverride('');
-    setOutputTsv(computeBaseTsv(rawTextInput, photoTsv));
   };
 
   const failedPhotos = useMemo(
@@ -668,6 +678,7 @@ export function TicketAiScannerModal({
         photosRef.current = updatedList;
         setPhotos(updatedList);
         manualOutputTsvRef.current = null;
+        setManualOutputTsv(null);
         setPhotoTsv(combinePhotoTsvs(updatedList));
         if (isFinal) {
           const updatedById = new Map(updatedList.map((p) => [p.id, p]));
@@ -777,6 +788,7 @@ export function TicketAiScannerModal({
         pushUndoSnapshot();
       }
       manualOutputTsvRef.current = null;
+      setManualOutputTsv(null);
 
       const accepted = imageFiles.slice(0, remainingSlots);
       const nextQueued: QueuedPhoto[] = accepted.map((file, idx) => {
@@ -827,6 +839,7 @@ export function TicketAiScannerModal({
     AppSounds.tap();
     pushUndoSnapshot();
     manualOutputTsvRef.current = null;
+    setManualOutputTsv(null);
     const nextPhotos = photosRef.current.filter((p) => p.id !== photoId);
     photosRef.current = nextPhotos;
     setPhotos(nextPhotos);
@@ -856,7 +869,7 @@ export function TicketAiScannerModal({
     setPhotos([]);
     setRawTextInput('');
     setPhotoTsv('');
-    setOutputTsv('');
+    setManualOutputTsv(null);
     setBulkItemOverride('');
     setSellerName('');
     setProgress(null);
@@ -1282,8 +1295,9 @@ export function TicketAiScannerModal({
 
             if (finalText !== prePasteSnapshot.rawTextInput || hasAnyImages) {
               pushUndoSnapshot(prePasteSnapshot);
-              manualOutputTsvRef.current = null;
             }
+            manualOutputTsvRef.current = null;
+            setManualOutputTsv(null);
             rawTextInputRef.current = finalText;
             setRawTextInput(finalText);
             if (errorMsg && !hasAnyImages) setErrorMsg(null);
@@ -1341,6 +1355,7 @@ export function TicketAiScannerModal({
           if (hasAnyImages || combinedText) {
             pushUndoSnapshot(prePasteSnapshot);
             manualOutputTsvRef.current = null;
+            setManualOutputTsv(null);
           }
 
           if (allImages.length > 0) {
@@ -1391,8 +1406,9 @@ export function TicketAiScannerModal({
           isHarvestingPasteRef.current = false;
           if (cleanText !== preSnapshot.rawTextInput || recovered.length > 0) {
             pushUndoSnapshot(preSnapshot);
-            manualOutputTsvRef.current = null;
           }
+          manualOutputTsvRef.current = null;
+          setManualOutputTsv(null);
           rawTextInputRef.current = cleanText;
           setRawTextInput(cleanText);
           if (recovered.length > 0) {
@@ -1415,6 +1431,7 @@ export function TicketAiScannerModal({
     }
     lastTypingUndoTsRef.current = { source: 'pasteBox', ts: now };
     manualOutputTsvRef.current = null;
+    setManualOutputTsv(null);
     rawTextInputRef.current = nextText;
     setRawTextInput(nextText);
     if (errorMsg && !photos.length) setErrorMsg(null);
@@ -1435,6 +1452,7 @@ export function TicketAiScannerModal({
       if (usableText || droppedImages.length > 0) {
         pushUndoSnapshot();
         manualOutputTsvRef.current = null;
+        setManualOutputTsv(null);
       }
       if (usableText) {
         const nextText = rawTextInputRef.current.trim()
@@ -1481,6 +1499,7 @@ export function TicketAiScannerModal({
         if (clip) {
           pushUndoSnapshot();
           manualOutputTsvRef.current = null;
+          setManualOutputTsv(null);
           const nextText = rawTextInputRef.current.trim()
             ? `${rawTextInputRef.current}\n${clip}`
             : clip;
@@ -1557,7 +1576,7 @@ export function TicketAiScannerModal({
     setPasteHistory({ undo: [], redo: [] });
     setRawTextInput('');
     setPhotoTsv('');
-    setOutputTsv('');
+    setManualOutputTsv(null);
     setBulkItemOverride('');
     setProgress(null);
     setElapsedMs(null);
@@ -1887,9 +1906,11 @@ export function TicketAiScannerModal({
               <div className="text-xs font-black text-slate-900 dark:text-white">
                 Clean 3-Column Tab Output
               </div>
-              {elapsedMs !== null && !scanning && (
+              {displayElapsedMs !== null && !scanning && (
                 <span className="text-[11px] font-mono-tabular font-bold text-slate-500 dark:text-slate-400">
-                  {elapsedMs < 1000 ? `${elapsedMs} ms` : `${(elapsedMs / 1000).toFixed(1)}s`}
+                  {displayElapsedMs < 1000
+                    ? `${displayElapsedMs} ms`
+                    : `${(displayElapsedMs / 1000).toFixed(1)}s`}
                 </span>
               )}
             </div>
@@ -1977,7 +1998,7 @@ export function TicketAiScannerModal({
                 }
                 lastTypingUndoTsRef.current = { source: 'outputBox', ts: now };
                 manualOutputTsvRef.current = nextVal;
-                setOutputTsv(nextVal);
+                setManualOutputTsv(nextVal);
               }}
               rows={8}
               spellCheck={false}
