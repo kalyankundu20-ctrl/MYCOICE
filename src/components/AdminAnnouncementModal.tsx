@@ -8,7 +8,6 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
-  Smile,
   Sparkles,
   Trash2,
   X,
@@ -41,33 +40,6 @@ interface AdminAnnouncementModalProps {
     imageDataUrls?: string[];
   }) => Promise<void>;
 }
-
-const QUICK_EMOJIS = [
-  '🎉',
-  '🔥',
-  '💰',
-  '🎁',
-  '🚨',
-  '📢',
-  '⏰',
-  '✅',
-  '🏆',
-  '🌟',
-  '🙏',
-  '📞',
-  '💥',
-  '⭐',
-  '🪔',
-  '🎊',
-  '❤️',
-  '👍',
-  '🎯',
-  '📣',
-  '🤑',
-  '⚡',
-  '📅',
-  '🔔',
-];
 
 const QUICK_TEMPLATES: Array<{
   label: string;
@@ -292,11 +264,8 @@ export function AdminAnnouncementModal({
   const [message, setMessage] = useState('');
   const [imageDataUrls, setImageDataUrls] = useState<string[]>([]);
   const [imageBusy, setImageBusy] = useState(false);
-  const [activeField, setActiveField] = useState<'title' | 'message'>('message');
   const [localError, setLocalError] = useState('');
 
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const messageInputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -325,36 +294,6 @@ export function AdminAnnouncementModal({
         (announcement.imageDataUrls?.length || 0) > 0)
   );
   const hasContent = Boolean(title.trim() || message.trim() || imageDataUrls.length > 0);
-
-  const handleInsertEmoji = (emoji: string) => {
-    AppSounds.tap();
-    setLocalError('');
-    if (activeField === 'title') {
-      const el = titleInputRef.current;
-      const start = el?.selectionStart ?? title.length;
-      const end = el?.selectionEnd ?? title.length;
-      const next = (title.slice(0, start) + emoji + title.slice(end)).slice(0, 120);
-      setTitle(next);
-      requestAnimationFrame(() => {
-        if (!el) return;
-        const pos = Math.min(next.length, start + emoji.length);
-        el.focus();
-        el.setSelectionRange(pos, pos);
-      });
-    } else {
-      const el = messageInputRef.current;
-      const start = el?.selectionStart ?? message.length;
-      const end = el?.selectionEnd ?? message.length;
-      const next = (message.slice(0, start) + emoji + message.slice(end)).slice(0, 1000);
-      setMessage(next);
-      requestAnimationFrame(() => {
-        if (!el) return;
-        const pos = Math.min(next.length, start + emoji.length);
-        el.focus();
-        el.setSelectionRange(pos, pos);
-      });
-    }
-  };
 
   const handlePhotoSelect = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -493,7 +432,7 @@ export function AdminAnnouncementModal({
                 Advertisement &amp; Urgent Message
               </h2>
               <p className="text-[11px] font-medium text-indigo-100 truncate">
-                Photo, Emoji &amp; Offer — Sabhi Master &amp; Sub-Master ko live dikhega
+                Photo &amp; Offer — Sabhi Master &amp; Sub-Master ko live dikhega
               </p>
             </div>
           </div>
@@ -667,11 +606,9 @@ export function AdminAnnouncementModal({
                       </span>
                     </div>
                     <input
-                      ref={titleInputRef}
                       type="text"
                       maxLength={120}
                       value={title}
-                      onFocus={() => setActiveField('title')}
                       onChange={(e) => {
                         setTitle(e.target.value);
                         if (localError) setLocalError('');
@@ -690,11 +627,9 @@ export function AdminAnnouncementModal({
                       </span>
                     </div>
                     <textarea
-                      ref={messageInputRef}
                       rows={3}
                       maxLength={1000}
                       value={message}
-                      onFocus={() => setActiveField('message')}
                       onChange={(e) => {
                         setMessage(e.target.value);
                         if (localError) setLocalError('');
@@ -703,53 +638,6 @@ export function AdminAnnouncementModal({
                       className="w-full px-3.5 py-2.5 text-sm font-medium text-slate-950 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:border-[var(--kk-brand)] focus:outline-none resize-none placeholder:text-slate-400 leading-relaxed"
                     />
                   </label>
-
-                  {/* Quick Emoji Picker */}
-                  <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
-                        <Smile className="w-4 h-4 text-amber-500" />
-                        <span>Quick Emoji Add Karein</span>
-                      </span>
-                      <div className="inline-flex items-center rounded-lg bg-white border border-slate-200 p-0.5 text-[10px] font-bold">
-                        <button
-                          type="button"
-                          onClick={() => setActiveField('title')}
-                          className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
-                            activeField === 'title'
-                              ? 'bg-slate-900 text-white'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          Title
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setActiveField('message')}
-                          className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
-                            activeField === 'message'
-                              ? 'bg-slate-900 text-white'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          Message
-                        </button>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-8 sm:grid-cols-12 gap-1">
-                      {QUICK_EMOJIS.map((emoji) => (
-                        <button
-                          key={emoji}
-                          type="button"
-                          onClick={() => handleInsertEmoji(emoji)}
-                          title={`Add ${emoji} to ${activeField === 'title' ? 'Headline' : 'Message'}`}
-                          className="h-8 rounded-lg bg-white hover:bg-amber-50 active:scale-95 border border-slate-200 hover:border-amber-300 text-base flex items-center justify-center transition-all cursor-pointer"
-                        >
-                          {emoji}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
 
                   {/* Multi-Photo / Poster Upload (up to 6 photos) */}
                   <div className="space-y-2">
