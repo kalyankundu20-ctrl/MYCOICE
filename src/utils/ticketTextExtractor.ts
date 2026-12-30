@@ -302,6 +302,11 @@ function cleanLineForParsing(rawLine: string): string {
     .replace(/\u00A0/g, ' ')
     // Normalize em-dash / en-dash / unicode minus to ASCII hyphen
     .replace(/[—–−―]/g, '-')
+    // Normalize circled lottery prefixes (⑤/⑩/⑮/⑳ and filled variants) to plain leading numbers
+    .replace(/[⑤❺]/g, '5 ')
+    .replace(/[⑩❿]/g, '10 ')
+    .replace(/[⑮⓯]/g, '15 ')
+    .replace(/[⑳⓴]/g, '20 ')
     // Remove metadata tags like [span], [cite:1]
     .replace(/\[(?:span|cite)[^\]]*\]/gi, '')
     .trim();
@@ -1015,11 +1020,22 @@ function parseSingleSegment(
   }
 
   // Case 2: Two trailing numbers: "- 19 - 50", "-455=10", "=89=25", "/83=20", "- 93 - 10", "- 809 5", "- 884 10"
-  // First is exact range suffix; second is written total Qty — NEVER treated as Item.
+  // First is exact range suffix; second is written total Qty (ticket_count × prefix) — NEVER raw Item prefix!
   const twoTrailing = afterStart.match(/^[-/_+=*\s]+(\d{1,5})(?:\s*[=\-/*×]\s*|\s+)(\d{1,5})\b/);
   if (twoTrailing) {
     const rawRange = twoTrailing[1];
     const normRange = normalizeRangeSuffix(start5, rawRange);
+    if (!segHasLeadingPrefix && !hasFrontPrefixInBlock && normRange) {
+      const ticketCount = getRangeTicketCount(start5, normRange);
+      const totalQty = parseInt(twoTrailing[2], 10);
+      if (ticketCount >= 2 && Number.isFinite(totalQty) && totalQty > 0 && totalQty % ticketCount === 0) {
+        const inferredMult = totalQty / ticketCount;
+        if (VALID_MULTIPLIERS.has(inferredMult)) {
+          segPrefix = `${prefixLetter}${inferredMult}`;
+          segMult = inferredMult;
+        }
+      }
+    }
     return {
       row: { prefix: segPrefix, number: start5, range: normRange },
       hadFrontPrefix: segHasLeadingPrefix,
