@@ -449,8 +449,8 @@ async function callAiExtractBatch(params: {
     if (params.signal.aborted) reqController.abort();
     else params.signal.addEventListener('abort', onParentAbort, { once: true });
   }
-  const firstByteTimeoutMs = 24_000;
-  const idleChunkTimeoutMs = 12_000;
+  const firstByteTimeoutMs = 16_000;
+  const idleChunkTimeoutMs = 10_000;
   let timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), firstByteTimeoutMs);
   const bumpInactivityTimer = (ms: number) => {
     window.clearTimeout(timeoutTimer);

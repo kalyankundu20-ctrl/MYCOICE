@@ -2013,19 +2013,20 @@ function getGenAiClient(): GoogleGenAI | null {
 
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `OCR lottery slips top-to-bottom (left col then right col) in exact order. Inspect the VERY TOP line (even near the top border or in shadow) AND the VERY BOTTOM line of EVERY photo — NEVER skip line 1 or any number. Skip crossed lines & bleed-through.`,
+    `OCR lottery slips top-to-bottom (left col then right col) in exact order. If a photo is rotated sideways (90°/180°/270°), read it upright carefully! Inspect the VERY TOP line (even near the top border or in shadow) AND the VERY BOTTOM line — NEVER skip any row.`,
+    `Crossed-out rule: ONLY skip a row if the 5-digit number ITSELF is clearly crossed out. If only a small scribble/correction BESIDE a clean 5-digit number is crossed out (e.g. "5=36495 ~~xx~~"), STILL extract that clean 5-digit row (${prefixLetter}5\\t36495\\t)! Ignore bleed-through.`,
     `Output ONLY raw 3-col TAB-separated lines (Col1\\tCol2\\tCol3) or a single \`\`\`text block. Zero notes, explanations, [span], [cite], brackets, or 4th column.`,
-    `1. Col1 (Prefix): ONLY ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, ${prefixLetter}20. Circled/parenthesized prefix like (10)42770 -> ${prefixLetter}10. Trailing qty 5/10/15/20 on single number (53680=10 -> ${prefixLetter}10). Autofill previous prefix on lines below until a new prefix appears. Also handle trailing/below prefix (12000 m5, 12000/09 m5, 12000 then ${prefixLetter}5 below -> ${prefixLetter}5; "5 12000 5" -> ${prefixLetter}5\\t12000\\t). Default ${initialPrefix}.`,
+    `1. Col1 (Prefix): ONLY ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, ${prefixLetter}20. Read EVERY row's leading prefix carefully — including ditto dashes like "-5-70184-85-10" -> ${prefixLetter}5 and "-10-64376-77-20" -> ${prefixLetter}10 (CHANGE prefix to ${prefixLetter}10 whenever a line starts with -10-, 10-, 10=, (10), etc.!). Also support trailing qty 5/10/15/20 on single number (53680=10 -> ${prefixLetter}10), trailing/below prefix (12000 m5, 12000/09 m5, 12000 then ${prefixLetter}5 below -> ${prefixLetter}5; "5 12000 5" -> ${prefixLetter}5\\t12000\\t), and autofill from previous row when omitted. Default ${initialPrefix}.`,
     `2. Col2 (5-Digit): Full 5-digit number after any -, /, =, _to, to, or space (keep all 5 digits together even if slightly spaced/shadowed like 25630).`,
-    `3. Col3 (Range/Empty): Valid range suffix from -, /, "to", OR handwritten "=" when it forms an ascending range ending (53680-89->89, 12000/09->09, 12000 to 09->09, 42770=74->74, 44980=84->84, 25630-34=25->34). If only qty (-5, -10, =10, =50, =100) or single number, leave Col3 empty (NEVER output 4th col: ${prefixLetter}5 12000-09=100 -> ${prefixLetter}5\\t12000\\t09).`,
-    `4. Exclude =50ps, /5, /10, BOX, BOOK, circled slip totals like (100), dates & headers.`,
+    `3. Col3 (Range/Empty): Valid range suffix from -, /, "to", OR handwritten "=" when it forms an ascending range ending (53680-89->89, 12000/09->09, 12000 to 09->09, 42770=74->74, 25630-34=25->34, 64376-77-20->77). If only qty (-5, -10, =10, =50, =100) or single number, leave Col3 empty (NEVER output 4th col).`,
+    `4. Exclude =50ps, /5, /10, BOX, BOOK, circled/bottom slip totals (To=60, =65, (100)), dates & headers.`,
   ].join('\n');
 }
 
 function buildFastHydrogenOcrInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `Fast OCR: inspect EVERY line from the VERY TOP edge (even in shadow) to bottom. Output ONLY 3-col TAB-separated rows (Col1\\tCol2\\tCol3) in order inside \`\`\`text. Zero extra text, [span], [cite], brackets, or 4th col.`,
-    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 ((10)42770->${prefixLetter}10, 53680=10->${prefixLetter}10, 12000 m5->${prefixLetter}5, 12000 above+${prefixLetter}5 below->${prefixLetter}5, "5 12000 5"->${prefixLetter}5; autofill from line above, start ${initialPrefix}). Col2: 5-digit number after -, /, =, _to, space. Col3: range suffix (53680-89->89, 12000/09->09, 12000 to 09->09, 42770=74->74, 25630-34=25->34), else empty (ignore qty -5, -10, =100). Skip =50ps, /5, /10, BOX, BOOK.`,
+    `Fast OCR: mentally rotate sideways photos upright; inspect EVERY line top-to-bottom. Only skip a row if the 5-digit number ITSELF is crossed out (keep "5=36495 ~~xx~~"). Output ONLY 3-col TAB-separated rows (Col1\\tCol2\\tCol3) inside \`\`\`text. Zero extra text, [span], [cite], brackets, or 4th col.`,
+    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 — carefully catch prefix changes including leading ditto dashes ("-5-70184-85-10"->${prefixLetter}5, "-10-64376-77-20"->${prefixLetter}10, "(10)42770"->${prefixLetter}10, "53680=10"->${prefixLetter}10, "12000 m5"->${prefixLetter}5, 12000+${prefixLetter}5 below->${prefixLetter}5, autofill when omitted, start ${initialPrefix}). Col2: 5-digit number. Col3: range suffix (53680-89->89, 42770=74->74, 64376-77-20->77), else empty (ignore qty -5, -10, =100). Skip =50ps, /5, /10, BOX, BOOK, totals (=65, To=60).`,
   ].join('\n');
 }
 
@@ -2171,17 +2172,17 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   }> = [
     {
       name: 'gemini-helium',
-      timeoutMs: isMulti ? 18_000 : 14_000,
+      timeoutMs: isMulti ? 14_000 : 10_000,
       thinkingLevel: highAccuracy ? 'low' : 'minimal',
     },
     {
       name: 'gemini-4-hydrogen',
-      timeoutMs: 22_000,
+      timeoutMs: isMulti ? 16_000 : 12_000,
       thinkingLevel: 'low',
     },
     {
       name: 'gemini-3.5-flash-lite',
-      timeoutMs: isMulti ? 14_000 : 11_000,
+      timeoutMs: isMulti ? 12_000 : 9_000,
     },
   ];
 
@@ -2584,7 +2585,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
       );
     };
 
-    const hedgeDelayMs = isMulti ? 4_500 : 3_200;
+    const hedgeDelayMs = isMulti ? 3_200 : 2_200;
     hedgeTimer = setTimeout(launchSecondary, hedgeDelayMs);
 
     const primaryOutcome = await runStreamingCandidate(

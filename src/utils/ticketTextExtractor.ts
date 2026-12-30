@@ -776,6 +776,9 @@ function parseTicketLine(
   let hasExplicitLeadingPrefix = false;
   let rest = line;
 
+  // Strip leading ditto/bullet markers before prefix or 5-digit number (e.g. "-10-64376-77-20", "-5-70184-85-10", "• 10=50005")
+  rest = rest.replace(/^[-•·:=*]+\s*(?=(?:[A-Za-z(]{0,3}\s*\d{1,3}|\d{5}\b))/, '');
+
   // Normalize "(E) (10)", "(10)", "M 5", "M/5", "E-10", "D(10)", "M:15", "M5*98486", "5|50058" at line start
   rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*\((\d{1,3})\)(?=\s|[=\-/_|*×]|\d|$)/, '$1$2 ');
   rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*(\d{1,3})\)?(?=\s|[=\-/_)|*×]|\d|$)/, '$1$2 ');
@@ -932,6 +935,8 @@ function parseSingleSegment(
   let segMult = activeMult;
   let segHasLeadingPrefix = hasExplicitLeadingPrefix;
   let segHadTrailingItem = false;
+
+  s = s.replace(/^[-•·:=*]+\s*(?=(?:[A-Za-z(]{0,3}\s*\d{1,3}|\d{5}\b))/, '');
 
   const inlinePrefix = s.match(
     /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:(?:[=)\]:/\\|_*×-]+|_?to(?=\s|\d{5}\b))+\s*|\s+)(?=\d{5}\b)/i
@@ -1194,7 +1199,7 @@ export function extractTicketsToTsv(
     const standaloneSource = cleanedCandidate || trimmed;
 
     const standalonePrefix = standaloneSource.match(
-      /^(?:([A-Za-z]{1,2})\s*[-:(/*|]?\s*(\d{1,3})\)?|(\d{1,3})\s*(?:[=):/|. -]|\s*(?:same|sem|sm|m|d|e))?)\s*$/i
+      /^[-•·=*]*\s*(?:([A-Za-z]{1,2})\s*[-:(/*|]?\s*(\d{1,3})\)?|(\d{1,3})\s*(?:[=):/|. -]|\s*(?:same|sem|sm|m|d|e))?)\s*$/i
     );
     if (standalonePrefix && !/\d{5}/.test(standaloneSource)) {
       const mVal = parseInt(standalonePrefix[2] || standalonePrefix[3], 10);
