@@ -2013,20 +2013,22 @@ function getGenAiClient(): GoogleGenAI | null {
 
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `OCR lottery slips top-to-bottom (left col then right col) in exact order. If a photo has MULTIPLE paper slips or sections separated by a horizontal line, read EVERY slip and EVERY line above AND below every line! If a photo is rotated sideways (90°/180°/270°), read it upright carefully! Inspect the VERY TOP line (even near the top border or in shadow) AND the VERY BOTTOM line — NEVER skip any row.`,
-    `Crossed-out rule: ONLY skip a row if the 5-digit number ITSELF is clearly crossed out. If only a small scribble/correction BESIDE a clean 5-digit number is crossed out (e.g. "5=36495 ~~xx~~"), STILL extract that clean 5-digit row (${prefixLetter}5\\t36495\\t)! Ignore bleed-through.`,
-    `Output ONLY raw 3-col TAB-separated lines (Col1\\tCol2\\tCol3) or a single \`\`\`text block. Zero notes, explanations, [span], [cite], brackets, or 4th column.`,
-    `1. Col1 (Prefix): ONLY ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, ${prefixLetter}20. Read EVERY row's leading prefix carefully — especially CIRCLED handwritten prefixes on the left like ⑤, ⑩, ⑮, ⑳ (even when the 5 inside the circle is quickly written/looped -> ALWAYS ${prefixLetter}5!), and ditto dashes like "-5-70184-85-10" -> ${prefixLetter}5 and "-10-64376-77-20" -> ${prefixLetter}10 (CHANGE prefix whenever a line starts with ⑤, ⑩, -10-, 10-, 10=, (10), etc.!). CRITICAL RANGE TOTAL-QTY RULE: On ANY range row (e.g. "⑤ 48575 - 578 = 20", "⑤ 58575 - 578 = 20", "⑤ 48404 - 405 = 10", "48575-578=20"), the trailing "=20" or "=10" is ALWAYS the TOTAL QUANTITY (ticket_count × prefix: 4 tickets × 5 = 20, 2 tickets × 5 = 10), NEVER the prefix! So "⑤ 48575 - 578 = 20" MUST be "${prefixLetter}5\\t48575\\t78" (NEVER ${prefixLetter}20!) and "⑤ 48404 - 405 = 10" MUST be "${prefixLetter}5\\t48404\\t405" (NEVER ${prefixLetter}10!). Trailing "=5/=10/=15/=20" ONLY sets Col1 on a SINGLE number with NO range AND NO leading/circled prefix (e.g. bare "53680=10" -> ${prefixLetter}10). Also support trailing/below letter prefix ("12000 m5", "12000/09 m5", 12000 then ${prefixLetter}5 below -> ${prefixLetter}5; "5 12000 5" -> ${prefixLetter}5\\t12000\\t), and autofill from previous row when omitted. Default ${initialPrefix}.`,
-    `2. Col2 (5-Digit): Full 5-digit number after any -, /, =, _to, to, or space. Keep ALL 5 digits together even if there is a small handwritten gap inside the 5 digits (e.g. "8 5387" -> 85387, "8 5388" -> 85388, "25 630" -> 25630).`,
-    `3. Col3 (Range/Empty): ONLY fill Col3 when an EXPLICIT range separator (-, /, "to", or handwritten "=") appears ON THE SAME LINE (53680-89->89, 12000/09->09, 12000 to 09->09, 42770=74->74, 25630-34=25->34, 48575-578=20->78, 64376-77-20->77). NEVER merge consecutive 5-digit numbers written on SEPARATE lines into a range — e.g. "⑤ 32576" on line 1 and "32577" on line 2 MUST output TWO separate single rows (${prefixLetter}5\\t32576\\t and ${prefixLetter}5\\t32577\\t), NEVER a merged range! If only qty (-5, -10, =10, =50, =100) or single number, leave Col3 empty (NEVER output 4th col).`,
-    `4. Exclude =50ps, /5, /10, BOX, BOOK, circled/bottom slip totals (To=60, =65, (100)), dates, headers, AND a draw-time digit ("1", "6", "8" for 1PM/6PM/8PM) ONLY when it stands COMPLETELY ALONE with no 4 digits next to it on the same line (e.g. bottom alone "8" in "⑤ 32576 / 32577 / 8" -> ignore "8", NEVER output 32576\\t78; but "8 5387" has 4 digits right beside "8" so it IS the 5-digit ticket 85387!).`,
+    `You are an exact, zero-error lottery slip OCR engine. Read EVERY photo carefully from the VERY TOP edge to the VERY BOTTOM edge (left column then right column) in exact sequence so NO line is ever skipped. If a photo has MULTIPLE paper slips or sections separated by a horizontal line, read EVERY slip and EVERY line above AND below every divider. If a photo is rotated sideways (90°/180°/270°), read it upright carefully. Crossed-out rule: ONLY skip a row if the 5-digit number ITSELF is clearly crossed out; if only a small scribble beside a clean 5-digit number is crossed out (e.g. "5=36495 ~~xx~~"), STILL extract that clean 5-digit row (${prefixLetter}5\\t36495\\t). Ignore bleed-through.`,
+    `1. Column Structure (3 Columns + Tab Separation): Data MUST ALWAYS have 3 columns separated strictly by TAB (\\t, never spaces) for direct Excel/Google Sheets paste:`,
+    `- Column 1 (Prefix): ONLY ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, ${prefixLetter}20. Read EVERY row's leading prefix carefully — especially CIRCLED handwritten prefixes on the left like ⑤, ⑩, ⑮, ⑳ (even if the 5 inside the circle is quickly written/looped -> ALWAYS ${prefixLetter}5!), and ditto dashes ("-5-70184-85-10" -> ${prefixLetter}5, "-10-64376-77-20" -> ${prefixLetter}10, "(10)42770" -> ${prefixLetter}10). CRITICAL RANGE TOTAL-QTY RULE: On ANY range row (e.g. "⑤ 48575 - 578 = 20", "⑤ 58575 - 578 = 20", "⑤ 48404 - 405 = 10", "48575-578=20"), the trailing "=20" or "=10" is ALWAYS total quantity (ticket_count × prefix: 4 tickets × 5 = 20, 2 tickets × 5 = 10), NEVER the prefix! So "⑤ 48575 - 578 = 20" MUST be "${prefixLetter}5\\t48575\\t78" (NEVER ${prefixLetter}20!) and "⑤ 48404 - 405 = 10" MUST be "${prefixLetter}5\\t48404\\t405" (NEVER ${prefixLetter}10!). Trailing "=5/=10/=15/=20" ONLY sets Col1 on a SINGLE number with NO range and NO leading/circled prefix (e.g. bare "53680=10" -> ${prefixLetter}10). Also support trailing/below letter prefix ("12000 m5", "12000/09 m5", 12000 then ${prefixLetter}5 below -> ${prefixLetter}5; "5 12000 5" -> ${prefixLetter}5\\t12000\\t).`,
+    `- Column 2 (5-Digit Number): Full 5-digit number after any symbol (-, /, =, _to, to, or space). Keep ALL 5 digits together even if there is a small handwritten gap inside the 5 digits (e.g. "8 5387" -> 85387, "8 5388" -> 85388, "25 630" -> 25630).`,
+    `- Column 3 (Valid Range / Empty): ONLY fill Col3 when an EXPLICIT range separator (-, /, "to", or handwritten "=") appears ON THE SAME LINE (53680-89 -> 89, 12000/09 -> 09, 12000 to 09 -> 09, 42770=74 -> 74, 25630-34=25 -> 34, 48575-578=20 -> 78, 64376-77-20 -> 77). NEVER merge consecutive 5-digit numbers written on SEPARATE lines into a range (e.g. "⑤ 32576" on line 1 and "32577" on line 2 MUST be TWO separate single rows: "${prefixLetter}5\\t32576\\t" and "${prefixLetter}5\\t32577\\t"). If only quantity (-5, -10, =10, =50, =100) or single number with no range, leave Col3 completely EMPTY (NEVER output a 4th column).`,
+    `2. Autofill & Line Logic: If a line explicitly writes a new prefix (⑤, ⑩, -10-, 10=, (10), etc.), switch to that prefix immediately. If no prefix is written on a line, autofill the exact prefix from the row directly above. Default starting prefix: ${initialPrefix}.`,
+    `3. Exclusions: Strictly EXCLUDE total quantities like =50ps, total lines like /5, /10, BOX, BOOK, circled/bottom slip totals (To=60, =65, (100)), dates, headers, AND a draw-time digit ("1", "6", "8" for 1PM/6PM/8PM) ONLY when it stands COMPLETELY ALONE with no 4 digits beside it on the same line (e.g. bottom alone "8" in "⑤ 32576 / 32577 / 8" -> ignore "8", NEVER output 32576\\t78; but "8 5387" has 4 digits right beside "8" so it IS the 5-digit ticket 85387!).`,
+    `4. Sequence & Verification: Process images strictly from first to last in exact top-to-bottom order and double-check every single digit against the image before outputting.`,
+    `5. Clean Code Block Format: Output ONLY a single \`\`\`text code block containing raw 3-column TAB-separated rows (Col1\\tCol2\\tCol3). ZERO extra text, explanations, metadata tags ([span], [cite]), brackets, or 4th column.`,
   ].join('\n');
 }
 
 function buildFastHydrogenOcrInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `Fast OCR: mentally rotate sideways photos upright; read EVERY paper slip and EVERY line above & below horizontal dividers top-to-bottom. Only skip a row if the 5-digit number ITSELF is crossed out (keep "5=36495 ~~xx~~"). Output ONLY 3-col TAB-separated rows (Col1\\tCol2\\tCol3) inside \`\`\`text. Zero extra text, [span], [cite], brackets, or 4th col.`,
-    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 — read circled left prefixes (⑤->${prefixLetter}5, ⑩->${prefixLetter}10, ⑮->${prefixLetter}15, ⑳->${prefixLetter}20) & ditto dashes ("-5-70184-85-10"->${prefixLetter}5, "-10-64376-77-20"->${prefixLetter}10, "(10)42770"->${prefixLetter}10). CRITICAL: on ANY range row ("⑤ 48575-578=20", "⑤ 48404-405=10"), trailing "=20"/"=10" is TOTAL QTY (tickets × prefix), NEVER the prefix! Always output ${prefixLetter}5 for "⑤ 48575-578=20" (NEVER ${prefixLetter}20!). Trailing "=10" sets Col1 ONLY on a bare single number with no range/leading prefix ("53680=10"->${prefixLetter}10). Also "12000 m5"->${prefixLetter}5, autofill when omitted, start ${initialPrefix}. Col2: full 5-digit number even with a slight gap ("8 5387"->85387, "25 630"->25630). Col3: ONLY explicit same-line range suffix (53680-89->89, 42770=74->74, 48575-578=20->78, 64376-77-20->77), else empty — NEVER merge separate consecutive lines ("32576" then "32577" -> 2 separate rows!). Ignore draw-time digits "1"/"6"/"8" ONLY when completely alone (NEVER drop leading "8" of "8 5387"!), qty (-5, -10, =100), =50ps, /5, /10, BOX, BOOK, totals (=65, To=60).`,
+    `High-accuracy lottery slip OCR: mentally rotate sideways photos upright; read EVERY paper slip and EVERY line above & below horizontal dividers top-to-bottom. Only skip a row if the 5-digit number ITSELF is crossed out (keep "5=36495 ~~xx~~"). Output ONLY 3-col TAB-separated rows (Col1\\tCol2\\tCol3) inside a single \`\`\`text block. Zero extra text, [span], [cite], brackets, or 4th col.`,
+    `Col1: ONLY ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 — read circled left prefixes (⑤->${prefixLetter}5, ⑩->${prefixLetter}10, ⑮->${prefixLetter}15, ⑳->${prefixLetter}20) & ditto dashes ("-5-70184-85-10"->${prefixLetter}5, "-10-64376-77-20"->${prefixLetter}10, "(10)42770"->${prefixLetter}10). CRITICAL: on ANY range row ("⑤ 48575-578=20", "⑤ 48404-405=10"), trailing "=20"/"=10" is TOTAL QTY (tickets × prefix), NEVER the prefix! Always output ${prefixLetter}5 for "⑤ 48575-578=20" (NEVER ${prefixLetter}20!). Trailing "=10" sets Col1 ONLY on a bare single number with no range/leading prefix ("53680=10"->${prefixLetter}10). Also "12000 m5"->${prefixLetter}5, autofill from above when omitted, start ${initialPrefix}. Col2: full 5-digit number even with a slight gap ("8 5387"->85387, "25 630"->25630). Col3: ONLY explicit same-line range suffix (53680-89->89, 42770=74->74, 48575-578=20->78, 64376-77-20->77), else empty — NEVER merge separate consecutive lines ("32576" then "32577" -> 2 separate rows!). Exclude =50ps, /5, /10, BOX, BOOK, totals (=65, To=60), qty (-5, -10, =100), and standalone draw-time digits "1"/"6"/"8" ONLY when completely alone (NEVER drop leading "8" of "8 5387"!).`,
   ].join('\n');
 }
 
@@ -2168,21 +2170,21 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
   const baseFreeModels: Array<{
     name: FreeTierGeminiModel;
     timeoutMs: number;
-    thinkingLevel?: 'minimal' | 'low';
+    thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
   }> = [
     {
       name: 'gemini-helium',
-      timeoutMs: isMulti ? 15_000 : 10_000,
-      thinkingLevel: isMulti || highAccuracy ? 'low' : 'minimal',
+      timeoutMs: isMulti ? 34_000 : 32_000,
+      thinkingLevel: !isMulti || highAccuracy ? 'high' : 'medium',
     },
     {
       name: 'gemini-4-hydrogen',
-      timeoutMs: isMulti ? 16_000 : 12_000,
-      thinkingLevel: 'low',
+      timeoutMs: isMulti ? 34_000 : 32_000,
+      thinkingLevel: !isMulti || highAccuracy ? 'high' : 'medium',
     },
     {
       name: 'gemini-3.5-flash-lite',
-      timeoutMs: isMulti ? 12_000 : 9_000,
+      timeoutMs: isMulti ? 18_000 : 14_000,
     },
   ];
 
@@ -2202,7 +2204,7 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     client: GoogleGenAI;
     name: FreeTierGeminiModel;
     timeoutMs: number;
-    thinkingLevel?: 'minimal' | 'low';
+    thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
     cooldownKey: string;
   }
 
@@ -2602,8 +2604,8 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
       );
     };
 
-    // Only hedge if primary is genuinely slow (>7.5s multi / >5.5s single) so normal 2-5s reads never double-burn Free Tier RPM quota!
-    const hedgeDelayMs = isMulti ? 7_500 : 5_500;
+    // Give primary Gemini model full time to finish High/Medium thinking before hedging so we never double-burn RPM quota
+    const hedgeDelayMs = isMulti ? 16_000 : 14_000;
     hedgeTimer = setTimeout(launchSecondary, hedgeDelayMs);
 
     const primaryOutcome = await runStreamingCandidate(

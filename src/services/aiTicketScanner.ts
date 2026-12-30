@@ -304,7 +304,7 @@ async function compressPhotoForAiVision(
   }
 ): Promise<CompressedAiPhoto> {
   const skipLetterboxProbe = Boolean(options?.skipLetterboxProbe);
-  const jpegQuality = options?.jpegQuality ?? 0.7;
+  const jpegQuality = options?.jpegQuality ?? 0.86;
   const { source, width: origW, height: origH, cleanup } = await loadImageSource(file);
   try {
     const safeOrigW = Math.max(1, origW || 1);
@@ -389,9 +389,9 @@ async function compressPhotoForAiVision(
     }
 
     const renderJpegBase64 = (maxDimCap: number, quality: number): string => {
-      const EDGE_PAD = 18;
-      const minSideTarget = options?.maxDim ? 0 : 560;
-      const maxLongCap = options?.maxDim ? maxDimCap : Math.max(maxDimCap, 1120);
+      const EDGE_PAD = 20;
+      const minSideTarget = options?.maxDim ? 0 : 760;
+      const maxLongCap = options?.maxDim ? maxDimCap : Math.max(maxDimCap, 1600);
       const longSrc = Math.max(safeOrigW, srcCropH);
       const shortSrc = Math.min(safeOrigW, srcCropH);
       const targetScale = Math.max(maxDimCap / longSrc, minSideTarget / shortSrc);
@@ -409,7 +409,7 @@ async function compressPhotoForAiVision(
         outCtx.fillStyle = '#ffffff';
         outCtx.fillRect(0, 0, outCanvas.width, outCanvas.height);
         outCtx.imageSmoothingEnabled = true;
-        outCtx.imageSmoothingQuality = 'medium';
+        outCtx.imageSmoothingQuality = 'high';
         outCtx.drawImage(source, 0, srcCropY, safeOrigW, srcCropH, EDGE_PAD, EDGE_PAD, outW, outH);
 
         const dataUrl = outCanvas.toDataURL('image/jpeg', quality);
@@ -421,11 +421,11 @@ async function compressPhotoForAiVision(
       }
     };
 
-    const baseMaxDim = options?.maxDim ?? 840;
+    const baseMaxDim = options?.maxDim ?? 1360;
     let base64 = renderJpegBase64(baseMaxDim, jpegQuality);
     // Guard against occasional mobile canvas memory hiccup returning empty data:,
     if (base64.length < 32) {
-      base64 = renderJpegBase64(Math.min(720, baseMaxDim), 0.65);
+      base64 = renderJpegBase64(Math.min(1080, baseMaxDim), 0.78);
     }
     return {
       mimeType: 'image/jpeg',
@@ -518,8 +518,8 @@ async function callAiExtractBatch(params: {
     if (params.signal.aborted) reqController.abort();
     else params.signal.addEventListener('abort', onParentAbort, { once: true });
   }
-  const firstByteTimeoutMs = 16_000;
-  const idleChunkTimeoutMs = 10_000;
+  const firstByteTimeoutMs = 36_000;
+  const idleChunkTimeoutMs = 18_000;
   let timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), firstByteTimeoutMs);
   const bumpInactivityTimer = (ms: number) => {
     window.clearTimeout(timeoutTimer);
@@ -754,11 +754,14 @@ async function scanPhotosWithAiVision(params: {
 
   // Fetch Firebase ID token in parallel with fast upfront compression of all queued photos
   const tokenPromise = auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve('');
-  const skipLetterboxProbe = totalPhotos > 2;
+  const skipLetterboxProbe = totalPhotos > 4;
   const allCompressed = await compressBatchSequentially(
     params.files,
     skipLetterboxProbe,
-    params.signal
+    params.signal,
+    totalPhotos > 20
+      ? { maxDim: 1200, jpegQuality: 0.82 }
+      : { maxDim: 1360, jpegQuality: 0.86 }
   );
   if (params.signal?.aborted) {
     return {
@@ -805,12 +808,11 @@ async function scanPhotosWithAiVision(params: {
     }
   }
 
-  // Fast & Free-Tier RPM-safe batching over UNIQUE images:
-  // - 1-8 unique photos: 1 photo/call concurrently (instant ~1-2s results, zero batch ambiguity)
-  // - 9-24 unique photos: max 2 visually distinct photos/batch (5-12 calls, high per-photo OCR accuracy + balanced across helium/hydrogen)
-  // - 25-50 unique photos: max 3 visually distinct photos/batch (9-17 calls — stays inside Free Tier RPM!)
-  //   + automatic 1-by-1 high-res rescue if any marker/photo is missing
-  const maxBatchSize = uniqueItems.length <= 8 ? 1 : uniqueItems.length <= 24 ? 2 : 3;
+  // Gemini-App-grade accuracy batching over UNIQUE HD images:
+  // - 1-12 unique photos: 1 photo/call with High Thinking (zero cross-photo confusion!)
+  // - 13-50 unique photos: max 2 visually distinct HD photos/batch with Medium Thinking
+  //   + automatic 1-by-1 1600px High-Thinking rescue if any marker/photo is missing
+  const maxBatchSize = uniqueItems.length <= 12 ? 1 : 2;
   const batches: Array<{ batchIndex: number; items: UniqueScanItem[] }> = [];
   if (maxBatchSize === 1) {
     for (let i = 0; i < uniqueItems.length; i++) {
@@ -846,7 +848,7 @@ async function scanPhotosWithAiVision(params: {
   }
 
   const totalBatches = batches.length;
-  const maxConcurrency = uniqueItems.length <= 8 ? Math.min(6, uniqueItems.length) : Math.min(4, totalBatches);
+  const maxConcurrency = uniqueItems.length <= 12 ? Math.min(5, uniqueItems.length) : Math.min(4, totalBatches);
   const batchDoneCounts: number[] = new Array(totalBatches).fill(0);
   const unsplitBatches = new Set<number>();
   const batchErrorByIdx = new Map<number, string>();
@@ -1068,7 +1070,7 @@ async function scanPhotosWithAiVision(params: {
         if (
           !isTransientError(msg) ||
           attempt >= maxAttempts - 1 ||
-          (imagesToSend.length === 1 && isTimeoutErr && elapsedMs > 22_000)
+          (imagesToSend.length === 1 && isTimeoutErr && elapsedMs > 42_000)
         ) {
           throw err;
         }
@@ -1218,8 +1220,8 @@ async function scanPhotosWithAiVision(params: {
             const hiResImg = await withImageDecodeSlot(() =>
               compressPhotoForAiVision(item.repFile, {
                 skipLetterboxProbe: false,
-                maxDim: 1080,
-                jpegQuality: 0.78,
+                maxDim: 1600,
+                jpegQuality: 0.9,
               })
             );
             if (params.signal?.aborted) return;
