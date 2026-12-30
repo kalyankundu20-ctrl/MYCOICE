@@ -2004,10 +2004,10 @@ export function TicketAiScannerModal({
           )}
 
           {errorMsg && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/40 px-3 py-2 text-xs font-bold text-rose-800 dark:text-rose-200">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/40 px-3 py-2 text-xs font-bold text-rose-800 dark:text-rose-200">
               <div className="flex items-start gap-2 flex-1 min-w-0">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{errorMsg}</span>
+                <span className="break-words min-w-0 leading-relaxed">{errorMsg}</span>
               </div>
               {failedPhotos.length > 0 && !scanning && (
                 <button
@@ -2016,7 +2016,7 @@ export function TicketAiScannerModal({
                     AppSounds.tap();
                     void runPhotoScan(failedPhotos);
                   }}
-                  className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 self-start sm:self-center"
                 >
                   <RefreshCw className="w-3 h-3" />
                   <span>Re-Scan Failed ({failedPhotos.length})</span>

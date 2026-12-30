@@ -805,12 +805,14 @@ async function scanPhotosWithAiVision(params: {
     }
   }
 
-  // Fast & zero-drop batching over UNIQUE images:
+  // Fast & Free-Tier RPM-safe batching over UNIQUE images:
   // - 1-8 unique photos: 1 photo/call concurrently (instant ~1-2s results, zero batch ambiguity)
-  // - 9-50 unique photos: max 2 visually distinct photos/batch, up to 5 concurrent calls
+  // - 9-12 unique photos: max 2 visually distinct photos/batch (5-6 calls)
+  // - 13-50 unique photos: max 3 visually distinct photos/batch (only 5-10 calls for 15-30 photos — stays inside 15 RPM!)
   //   + automatic 1-by-1 high-res rescue if any marker/photo is missing
+  const maxBatchSize = uniqueItems.length <= 8 ? 1 : uniqueItems.length <= 12 ? 2 : 3;
   const batches: Array<{ batchIndex: number; items: UniqueScanItem[] }> = [];
-  if (uniqueItems.length <= 8) {
+  if (maxBatchSize === 1) {
     for (let i = 0; i < uniqueItems.length; i++) {
       batches.push({ batchIndex: i, items: [uniqueItems[i]] });
     }
@@ -823,24 +825,28 @@ async function scanPhotosWithAiVision(params: {
         batches.push({ batchIndex: batches.length, items: [first] });
         continue;
       }
-      // Pick the first remaining valid photo that is NOT visually similar to `first`
-      // so even re-encoded copies of the same slip are NEVER sent together in one 2-photo batch!
-      const partnerIdx = remaining.findIndex(
-        (cand) =>
-          Boolean(cand.compressed?.data && cand.compressed.data.length >= 32) &&
-          !areThumbsVisuallySimilar(first.compressed.thumb, cand.compressed.thumb)
-      );
-      if (partnerIdx >= 0) {
-        const [second] = remaining.splice(partnerIdx, 1);
-        batches.push({ batchIndex: batches.length, items: [first, second] });
-      } else {
-        batches.push({ batchIndex: batches.length, items: [first] });
+      const group: UniqueScanItem[] = [first];
+      while (group.length < maxBatchSize && remaining.length > 0) {
+        // Pick the first remaining valid photo that is NOT visually similar to ANY photo already in `group`
+        // so even re-encoded copies of the same slip are NEVER sent together in the same batch!
+        const partnerIdx = remaining.findIndex(
+          (cand) =>
+            Boolean(cand.compressed?.data && cand.compressed.data.length >= 32) &&
+            group.every((g) => !areThumbsVisuallySimilar(g.compressed.thumb, cand.compressed.thumb))
+        );
+        if (partnerIdx >= 0) {
+          const [partner] = remaining.splice(partnerIdx, 1);
+          group.push(partner);
+        } else {
+          break;
+        }
       }
+      batches.push({ batchIndex: batches.length, items: group });
     }
   }
 
   const totalBatches = batches.length;
-  const maxConcurrency = uniqueItems.length <= 8 ? uniqueItems.length : Math.min(5, totalBatches);
+  const maxConcurrency = uniqueItems.length <= 8 ? Math.min(6, uniqueItems.length) : Math.min(4, totalBatches);
   const batchDoneCounts: number[] = new Array(totalBatches).fill(0);
   const unsplitBatches = new Set<number>();
   const batchErrorByIdx = new Map<number, string>();
@@ -985,6 +991,23 @@ async function scanPhotosWithAiVision(params: {
   const isHardAuthError = (msg: string) =>
     /\b(401|402|403|405)\b|billing|credits|API key|UNAUTHENTICATED|ADMIN_ONLY/i.test(msg);
 
+  const sanitizeScannerError = (msg: string): string =>
+    msg
+      .replace(/\s*or upgrade your tier at\s+https?:\/\/[^\s)]+\.?/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
+  const computeRateLimitDelayMs = (msg: string, attempt: number): number => {
+    const secMatch = msg.match(/retry in\s+(\d+(?:\.\d+)?)\s*s/i);
+    if (secMatch) {
+      const hintedMs = Math.ceil(parseFloat(secMatch[1]) * 1000);
+      // Wait up to 14s on short RPM pauses so the photo recovers automatically instead of failing!
+      return Math.min(14_000, Math.max(3_200, hintedMs + 400));
+    }
+    const base = attempt === 0 ? 3_500 : attempt === 1 ? 7_000 : 10_500;
+    return base + Math.round(Math.random() * 800);
+  };
+
   let sharedDailyQuotaError = '';
   let sawHardAuthFailure = false;
 
@@ -1009,7 +1032,7 @@ async function scanPhotosWithAiVision(params: {
     };
 
     let lastErr: unknown = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
       if (sharedDailyQuotaError) {
         throw new Error(sharedDailyQuotaError);
       }
@@ -1020,7 +1043,7 @@ async function scanPhotosWithAiVision(params: {
           prefixLetter: params.prefixLetter,
           initialPrefix: params.initialPrefix,
           authContext: params.authContext,
-          batchIndex: batchIdx,
+          batchIndex: batchIdx + attempt,
           token,
           signal: params.signal,
           tag: `b${batchIdx}_a${attempt}`,
@@ -1031,7 +1054,7 @@ async function scanPhotosWithAiVision(params: {
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err);
         if (isDailyQuotaExhausted(msg)) {
-          sharedDailyQuotaError = msg;
+          sharedDailyQuotaError = sanitizeScannerError(msg);
           throw err;
         }
         if (isHardAuthError(msg)) {
@@ -1040,14 +1063,15 @@ async function scanPhotosWithAiVision(params: {
         }
         const elapsedMs = performance.now() - attemptStartMs;
         const isTimeoutErr = /\b504\b|timeout/i.test(msg);
+        const isRateLimit = /\b429\b|RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg);
+        const maxAttempts = isRateLimit ? 4 : 3;
         if (
           !isTransientError(msg) ||
-          attempt === 2 ||
+          attempt >= maxAttempts - 1 ||
           (imagesToSend.length === 1 && isTimeoutErr && elapsedMs > 22_000)
         ) {
           throw err;
         }
-        const isRateLimit = /\b429\b|RESOURCE_EXHAUSTED|quota/i.test(msg);
         // If a multi-photo batch dropped or timed out on Attempt 0 (non-429), split into two smaller halves!
         if (!isRateLimit && attempt === 0 && imagesToSend.length >= 2) {
           const mid = Math.ceil(imagesToSend.length / 2);
@@ -1090,8 +1114,8 @@ async function scanPhotosWithAiVision(params: {
             .join('\n');
         }
         const delayMs = isRateLimit
-          ? (attempt === 0 ? 1100 : 2200) + Math.round(Math.random() * 450)
-          : 280 + Math.round(Math.random() * 200);
+          ? computeRateLimitDelayMs(msg, attempt)
+          : 320 + Math.round(Math.random() * 200);
         await new Promise((r) => setTimeout(r, delayMs));
         if (params.signal?.aborted) throw err;
       }
@@ -1202,7 +1226,7 @@ async function scanPhotosWithAiVision(params: {
 
             let singleRaw = '';
             let singleErr: unknown = null;
-            for (let attempt = 0; attempt < 3; attempt++) {
+            for (let attempt = 0; attempt < 4; attempt++) {
               if (sharedDailyQuotaError) throw new Error(sharedDailyQuotaError);
               try {
                 singleRaw = await callAiExtractBatch({
@@ -1210,7 +1234,7 @@ async function scanPhotosWithAiVision(params: {
                   prefixLetter: params.prefixLetter,
                   initialPrefix: params.initialPrefix,
                   authContext: params.authContext,
-                  batchIndex: item.repPhotoIdx,
+                  batchIndex: item.repPhotoIdx + attempt,
                   highAccuracy: true,
                   token,
                   signal: params.signal,
@@ -1223,15 +1247,17 @@ async function scanPhotosWithAiVision(params: {
                 singleErr = err;
                 const msg = err instanceof Error ? err.message : String(err);
                 if (isDailyQuotaExhausted(msg)) {
-                  sharedDailyQuotaError = msg;
+                  sharedDailyQuotaError = sanitizeScannerError(msg);
                   throw err;
                 }
-                if (isHardAuthError(msg) || !isTransientError(msg) || attempt === 2) {
+                const isRateLimit = /\b429\b|RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg);
+                const maxAttempts = isRateLimit ? 4 : 3;
+                if (isHardAuthError(msg) || !isTransientError(msg) || attempt >= maxAttempts - 1) {
                   throw err;
                 }
-                const delayMs = /\b429\b|RESOURCE_EXHAUSTED|quota/i.test(msg)
-                  ? (attempt === 0 ? 1200 : 2500) + Math.round(Math.random() * 400)
-                  : 350;
+                const delayMs = isRateLimit
+                  ? computeRateLimitDelayMs(msg, attempt)
+                  : 400;
                 await new Promise((r) => setTimeout(r, delayMs));
               }
             }
@@ -1262,15 +1288,16 @@ async function scanPhotosWithAiVision(params: {
             }
           } catch (err: unknown) {
             if (params.signal?.aborted) return;
-            const msg = err instanceof Error ? err.message : 'Single photo retry failed';
+            const rawMsg = err instanceof Error ? err.message : 'Single photo retry failed';
+            const cleanMsg = sanitizeScannerError(rawMsg);
             applyItemResult(item, '', false, true);
-            rescueErrorByUnique.set(item.uniqueIdx, `Photo #${item.repPhotoIdx + 1}: ${msg}`);
+            rescueErrorByUnique.set(item.uniqueIdx, `Photo #${item.repPhotoIdx + 1}: ${cleanMsg}`);
             dirtyBatches.add(bIdx);
           }
         }
       };
 
-      await Promise.all(Array.from({ length: Math.min(3, rescueQueue.length) }, () => rescueWorker()));
+      await Promise.all(Array.from({ length: Math.min(2, rescueQueue.length) }, () => rescueWorker()));
 
       for (const bIdx of dirtyBatches) {
         batchErrorByIdx.delete(bIdx);
@@ -1283,10 +1310,17 @@ async function scanPhotosWithAiVision(params: {
     }
   }
 
-  const errors: string[] = [
-    ...Array.from(batchErrorByIdx.values()),
-    ...Array.from(rescueErrorByUnique.values()),
-  ];
+  // Only report errors for items that actually remain failed after Phase 2 rescue
+  const activeBatchErrors = Array.from(batchErrorByIdx.entries())
+    .filter(([bIdx]) => batches[bIdx]?.items.some((it) => photoFailed[it.repPhotoIdx]))
+    .map(([, err]) => sanitizeScannerError(err));
+  const activeRescueErrors = Array.from(rescueErrorByUnique.entries())
+    .filter(([uIdx]) => {
+      const it = uniqueItems[uIdx];
+      return it ? photoFailed[it.repPhotoIdx] : false;
+    })
+    .map(([, err]) => err);
+  const errors: string[] = [...activeRescueErrors, ...activeBatchErrors];
 
   const finalResult = rebuildOrderedOutput();
   return {

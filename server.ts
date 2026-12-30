@@ -2186,7 +2186,12 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
     },
   ];
 
-  const orderedFreeModels = baseFreeModels;
+  // Balance RPM across both accurate Gemini 4 models on large multi-photo batches (2/3 helium, 1/3 hydrogen)
+  // while keeping gemini-3.5-flash-lite strictly as final fallback.
+  const orderedFreeModels =
+    isMulti && !highAccuracy && batchIndex % 3 === 2
+      ? [baseFreeModels[1], baseFreeModels[0], baseFreeModels[2]]
+      : baseFreeModels;
   const orderedPool =
     aiPool.length > 1
       ? aiPool.map((_, idx) => aiPool[(idx + batchIndex) % aiPool.length])
@@ -2240,7 +2245,15 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
       });
       return;
     }
-    candidatePlan = nonDead.length > 0 ? [nonDead[0]] : [cooledCandidates[0]];
+    if (nonDead.length > 0) {
+      const waitMs = nonDead[0].until - Date.now();
+      if (waitMs > 0 && waitMs <= 6_500) {
+        await new Promise((r) => setTimeout(r, waitMs + 150));
+      }
+      candidatePlan = [nonDead[0]];
+    } else {
+      candidatePlan = [cooledCandidates[0]];
+    }
   }
 
   const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number): Promise<T> => {
@@ -2381,8 +2394,12 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
         });
       } else {
         sawNonQuotaActiveModelError = true;
+        const secMatch = retryIn.match(/(\d+(?:\.\d+)?)\s*s/i);
+        const rpmCooldownMs = secMatch
+          ? Math.min(35_000, Math.max(8_000, Math.ceil(parseFloat(secMatch[1]) * 1000)))
+          : 18_000;
         ticketFreeModelCooldowns.set(plan.cooldownKey, {
-          until: Date.now() + 20_000,
+          until: Date.now() + rpmCooldownMs,
           reason: 'rpm',
           retryIn,
         });
@@ -2585,7 +2602,8 @@ app.post('/api/ai/extract-tickets', async (req: Request, res: Response) => {
       );
     };
 
-    const hedgeDelayMs = isMulti ? 3_200 : 2_200;
+    // Only hedge if primary is genuinely slow (>7.5s multi / >5.5s single) so normal 2-5s reads never double-burn Free Tier RPM quota!
+    const hedgeDelayMs = isMulti ? 7_500 : 5_500;
     hedgeTimer = setTimeout(launchSecondary, hedgeDelayMs);
 
     const primaryOutcome = await runStreamingCandidate(
