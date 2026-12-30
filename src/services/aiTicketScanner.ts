@@ -289,7 +289,7 @@ async function compressPhotoForAiVision(
   }
 ): Promise<{ mimeType: 'image/jpeg'; data: string }> {
   const skipLetterboxProbe = Boolean(options?.skipLetterboxProbe);
-  const jpegQuality = options?.jpegQuality ?? 0.64;
+  const jpegQuality = options?.jpegQuality ?? 0.7;
   const { source, width: origW, height: origH, cleanup } = await loadImageSource(file);
   try {
     const safeOrigW = Math.max(1, origW || 1);
@@ -346,12 +346,12 @@ async function compressPhotoForAiVision(
       }
     }
 
-    const EDGE_PAD = 6;
-    const minSideTarget = options?.maxDim ? 0 : 520;
-    const maxLongCap = options?.maxDim ?? 1080;
+    const EDGE_PAD = 18;
+    const minSideTarget = options?.maxDim ? 0 : 560;
+    const maxLongCap = options?.maxDim ?? 1120;
     const longSrc = Math.max(safeOrigW, srcCropH);
     const shortSrc = Math.min(safeOrigW, srcCropH);
-    const baseMaxDim = options?.maxDim ?? 720;
+    const baseMaxDim = options?.maxDim ?? 840;
     const targetScale = Math.max(baseMaxDim / longSrc, minSideTarget / shortSrc);
     const outScale = Math.min(1, maxLongCap / longSrc, targetScale);
     const outW = Math.max(1, Math.round(safeOrigW * outScale));
@@ -430,6 +430,7 @@ async function callAiExtractBatch(params: {
   initialPrefix: string;
   authContext: AiScannerAuthContext;
   batchIndex?: number;
+  highAccuracy?: boolean;
   token?: string;
   signal?: AbortSignal;
   tag?: string;
@@ -448,7 +449,7 @@ async function callAiExtractBatch(params: {
     if (params.signal.aborted) reqController.abort();
     else params.signal.addEventListener('abort', onParentAbort, { once: true });
   }
-  const firstByteTimeoutMs = 22_000;
+  const firstByteTimeoutMs = 24_000;
   const idleChunkTimeoutMs = 12_000;
   let timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), firstByteTimeoutMs);
   const bumpInactivityTimer = (ms: number) => {
@@ -475,6 +476,7 @@ async function callAiExtractBatch(params: {
         prefixLetter: params.prefixLetter,
         initialPrefix: params.initialPrefix,
         batchIndex: typeof params.batchIndex === 'number' ? params.batchIndex : 0,
+        highAccuracy: Boolean(params.highAccuracy),
         images: params.images,
       }),
       signal: reqController.signal,
@@ -716,7 +718,7 @@ async function scanPhotosWithAiVision(params: {
   ): string[] | null => {
     if (expectedCount <= 1) return [rawText];
     const markerRegex =
-      /^[ \t]*(?:\*\*|#+[ \t]*)?(?:={2,}[ \t]*PHOTO[ \t]*(\d+)[ \t]*={2,}|PHOTO[ \t]*(\d+)[ \t]*:?)[ \t]*(?:\*\*)?[ \t]*$/gim;
+      /^[ \t]*(?:\*\*|#+[ \t]*)?(?:={2,}[ \t]*PHOTO[ \t]*(\d+)[ \t]*={2,}|PHOTO[ \t]*(\d+)[ \t]*:)(?:[ \t]*\*\*)?[ \t]*/gim;
     const matches: Array<{ idx: number; end: number; num: number }> = [];
     const seenNums = new Set<number>();
     let m: RegExpExecArray | null;
@@ -1070,6 +1072,7 @@ async function scanPhotosWithAiVision(params: {
                   initialPrefix: params.initialPrefix,
                   authContext: params.authContext,
                   batchIndex: pIdx,
+                  highAccuracy: true,
                   token,
                   signal: params.signal,
                   tag: `rescue_p${pIdx}_a${attempt}`,

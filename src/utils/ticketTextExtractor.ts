@@ -330,6 +330,20 @@ function cleanLineForParsing(rawLine: string): string {
   s = s.replace(/\b\d+\s*(?:pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc)\b\.?/gi, '');
   s = s.replace(/\b(?:total|pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc)\b/gi, '');
 
+  // Repair a single space accidentally splitting a 5-digit ticket number (e.g. "m5 - 25 630 - 34 = 25" or "53 240-49")
+  if (!/\d{5}/.test(s)) {
+    // Pattern A: 3 digits + space + 2 digits (e.g. "256 30-34")
+    s = s.replace(/(^|[\s=\-/:*×])(\d{3})[ ]+(\d{2})(?=$|[\s=\-/:*×]|\bto\b)/i, '$1$2$3');
+  }
+  if (!/\d{5}/.test(s)) {
+    // Pattern B: 2 digits + space + 3 digits (e.g. "m5 - 25 630 - 34"); avoid merging leading valid multiplier "10 630"
+    s = s.replace(/(^|[\s=\-/:*×])(\d{2})[ ]+(\d{3})(?=$|[\s=\-/:*×]|\bto\b)/i, (full, lead: string, d2: string, d3: string, offset: number) => {
+      const val2 = parseInt(d2, 10);
+      if (offset === 0 && VALID_MULTIPLIERS.has(val2)) return full;
+      return `${lead}${d2}${d3}`;
+    });
+  }
+
   return s.trim();
 }
 
@@ -689,9 +703,13 @@ function parseTicketLine(
       const pMatch = c0.match(/^[A-Z]*(\d{1,3})$/);
       if (pMatch) {
         const mult = parseInt(pMatch[1], 10);
+        const multStr = String(mult);
         // Recover glued multiplier + cursive "=" misread as "2" (e.g. "5=51510" -> "D5\t5251510\t")
-        if (VALID_MULTIPLIERS.has(mult) && c1.length === String(mult).length + 6 && c1.startsWith(`${mult}2`)) {
-          c1 = c1.slice(String(mult).length + 1);
+        if (VALID_MULTIPLIERS.has(mult) && c1.length === multStr.length + 6 && c1.startsWith(`${multStr}2`)) {
+          c1 = c1.slice(multStr.length + 1);
+        } else if (VALID_MULTIPLIERS.has(mult) && c1.length === multStr.length + 5 && c1.startsWith(multStr)) {
+          // Recover glued multiplier directly onto 5-digit number (e.g. "m5-25630" -> "M5\t525630\t34")
+          c1 = c1.slice(multStr.length);
         }
       }
       if (pMatch && /^\d{5}$/.test(c1)) {
