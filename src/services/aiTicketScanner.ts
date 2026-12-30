@@ -855,9 +855,24 @@ async function scanPhotosWithAiVision(params: {
     ]);
     if (params.signal?.aborted) return '';
 
+    // If a multi-photo batch contains identical images (e.g. seller sent the same slip twice),
+    // send only 1 image to Gemini and replicate its exact output onto every matching photo slot
+    // so Gemini never skips or merges duplicate photos!
+    const allIdenticalInBatch =
+      compressed.length > 1 &&
+      compressed.every((img) => img && img.data === compressed[0].data);
+    const imagesToSend = allIdenticalInBatch ? [compressed[0]] : compressed;
+    const expandIfIdentical = (txt: string): string => {
+      if (!allIdenticalInBatch) return txt;
+      const body = txt.trim();
+      if (!body) return '';
+      return compressed.map((_, idx) => `===PHOTO ${idx + 1}===\n${body}`).join('\n');
+    };
+
     const handleLivePartial = (partial: string) => {
-      batchRawTexts[batchIdx] = partial;
-      markBatchPhotoHasData(batchIdx, partial, false);
+      const expanded = expandIfIdentical(partial);
+      batchRawTexts[batchIdx] = expanded;
+      markBatchPhotoHasData(batchIdx, expanded, false);
       emitProgress();
     };
 
@@ -868,8 +883,8 @@ async function scanPhotosWithAiVision(params: {
       }
       const attemptStartMs = performance.now();
       try {
-        return await callAiExtractBatch({
-          images: compressed,
+        const rawRes = await callAiExtractBatch({
+          images: imagesToSend,
           prefixLetter: params.prefixLetter,
           initialPrefix: params.initialPrefix,
           authContext: params.authContext,
@@ -879,6 +894,7 @@ async function scanPhotosWithAiVision(params: {
           tag: `b${batchIdx}_a${attempt}`,
           onPartialText: handleLivePartial,
         });
+        return expandIfIdentical(rawRes);
       } catch (err: unknown) {
         if (params.signal?.aborted) throw err;
         lastErr = err;
@@ -896,13 +912,13 @@ async function scanPhotosWithAiVision(params: {
         if (
           !isTransientError(msg) ||
           attempt === 2 ||
-          (compressed.length === 1 && isTimeoutErr && elapsedMs > 22_000)
+          (imagesToSend.length === 1 && isTimeoutErr && elapsedMs > 22_000)
         ) {
           throw err;
         }
         const isRateLimit = /\b429\b|RESOURCE_EXHAUSTED|quota/i.test(msg);
         // If a multi-photo batch dropped or timed out on Attempt 0 (non-429), split into two smaller halves!
-        if (!isRateLimit && attempt === 0 && compressed.length >= 2) {
+        if (!isRateLimit && attempt === 0 && imagesToSend.length >= 2) {
           const mid = Math.ceil(compressed.length / 2);
           const leftImgs = compressed.slice(0, mid);
           const rightImgs = compressed.slice(mid);

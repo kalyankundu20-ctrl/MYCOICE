@@ -537,7 +537,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   inputBlocks.push({
     type: 'text',
     text: isMulti
-      ? `Extract EVERY row from the VERY TOP edge to bottom of EVERY image (Photo 1 through Photo ${validatedImages.length}) in exact order — NEVER skip Photo 1, line 1, or any number. Always print ===PHOTO 1=== ... ===PHOTO ${validatedImages.length}=== on its own line before each photo's raw 3-col TSV (${prefixLetter}5\t42770\t74). Keep 42770=74 -> 74 in Col3, strictly 3 columns only (NEVER 4th Qty column).`
+      ? `Extract EVERY row from the VERY TOP edge to bottom of EVERY image (Photo 1 through Photo ${validatedImages.length}) in exact order — NEVER skip Photo 1, line 1, or any number. Even if two photos look identical, extract ALL rows for EVERY photo separately under its own ===PHOTO 1=== ... ===PHOTO ${validatedImages.length}=== header (NEVER deduplicate). Output raw 3-col TSV (${prefixLetter}5\t42770\t74), strictly 3 columns only.`
       : `Extract EVERY row from the VERY TOP edge to bottom as raw 3-col TSV (${prefixLetter}5\t42770\t74) — NEVER skip line 1 or shadowed numbers. Keep 42770=74 -> 74 in Col3, strictly 3 columns only (NEVER 4th Qty column). Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (100, 15, 10).`,
   });
 

@@ -1127,34 +1127,70 @@ export function TicketAiScannerModal({
     return null;
   };
 
-  const deduplicateImageFilesAsync = async (files: File[]): Promise<File[]> => {
-    if (files.length <= 1) return files;
-    const fps = await Promise.all(
-      files.map(async (f) => {
-        try {
-          const tailStart = Math.max(0, f.size - 64);
-          const [headBuf, tailBuf] = await Promise.all([
-            f.slice(0, 64).arrayBuffer(),
-            f.slice(tailStart, f.size).arrayBuffer(),
-          ]);
-          const headArr = Array.from(new Uint8Array(headBuf)).join(',');
-          const tailArr = Array.from(new Uint8Array(tailBuf)).join(',');
-          return `${f.size}|${headArr}|${tailArr}`;
-        } catch {
-          return `${f.name}_${f.size}_${f.type}_${f.lastModified}`;
-        }
-      })
+  const getImageFileFingerprint = async (f: File): Promise<string> => {
+    try {
+      const tailStart = Math.max(0, f.size - 64);
+      const [headBuf, tailBuf] = await Promise.all([
+        f.slice(0, 64).arrayBuffer(),
+        f.slice(tailStart, f.size).arrayBuffer(),
+      ]);
+      const headArr = Array.from(new Uint8Array(headBuf)).join(',');
+      const tailArr = Array.from(new Uint8Array(tailBuf)).join(',');
+      return `${f.size}|${headArr}|${tailArr}`;
+    } catch {
+      return `${f.name}_${f.size}_${f.type}_${f.lastModified}`;
+    }
+  };
+
+  /**
+   * Merge image lists obtained from multiple clipboard representations of the SAME paste event
+   * (e.g. clipboardData.items, clipboardData.files, text/html <img>, contentEditable DOM <img>)
+   * WITHOUT dropping genuinely repeated identical photos pasted by the user.
+   * Each individual source preserves its own duplicate multiplicity; across sources we take
+   * the max multiplicity per photo fingerprint so 1 pasted photo stays 1, while 2 identical
+   * pasted photos stay 2.
+   */
+  const mergeImageSourcesPreservingDuplicates = async (sources: File[][]): Promise<File[]> => {
+    const nonEmpty = sources.filter((s) => s.length > 0);
+    if (nonEmpty.length === 0) return [];
+    if (nonEmpty.length === 1) return nonEmpty[0];
+
+    const fpLists = await Promise.all(
+      nonEmpty.map((list) => Promise.all(list.map((f) => getImageFileFingerprint(f))))
     );
-    const seen = new Set<string>();
-    const unique: File[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const fp = fps[i];
-      if (!seen.has(fp)) {
-        seen.add(fp);
-        unique.push(files[i]);
+
+    // Start from the richest source (most images; ties favor earlier higher-priority source)
+    let richestIdx = 0;
+    for (let i = 1; i < nonEmpty.length; i++) {
+      if (nonEmpty[i].length > nonEmpty[richestIdx].length) {
+        richestIdx = i;
       }
     }
-    return unique;
+
+    const result: File[] = [...nonEmpty[richestIdx]];
+    const keptCountByFp = new Map<string, number>();
+    for (const fp of fpLists[richestIdx]) {
+      keptCountByFp.set(fp, (keptCountByFp.get(fp) || 0) + 1);
+    }
+
+    for (let sIdx = 0; sIdx < nonEmpty.length; sIdx++) {
+      if (sIdx === richestIdx) continue;
+      const srcFiles = nonEmpty[sIdx];
+      const srcFps = fpLists[sIdx];
+      const seenInSrc = new Map<string, number>();
+      for (let i = 0; i < srcFiles.length; i++) {
+        const fp = srcFps[i];
+        const nextSeen = (seenInSrc.get(fp) || 0) + 1;
+        seenInSrc.set(fp, nextSeen);
+        const alreadyKept = keptCountByFp.get(fp) || 0;
+        if (nextSeen > alreadyKept) {
+          result.push(srcFiles[i]);
+          keptCountByFp.set(fp, alreadyKept + 1);
+        }
+      }
+    }
+
+    return result;
   };
 
   const isAppleTouchBrowser = (): boolean => {
@@ -1180,18 +1216,17 @@ export function TicketAiScannerModal({
     const syncPlain = (e.clipboardData?.getData('text/plain') || '').replace(/\r\n?/g, '\n');
     const syncHtml = e.clipboardData?.getData('text/html') || '';
 
-    const pastedImages: File[] = [];
-    const seenFileKeys = new Set<string>();
-    const addUniqueImageFile = (f: File | null) => {
-      if (!f) return;
-      if (!(f.type.toLowerCase().startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name))) {
-        return;
-      }
-      const key = `${f.name}_${f.size}_${f.type}_${f.lastModified}`;
-      if (seenFileKeys.has(key)) return;
-      seenFileKeys.add(key);
-      pastedImages.push(f);
-    };
+    const isImageFile = (f: File | null): f is File =>
+      Boolean(
+        f &&
+          (f.type.toLowerCase().startsWith('image/') ||
+            /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name))
+      );
+
+    // Keep each clipboard representation separate (NEVER drop duplicate identical photos within a source!)
+    const itemImages: File[] = [];
+    const fileListImages: File[] = [];
+    const syncHtmlDataUriImages: File[] = [];
 
     const plainItemPromises: Array<Promise<string>> = [];
     const htmlItemPromises: Array<Promise<string>> = [];
@@ -1202,7 +1237,8 @@ export function TicketAiScannerModal({
         const it = items[i];
         const mime = (it.type || '').toLowerCase();
         if (it.kind === 'file' && (mime.startsWith('image/') || !mime)) {
-          addUniqueImageFile(it.getAsFile());
+          const f = it.getAsFile();
+          if (isImageFile(f)) itemImages.push(f);
         } else if (it.kind === 'string' && mime.startsWith('text/plain')) {
           plainItemPromises.push(readDataTransferStringWithTimeout(it));
         } else if (it.kind === 'string' && mime.startsWith('text/html')) {
@@ -1213,15 +1249,19 @@ export function TicketAiScannerModal({
 
     if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
       for (let i = 0; i < e.clipboardData.files.length; i++) {
-        addUniqueImageFile(e.clipboardData.files[i]);
+        const f = e.clipboardData.files[i];
+        if (isImageFile(f)) fileListImages.push(f);
       }
     }
 
     if (syncHtml.includes('data:image/')) {
-      for (const imgFile of extractDataUriImagesFromHtml(syncHtml, pastedImages.length)) {
-        addUniqueImageFile(imgFile);
+      for (const imgFile of extractDataUriImagesFromHtml(syncHtml, 0)) {
+        if (isImageFile(imgFile)) syncHtmlDataUriImages.push(imgFile);
       }
     }
+
+    const hasSyncImages =
+      itemImages.length > 0 || fileListImages.length > 0 || syncHtmlDataUriImages.length > 0;
 
     // CRITICAL iOS Safari fix:
     // When pasting mixed WhatsApp text + photos into a contentEditable box on iOS Safari,
@@ -1229,7 +1269,7 @@ export function TicketAiScannerModal({
     // native paste inserts ALL UIPasteboard.general.items (both text AND <img src="blob:...">)
     // into the contentEditable DOM! Let Safari insert natively, then harvest every <img> + clean text.
     const shouldLetNativeDomPasteRun =
-      isInsidePasteBox && (isAppleTouchBrowser() || (pastedImages.length === 0 && /<img\b/i.test(syncHtml)));
+      isInsidePasteBox && (isAppleTouchBrowser() || (!hasSyncImages && /<img\b/i.test(syncHtml)));
 
     if (shouldLetNativeDomPasteRun) {
       isHarvestingPasteRef.current = true;
@@ -1248,7 +1288,7 @@ export function TicketAiScannerModal({
             if (el) {
               const imgs = Array.from(el.querySelectorAll('img'));
               const converted = await Promise.all(
-                imgs.map((img, i) => imageElementToFile(img, pastedImages.length + i + 1))
+                imgs.map((img, i) => imageElementToFile(img, i + 1))
               );
               for (let i = 0; i < imgs.length; i++) {
                 if (converted[i]) domImages.push(converted[i]!);
@@ -1256,23 +1296,35 @@ export function TicketAiScannerModal({
               }
             }
 
-            const htmlImages: File[] = [];
+            const htmlImageLists: File[][] = [];
             const allHtmlSources = [syncHtml, ...htmlChunks].filter(Boolean);
             for (const h of allHtmlSources) {
               if (/<img\b/i.test(h)) {
-                const found = await extractAllImagesFromHtmlAsync(
-                  h,
-                  pastedImages.length + domImages.length + htmlImages.length
-                );
-                htmlImages.push(...found);
+                const found = await extractAllImagesFromHtmlAsync(h, domImages.length);
+                if (found.length > 0) htmlImageLists.push(found);
               }
             }
 
-            const allImages = await deduplicateImageFilesAsync([
-              ...pastedImages,
-              ...domImages,
-              ...htmlImages,
-            ]);
+            // On iOS Safari native DOM paste, DOM <img> elements already contain every pasted photo
+            // (including genuine identical duplicates!). Prefer domImages directly when it has at least
+            // as many images as clipboardData.items/files/html so canvas-reencoded webkit-fake-url images
+            // never double-count against clipboardData.items.
+            const maxNonDomCount = Math.max(
+              itemImages.length,
+              fileListImages.length,
+              syncHtmlDataUriImages.length,
+              ...htmlImageLists.map((l) => l.length),
+              0
+            );
+            const allImages =
+              domImages.length > 0 && domImages.length >= maxNonDomCount
+                ? domImages
+                : await mergeImageSourcesPreservingDuplicates([
+                    itemImages,
+                    fileListImages,
+                    syncHtmlDataUriImages,
+                    ...htmlImageLists,
+                  ]);
             const hasAnyImages = allImages.length > 0;
 
             const domText = el ? extractCleanTextFromNode(el) : '';
@@ -1323,7 +1375,7 @@ export function TicketAiScannerModal({
     // Standard path (Desktop/Android Chrome, or pasting outside the paste box)
     if (
       isInsidePasteBox ||
-      pastedImages.length > 0 ||
+      hasSyncImages ||
       plainItemPromises.length > 1 ||
       syncPlain.trim().length > 0
     ) {
@@ -1331,19 +1383,21 @@ export function TicketAiScannerModal({
 
       void Promise.all([Promise.all(plainItemPromises), Promise.all(htmlItemPromises)]).then(
         async ([plainChunks, htmlChunks]) => {
-          const extraHtmlImages: File[] = [];
+          const htmlImageLists: File[][] = [];
           const allHtmlSources = [syncHtml, ...htmlChunks].filter(Boolean);
           for (const h of allHtmlSources) {
             if (/<img\b/i.test(h)) {
-              const found = await extractAllImagesFromHtmlAsync(
-                h,
-                pastedImages.length + extraHtmlImages.length
-              );
-              extraHtmlImages.push(...found);
+              const found = await extractAllImagesFromHtmlAsync(h, 0);
+              if (found.length > 0) htmlImageLists.push(found);
             }
           }
 
-          const allImages = await deduplicateImageFilesAsync([...pastedImages, ...extraHtmlImages]);
+          const allImages = await mergeImageSourcesPreservingDuplicates([
+            itemImages,
+            fileListImages,
+            syncHtmlDataUriImages,
+            ...htmlImageLists,
+          ]);
           const hasAnyImages = allImages.length > 0;
           const candidateTexts: string[] = [
             ...plainChunks,
