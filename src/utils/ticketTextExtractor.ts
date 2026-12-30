@@ -194,10 +194,13 @@ function isLikelyQuantityNotRange(
   const val = parseInt(clean, 10);
   if (!Number.isFinite(val) || val < 0) return true;
 
-  // Single-digit '-5' after dash is always quantity 5, or val === lastDigit, or ' 5' space-separated / < lastDigit
+  // Single-digit '-5' after dash is always quantity 5, or val === lastDigit, or space-separated draw time (1/6/8)
   if (clean.length === 1) {
     const lastDigit = parseInt(start5[4], 10);
     if (val === lastDigit) return true;
+    if (separator === ' ' && (val === 1 || val === 6 || val === 8)) {
+      return true;
+    }
     if (val === 5 && (separator === '-' || separator === ' ' || lineMult === 5 || val < lastDigit)) {
       return true;
     }
