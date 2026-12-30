@@ -759,9 +759,9 @@ function parseTicketLine(
   let rest = line;
 
   // Normalize "(E) (10)", "(10)", "M 5", "M/5", "E-10", "D(10)", "M:15", "M5*98486", "5|50058" at line start
-  rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*\((\d{1,3})\)(?=\s|[=\-/_|*×]|$)/, '$1$2');
-  rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*(\d{1,3})\)?(?=\s|[=\-/_)|*×]|$)/, '$1$2');
-  rest = rest.replace(/^\((\d{1,3})\)(?=\s|[=\-/_|*×]|$)/, '$1');
+  rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*\((\d{1,3})\)(?=\s|[=\-/_|*×]|\d|$)/, '$1$2 ');
+  rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*(\d{1,3})\)?(?=\s|[=\-/_)|*×]|\d|$)/, '$1$2 ');
+  rest = rest.replace(/^\((\d{1,3})\)(?=\s|[=\-/_|*×]|\d|$)/, '$1 ');
   rest = rest.replace(/^([A-Za-z]{1,2})\s*[-:(/|*×]?\s*(\d{1,3})\)?(?=\s|[=\-/_)|*×]|$)/, '$1$2');
 
   // Normalize number-first Indian lottery shorthand: "10.Sm=15953", "10 sem=15953", "10 same 15953", "10m=15953", "10.5m=15953"

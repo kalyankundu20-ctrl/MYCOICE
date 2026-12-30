@@ -289,8 +289,7 @@ async function compressPhotoForAiVision(
   }
 ): Promise<{ mimeType: 'image/jpeg'; data: string }> {
   const skipLetterboxProbe = Boolean(options?.skipLetterboxProbe);
-  const maxTotalDim = options?.maxDim ?? 592;
-  const jpegQuality = options?.jpegQuality ?? 0.6;
+  const jpegQuality = options?.jpegQuality ?? 0.64;
   const { source, width: origW, height: origH, cleanup } = await loadImageSource(file);
   try {
     const safeOrigW = Math.max(1, origW || 1);
@@ -348,8 +347,13 @@ async function compressPhotoForAiVision(
     }
 
     const EDGE_PAD = 6;
-    const MAX_INNER_DIM = maxTotalDim - EDGE_PAD * 2;
-    const outScale = Math.min(1, MAX_INNER_DIM / Math.max(safeOrigW, srcCropH));
+    const minSideTarget = options?.maxDim ? 0 : 520;
+    const maxLongCap = options?.maxDim ?? 1080;
+    const longSrc = Math.max(safeOrigW, srcCropH);
+    const shortSrc = Math.min(safeOrigW, srcCropH);
+    const baseMaxDim = options?.maxDim ?? 720;
+    const targetScale = Math.max(baseMaxDim / longSrc, minSideTarget / shortSrc);
+    const outScale = Math.min(1, maxLongCap / longSrc, targetScale);
     const outW = Math.max(1, Math.round(safeOrigW * outScale));
     const outH = Math.max(1, Math.round(srcCropH * outScale));
 
@@ -673,17 +677,11 @@ async function scanPhotosWithAiVision(params: {
   onProgress?: (progress: PhotoBatchProgress) => void;
 }) {
   const totalPhotos = params.files.length;
-  // Fast 1-2s HTTP/2 parallel streaming:
-  // - 1-6 photos: 1 photo/call concurrently (instant ~1-2s results)
-  // - 7-16 photos: max 2 photos/batch, up to 7 concurrent calls
-  // - 17-50 photos: max 3 photos/batch, up to 7 concurrent calls + automatic single-photo rescue pass
-  const targetBatches =
-    totalPhotos <= 6
-      ? totalPhotos
-      : totalPhotos <= 16
-        ? Math.ceil(totalPhotos / 2)
-        : Math.ceil(totalPhotos / 3);
-  const maxConcurrency = totalPhotos <= 6 ? totalPhotos : Math.min(7, targetBatches);
+  // Fast & zero-drop batching:
+  // - 1-8 photos: 1 photo/call concurrently (instant ~1-2s results, zero batch ambiguity)
+  // - 9-50 photos: max 2 photos/batch, up to 5 concurrent calls + automatic 1-by-1 rescue if any marker/photo is missing
+  const targetBatches = totalPhotos <= 8 ? totalPhotos : Math.ceil(totalPhotos / 2);
+  const maxConcurrency = totalPhotos <= 8 ? totalPhotos : Math.min(5, targetBatches);
 
   const batches: Array<{ batchIndex: number; startPhotoIdx: number; files: File[] }> = [];
   let cursorPhoto = 0;
@@ -711,19 +709,27 @@ async function scanPhotosWithAiVision(params: {
   let failedBatches = 0;
   let completedBatches = 0;
 
-  const splitBatchRawByPhoto = (rawText: string, expectedCount: number): string[] | null => {
+  const splitBatchRawByPhoto = (
+    rawText: string,
+    expectedCount: number,
+    requireAllMarkers = false
+  ): string[] | null => {
     if (expectedCount <= 1) return [rawText];
     const markerRegex =
       /^[ \t]*(?:\*\*|#+[ \t]*)?(?:={2,}[ \t]*PHOTO[ \t]*(\d+)[ \t]*={2,}|PHOTO[ \t]*(\d+)[ \t]*:?)[ \t]*(?:\*\*)?[ \t]*$/gim;
     const matches: Array<{ idx: number; end: number; num: number }> = [];
+    const seenNums = new Set<number>();
     let m: RegExpExecArray | null;
     while ((m = markerRegex.exec(rawText)) !== null) {
       const num = parseInt(m[1] || m[2], 10);
       if (num >= 1 && num <= expectedCount) {
         matches.push({ idx: m.index, end: m.index + m[0].length, num });
+        seenNums.add(num);
       }
     }
     if (matches.length === 0) return null;
+    // If Gemini dropped a photo and shifted markers (e.g., returned 1 marker for 2 photos), reject split on final check so ALL photos in the batch get rescued 1-by-1!
+    if (requireAllMarkers && seenNums.size < expectedCount) return null;
     const sections = new Array<string>(expectedCount).fill('');
     if (matches[0].idx > 0 && matches[0].num > 1) {
       const leading = rawText.slice(0, matches[0].idx).trim();
@@ -741,7 +747,7 @@ async function scanPhotosWithAiVision(params: {
   const markBatchPhotoHasData = (batchIdx: number, rawText: string, isFinal = false) => {
     const b = batches[batchIdx];
     if (!b) return;
-    const sections = splitBatchRawByPhoto(rawText, b.files.length);
+    const sections = splitBatchRawByPhoto(rawText, b.files.length, isFinal);
     if (sections) {
       unsplitBatches.delete(batchIdx);
       let liveReady = 0;
@@ -1047,15 +1053,15 @@ async function scanPhotosWithAiVision(params: {
             const hiResImg = await withImageDecodeSlot(() =>
               compressPhotoForAiVision(params.files[pIdx], {
                 skipLetterboxProbe: false,
-                maxDim: 960,
-                jpegQuality: 0.75,
+                maxDim: 1080,
+                jpegQuality: 0.78,
               })
             );
             if (params.signal?.aborted) return;
 
             let singleRaw = '';
             let singleErr: unknown = null;
-            for (let attempt = 0; attempt < 2; attempt++) {
+            for (let attempt = 0; attempt < 3; attempt++) {
               if (sharedDailyQuotaError) throw new Error(sharedDailyQuotaError);
               try {
                 singleRaw = await callAiExtractBatch({
@@ -1078,11 +1084,11 @@ async function scanPhotosWithAiVision(params: {
                   sharedDailyQuotaError = msg;
                   throw err;
                 }
-                if (isHardAuthError(msg) || !isTransientError(msg) || attempt === 1) {
+                if (isHardAuthError(msg) || !isTransientError(msg) || attempt === 2) {
                   throw err;
                 }
                 const delayMs = /\b429\b|RESOURCE_EXHAUSTED|quota/i.test(msg)
-                  ? 1200 + Math.round(Math.random() * 400)
+                  ? (attempt === 0 ? 1200 : 2500) + Math.round(Math.random() * 400)
                   : 350;
                 await new Promise((r) => setTimeout(r, delayMs));
               }
@@ -1123,7 +1129,7 @@ async function scanPhotosWithAiVision(params: {
         }
       };
 
-      await Promise.all(Array.from({ length: Math.min(4, rescueQueue.length) }, () => rescueWorker()));
+      await Promise.all(Array.from({ length: Math.min(3, rescueQueue.length) }, () => rescueWorker()));
 
       for (const bIdx of dirtyBatches) {
         const b = batches[bIdx];

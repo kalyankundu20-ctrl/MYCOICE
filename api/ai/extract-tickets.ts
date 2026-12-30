@@ -325,19 +325,19 @@ async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>
 
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `OCR lottery slips top-to-bottom (left col then right col) in exact order. Skip crossed lines & bleed-through.`,
+    `OCR lottery slips top-to-bottom (left col then right col) in exact order. Read ALL numbers cleanly even near photo edges. Skip crossed lines & bleed-through.`,
     `Output ONLY raw 3-col TAB-separated lines (Col1\\tCol2\\tCol3) or a single \`\`\`text block. Zero notes, explanations, [span], [cite], brackets, or 4th column.`,
-    `1. Col1 (Prefix): ONLY ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, ${prefixLetter}20. E.g. 53680=10 -> ${prefixLetter}10. Autofill previous item prefix when omitted until a new prefix appears. Also support trailing/below item (12000 m5, 12000/09 m5, 12000 then ${prefixLetter}5 below -> ${prefixLetter}5; "5 12000 5" -> ${prefixLetter}5\\t12000\\t). Default ${initialPrefix}.`,
+    `1. Col1 (Prefix): ONLY ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, ${prefixLetter}20. Circled/parenthesized prefix like (10)42770 -> ${prefixLetter}10. Trailing qty 5/10/15/20 on single number (53680=10 -> ${prefixLetter}10). Autofill previous prefix on lines below until a new prefix appears. Also handle trailing/below prefix (12000 m5, 12000/09 m5, 12000 then ${prefixLetter}5 below -> ${prefixLetter}5; "5 12000 5" -> ${prefixLetter}5\\t12000\\t). Default ${initialPrefix}.`,
     `2. Col2 (5-Digit): Full 5-digit number after any -, /, =, _to, to, or space.`,
-    `3. Col3 (Range/Empty): ONLY dash/slash/to range suffix (53680-89->89, 12000/09->09, 12000 to 09->09). If only qty (-5, -10, =100) or single number, leave Col3 empty (NEVER output 4th col: ${prefixLetter}5 12000-09=100 -> ${prefixLetter}5\\t12000\\t09).`,
-    `4. Exclude =50ps, /5, /10, BOX, BOOK total lines, dates & headers.`,
+    `3. Col3 (Range/Empty): Valid range suffix from -, /, "to", OR handwritten "=" when it forms an ascending range ending (53680-89->89, 12000/09->09, 12000 to 09->09, 42770=74->74, 44980=84->84). If only qty (-5, -10, =10, =50, =100) or single number, leave Col3 empty (NEVER output 4th col: ${prefixLetter}5 12000-09=100 -> ${prefixLetter}5\\t12000\\t09).`,
+    `4. Exclude =50ps, /5, /10, BOX, BOOK, circled slip totals like (100), dates & headers.`,
   ].join('\n');
 }
 
 function buildFastHydrogenOcrInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
     `Fast OCR: output ONLY 3-col TAB-separated rows (Col1\\tCol2\\tCol3) in order inside \`\`\`text. Zero extra text, [span], [cite], brackets, or 4th col.`,
-    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 (53680=10->${prefixLetter}10, 12000 m5->${prefixLetter}5, 12000 above + ${prefixLetter}5 below->${prefixLetter}5, "5 12000 5"->${prefixLetter}5; autofill from line above, start ${initialPrefix}). Col2: 5-digit number after -, /, =, _to, space. Col3: range suffix (53680-89->89, 12000/09->09, 12000 to 09->09), else empty (ignore -5, -10, =100). Skip =50ps, /5, /10, BOX, BOOK.`,
+    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 ((10)42770->${prefixLetter}10, 53680=10->${prefixLetter}10, 12000 m5->${prefixLetter}5, 12000 above+${prefixLetter}5 below->${prefixLetter}5, "5 12000 5"->${prefixLetter}5; autofill from line above, start ${initialPrefix}). Col2: 5-digit number after -, /, =, _to, space. Col3: range suffix (53680-89->89, 12000/09->09, 12000 to 09->09, 42770=74->74, 44980=84->84), else empty (ignore qty -5, -10, =100). Skip =50ps, /5, /10, BOX, BOOK.`,
   ].join('\n');
 }
 
@@ -535,8 +535,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   inputBlocks.push({
     type: 'text',
     text: isMulti
-      ? `Extract ALL rows from EVERY image (Photo 1 through Photo ${validatedImages.length}) in exact order without skipping any photo. Output ===PHOTO 1=== ... ===PHOTO ${validatedImages.length}=== before each photo's raw 3-col TSV (${prefixLetter}5\t12000\t09). Strictly 3 columns only (NEVER output 4th Qty column).`
-      : `Extract ALL rows top-to-bottom as raw 3-col TSV (${prefixLetter}5\t12000\t09). Strictly 3 columns only (NEVER output 4th Qty column). Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (15, 10).`,
+      ? `Extract ALL rows from EVERY image (Photo 1 through Photo ${validatedImages.length}) in exact order — NEVER skip Photo 1 or any image. Always print ===PHOTO 1=== ... ===PHOTO ${validatedImages.length}=== before each photo's raw 3-col TSV (${prefixLetter}5\t42770\t74). Keep 42770=74 -> 74 in Col3, strictly 3 columns only (NEVER 4th Qty column).`
+      : `Extract ALL rows top-to-bottom as raw 3-col TSV (${prefixLetter}5\t42770\t74). Keep 42770=74 -> 74 in Col3, strictly 3 columns only (NEVER 4th Qty column). Exclude =50ps, /5, /10, BOX, BOOK, and standalone totals (100, 15, 10).`,
   });
 
   const systemInstruction = buildTicketOcrSystemInstruction(prefixLetter, initialPrefix);
