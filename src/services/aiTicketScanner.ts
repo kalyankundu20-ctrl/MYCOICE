@@ -807,10 +807,10 @@ async function scanPhotosWithAiVision(params: {
 
   // Fast & Free-Tier RPM-safe batching over UNIQUE images:
   // - 1-8 unique photos: 1 photo/call concurrently (instant ~1-2s results, zero batch ambiguity)
-  // - 9-12 unique photos: max 2 visually distinct photos/batch (5-6 calls)
-  // - 13-50 unique photos: max 3 visually distinct photos/batch (only 5-10 calls for 15-30 photos — stays inside 15 RPM!)
+  // - 9-24 unique photos: max 2 visually distinct photos/batch (5-12 calls, high per-photo OCR accuracy + balanced across helium/hydrogen)
+  // - 25-50 unique photos: max 3 visually distinct photos/batch (9-17 calls — stays inside Free Tier RPM!)
   //   + automatic 1-by-1 high-res rescue if any marker/photo is missing
-  const maxBatchSize = uniqueItems.length <= 8 ? 1 : uniqueItems.length <= 12 ? 2 : 3;
+  const maxBatchSize = uniqueItems.length <= 8 ? 1 : uniqueItems.length <= 24 ? 2 : 3;
   const batches: Array<{ batchIndex: number; items: UniqueScanItem[] }> = [];
   if (maxBatchSize === 1) {
     for (let i = 0; i < uniqueItems.length; i++) {

@@ -325,20 +325,20 @@ async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>
 
 function buildTicketOcrSystemInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `OCR lottery slips top-to-bottom (left col then right col) in exact order. If a photo is rotated sideways (90°/180°/270°), read it upright carefully! Inspect the VERY TOP line (even near the top border or in shadow) AND the VERY BOTTOM line — NEVER skip any row.`,
+    `OCR lottery slips top-to-bottom (left col then right col) in exact order. If a photo has MULTIPLE paper slips or sections separated by a horizontal line, read EVERY slip and EVERY line above AND below every line! If a photo is rotated sideways (90°/180°/270°), read it upright carefully! Inspect the VERY TOP line (even near the top border or in shadow) AND the VERY BOTTOM line — NEVER skip any row.`,
     `Crossed-out rule: ONLY skip a row if the 5-digit number ITSELF is clearly crossed out. If only a small scribble/correction BESIDE a clean 5-digit number is crossed out (e.g. "5=36495 ~~xx~~"), STILL extract that clean 5-digit row (${prefixLetter}5\\t36495\\t)! Ignore bleed-through.`,
     `Output ONLY raw 3-col TAB-separated lines (Col1\\tCol2\\tCol3) or a single \`\`\`text block. Zero notes, explanations, [span], [cite], brackets, or 4th column.`,
     `1. Col1 (Prefix): ONLY ${prefixLetter}5, ${prefixLetter}10, ${prefixLetter}15, ${prefixLetter}20. Read EVERY row's leading prefix carefully — including ditto dashes like "-5-70184-85-10" -> ${prefixLetter}5 and "-10-64376-77-20" -> ${prefixLetter}10 (CHANGE prefix to ${prefixLetter}10 whenever a line starts with -10-, 10-, 10=, (10), etc.!). Also support trailing qty 5/10/15/20 on single number (53680=10 -> ${prefixLetter}10), trailing/below prefix (12000 m5, 12000/09 m5, 12000 then ${prefixLetter}5 below -> ${prefixLetter}5; "5 12000 5" -> ${prefixLetter}5\\t12000\\t), and autofill from previous row when omitted. Default ${initialPrefix}.`,
-    `2. Col2 (5-Digit): Full 5-digit number after any -, /, =, _to, to, or space (keep all 5 digits together even if slightly spaced/shadowed like 25630).`,
+    `2. Col2 (5-Digit): Full 5-digit number after any -, /, =, _to, to, or space. Keep ALL 5 digits together even if there is a small handwritten gap inside the 5 digits (e.g. "8 5387" -> 85387, "8 5388" -> 85388, "25 630" -> 25630).`,
     `3. Col3 (Range/Empty): ONLY fill Col3 when an EXPLICIT range separator (-, /, "to", or handwritten "=") appears ON THE SAME LINE (53680-89->89, 12000/09->09, 12000 to 09->09, 42770=74->74, 25630-34=25->34, 64376-77-20->77). NEVER merge consecutive 5-digit numbers written on SEPARATE lines into a range — e.g. "⑤ 32576" on line 1 and "32577" on line 2 MUST output TWO separate single rows (${prefixLetter}5\\t32576\\t and ${prefixLetter}5\\t32577\\t), NEVER a merged range! If only qty (-5, -10, =10, =50, =100) or single number, leave Col3 empty (NEVER output 4th col).`,
-    `4. Exclude =50ps, /5, /10, BOX, BOOK, circled/bottom slip totals (To=60, =65, (100)), dates, headers, AND standalone draw-time digits written alone at the bottom/side of a slip ("1" for 1PM, "6" for 6PM, "8" for 8PM — e.g. "⑤ 32576 / 32577 / 8" -> ignore "8" completely, output ONLY ${prefixLetter}5\\t32576\\t and ${prefixLetter}5\\t32577\\t, NEVER ${prefixLetter}5\\t32576\\t78!).`,
+    `4. Exclude =50ps, /5, /10, BOX, BOOK, circled/bottom slip totals (To=60, =65, (100)), dates, headers, AND a draw-time digit ("1", "6", "8" for 1PM/6PM/8PM) ONLY when it stands COMPLETELY ALONE with no 4 digits next to it on the same line (e.g. bottom alone "8" in "⑤ 32576 / 32577 / 8" -> ignore "8", NEVER output 32576\\t78; but "8 5387" has 4 digits right beside "8" so it IS the 5-digit ticket 85387!).`,
   ].join('\n');
 }
 
 function buildFastHydrogenOcrInstruction(prefixLetter: 'M' | 'D' | 'E', initialPrefix: string): string {
   return [
-    `Fast OCR: mentally rotate sideways photos upright; inspect EVERY line top-to-bottom. Only skip a row if the 5-digit number ITSELF is crossed out (keep "5=36495 ~~xx~~"). Output ONLY 3-col TAB-separated rows (Col1\\tCol2\\tCol3) inside \`\`\`text. Zero extra text, [span], [cite], brackets, or 4th col.`,
-    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 — carefully catch prefix changes including leading ditto dashes ("-5-70184-85-10"->${prefixLetter}5, "-10-64376-77-20"->${prefixLetter}10, "(10)42770"->${prefixLetter}10, "53680=10"->${prefixLetter}10, "12000 m5"->${prefixLetter}5, 12000+${prefixLetter}5 below->${prefixLetter}5, autofill when omitted, start ${initialPrefix}). Col2: 5-digit number. Col3: ONLY explicit same-line range suffix (53680-89->89, 42770=74->74, 64376-77-20->77), else empty — NEVER merge separate consecutive lines ("32576" then "32577" -> 2 separate rows with empty Col3!). ALWAYS ignore standalone bottom/side draw-time digits "1", "6", "8" (1PM/6PM/8PM — NEVER turn "32576 / 32577 / 8" into "32576\\t78"!), qty (-5, -10, =100), =50ps, /5, /10, BOX, BOOK, totals (=65, To=60).`,
+    `Fast OCR: mentally rotate sideways photos upright; read EVERY paper slip and EVERY line above & below horizontal dividers top-to-bottom. Only skip a row if the 5-digit number ITSELF is crossed out (keep "5=36495 ~~xx~~"). Output ONLY 3-col TAB-separated rows (Col1\\tCol2\\tCol3) inside \`\`\`text. Zero extra text, [span], [cite], brackets, or 4th col.`,
+    `Col1: ${prefixLetter}5/${prefixLetter}10/${prefixLetter}15/${prefixLetter}20 — catch prefix changes including leading ditto dashes ("-5-70184-85-10"->${prefixLetter}5, "-10-64376-77-20"->${prefixLetter}10, "(10)42770"->${prefixLetter}10, "53680=10"->${prefixLetter}10, "12000 m5"->${prefixLetter}5, 12000+${prefixLetter}5 below->${prefixLetter}5, autofill when omitted, start ${initialPrefix}). Col2: full 5-digit number even if 1st digit has a slight gap ("8 5387"->85387, "8 5388"->85388, "25 630"->25630). Col3: ONLY explicit same-line range suffix (53680-89->89, 42770=74->74, 64376-77-20->77), else empty — NEVER merge separate consecutive lines ("32576" then "32577" -> 2 separate rows!). Ignore draw-time digits "1"/"6"/"8" ONLY when standing completely alone (NEVER drop leading "8" of "8 5387"!), qty (-5, -10, =100), =50ps, /5, /10, BOX, BOOK, totals (=65, To=60).`,
   ].join('\n');
 }
 
@@ -555,8 +555,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   }> = [
     {
       name: 'gemini-helium',
-      timeoutMs: isMulti ? 14_000 : 10_000,
-      thinkingLevel: highAccuracy ? 'low' : 'minimal',
+      timeoutMs: isMulti ? 15_000 : 10_000,
+      thinkingLevel: isMulti || highAccuracy ? 'low' : 'minimal',
     },
     {
       name: 'gemini-4-hydrogen',

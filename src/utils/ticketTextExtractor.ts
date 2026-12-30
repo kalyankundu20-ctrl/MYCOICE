@@ -333,7 +333,7 @@ function cleanLineForParsing(rawLine: string): string {
   s = s.replace(/\b\d+\s*(?:pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc)\b\.?/gi, '');
   s = s.replace(/\b(?:total|pich|pic|pish|pice|pieces|piece|piss|pis|ps|pcs|pc)\b/gi, '');
 
-  // Repair a single space accidentally splitting a 5-digit ticket number (e.g. "m5 - 25 630 - 34 = 25" or "53 240-49")
+  // Repair a single space accidentally splitting a 5-digit ticket number (e.g. "m5 - 25 630 - 34 = 25", "8 5387", "8538 7")
   if (!/\d{5}/.test(s)) {
     // Pattern A: 3 digits + space + 2 digits (e.g. "256 30-34")
     s = s.replace(/(^|[\s=\-/:*×])(\d{3})[ ]+(\d{2})(?=$|[\s=\-/:*×]|\bto\b)/i, '$1$2$3');
@@ -344,6 +344,20 @@ function cleanLineForParsing(rawLine: string): string {
       const val2 = parseInt(d2, 10);
       if (offset === 0 && VALID_MULTIPLIERS.has(val2)) return full;
       return `${lead}${d2}${d3}`;
+    });
+  }
+  if (!/\d{5}/.test(s)) {
+    // Pattern C: 1 digit + space + 4 digits (e.g. "8 5387" or "E5\t8 5387"); never merge leading multiplier "5" or calendar years "202x"
+    s = s.replace(/(^|[\s=\-/:*×])(\d)[ ]+(\d{4})(?=$|[\s=\-/:*×]|\bto\b)/i, (full, lead: string, d1: string, d4: string, offset: number) => {
+      if (offset === 0 && (d1 === '5' || /^20[23]\d$/.test(d4))) return full;
+      return `${lead}${d1}${d4}`;
+    });
+  }
+  if (!/\d{5}/.test(s)) {
+    // Pattern D: 4 digits + space + 1 digit (e.g. "8538 7")
+    s = s.replace(/(^|[\s=\-/:*×])(\d{4})[ ]+(\d)(?=$|[\s=\-/:*×]|\bto\b)/i, (full, lead: string, d4: string, d1: string, offset: number) => {
+      if (offset === 0 && /^20[23]\d$/.test(d4)) return full;
+      return `${lead}${d4}${d1}`;
     });
   }
 
