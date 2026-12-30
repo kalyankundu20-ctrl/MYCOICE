@@ -280,6 +280,21 @@ async function preprocessPhotoForLocalOcr(file: File): Promise<HTMLCanvasElement
   }
 }
 
+interface CompressedAiPhoto {
+  mimeType: 'image/jpeg';
+  data: string;
+  thumb: Uint8Array;
+}
+
+function areThumbsVisuallySimilar(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length === 0 || a.length !== b.length) return false;
+  let totalDiff = 0;
+  for (let i = 0; i < a.length; i++) {
+    totalDiff += Math.abs(a[i] - b[i]);
+  }
+  return totalDiff / a.length < 8.5;
+}
+
 async function compressPhotoForAiVision(
   file: File,
   options?: {
@@ -287,7 +302,7 @@ async function compressPhotoForAiVision(
     maxDim?: number;
     jpegQuality?: number;
   }
-): Promise<{ mimeType: 'image/jpeg'; data: string }> {
+): Promise<CompressedAiPhoto> {
   const skipLetterboxProbe = Boolean(options?.skipLetterboxProbe);
   const jpegQuality = options?.jpegQuality ?? 0.7;
   const { source, width: origW, height: origH, cleanup } = await loadImageSource(file);
@@ -300,9 +315,9 @@ async function compressPhotoForAiVision(
     let srcCropY = 0;
     let srcCropH = safeOrigH;
     if (!skipLetterboxProbe && safeOrigH / safeOrigW >= 1.75) {
+      const probeCanvas = document.createElement('canvas');
       try {
         const probeSize = 96;
-        const probeCanvas = document.createElement('canvas');
         probeCanvas.width = probeSize;
         probeCanvas.height = probeSize;
         const probeCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
@@ -343,48 +358,90 @@ async function compressPhotoForAiVision(
       } catch {
         srcCropY = 0;
         srcCropH = safeOrigH;
+      } finally {
+        probeCanvas.width = 0;
+        probeCanvas.height = 0;
       }
     }
 
-    const EDGE_PAD = 18;
-    const minSideTarget = options?.maxDim ? 0 : 560;
-    const maxLongCap = options?.maxDim ?? 1120;
-    const longSrc = Math.max(safeOrigW, srcCropH);
-    const shortSrc = Math.min(safeOrigW, srcCropH);
+    // Tiny 8x8 grayscale luminance fingerprint (used ONLY to avoid pairing visually similar slips in the same 2-photo batch)
+    const thumb = new Uint8Array(64);
+    const thumbCanvas = document.createElement('canvas');
+    try {
+      thumbCanvas.width = 8;
+      thumbCanvas.height = 8;
+      const tCtx = thumbCanvas.getContext('2d', { willReadFrequently: true });
+      if (tCtx) {
+        tCtx.fillStyle = '#ffffff';
+        tCtx.fillRect(0, 0, 8, 8);
+        tCtx.drawImage(source, 0, srcCropY, safeOrigW, srcCropH, 0, 0, 8, 8);
+        const tData = tCtx.getImageData(0, 0, 8, 8).data;
+        for (let i = 0; i < 64; i++) {
+          const p = i * 4;
+          thumb[i] = Math.round(0.299 * tData[p] + 0.587 * tData[p + 1] + 0.114 * tData[p + 2]);
+        }
+      }
+    } catch {
+      // Leave zeros if unreadable
+    } finally {
+      thumbCanvas.width = 0;
+      thumbCanvas.height = 0;
+    }
+
+    const renderJpegBase64 = (maxDimCap: number, quality: number): string => {
+      const EDGE_PAD = 18;
+      const minSideTarget = options?.maxDim ? 0 : 560;
+      const maxLongCap = options?.maxDim ? maxDimCap : Math.max(maxDimCap, 1120);
+      const longSrc = Math.max(safeOrigW, srcCropH);
+      const shortSrc = Math.min(safeOrigW, srcCropH);
+      const targetScale = Math.max(maxDimCap / longSrc, minSideTarget / shortSrc);
+      const outScale = Math.min(1, maxLongCap / longSrc, targetScale);
+      const outW = Math.max(1, Math.round(safeOrigW * outScale));
+      const outH = Math.max(1, Math.round(srcCropH * outScale));
+
+      const outCanvas = document.createElement('canvas');
+      try {
+        outCanvas.width = outW + EDGE_PAD * 2;
+        outCanvas.height = outH + EDGE_PAD * 2;
+        const outCtx = outCanvas.getContext('2d');
+        if (!outCtx) throw new Error('Browser canvas unavailable.');
+
+        outCtx.fillStyle = '#ffffff';
+        outCtx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+        outCtx.imageSmoothingEnabled = true;
+        outCtx.imageSmoothingQuality = 'medium';
+        outCtx.drawImage(source, 0, srcCropY, safeOrigW, srcCropH, EDGE_PAD, EDGE_PAD, outW, outH);
+
+        const dataUrl = outCanvas.toDataURL('image/jpeg', quality);
+        const commaIdx = dataUrl.indexOf(',');
+        return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+      } finally {
+        outCanvas.width = 0;
+        outCanvas.height = 0;
+      }
+    };
+
     const baseMaxDim = options?.maxDim ?? 840;
-    const targetScale = Math.max(baseMaxDim / longSrc, minSideTarget / shortSrc);
-    const outScale = Math.min(1, maxLongCap / longSrc, targetScale);
-    const outW = Math.max(1, Math.round(safeOrigW * outScale));
-    const outH = Math.max(1, Math.round(srcCropH * outScale));
-
-    const outCanvas = document.createElement('canvas');
-    outCanvas.width = outW + EDGE_PAD * 2;
-    outCanvas.height = outH + EDGE_PAD * 2;
-    const outCtx = outCanvas.getContext('2d');
-    if (!outCtx) throw new Error('Browser canvas unavailable.');
-
-    outCtx.fillStyle = '#ffffff';
-    outCtx.fillRect(0, 0, outCanvas.width, outCanvas.height);
-    outCtx.imageSmoothingEnabled = true;
-    outCtx.imageSmoothingQuality = 'medium';
-    outCtx.drawImage(source, 0, srcCropY, safeOrigW, srcCropH, EDGE_PAD, EDGE_PAD, outW, outH);
-
-    const dataUrl = outCanvas.toDataURL('image/jpeg', jpegQuality);
-    const commaIdx = dataUrl.indexOf(',');
+    let base64 = renderJpegBase64(baseMaxDim, jpegQuality);
+    // Guard against occasional mobile canvas memory hiccup returning empty data:,
+    if (base64.length < 32) {
+      base64 = renderJpegBase64(Math.min(720, baseMaxDim), 0.65);
+    }
     return {
       mimeType: 'image/jpeg',
-      data: commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl,
+      data: base64,
+      thumb,
     };
   } finally {
     cleanup();
   }
 }
 
-// Global semaphore so parallel batch workers decode up to 6 images on mobile (8 desktop) without exhausting RAM
+// Global semaphore so parallel batch workers decode up to 3 images on mobile (6 desktop) without exhausting iOS Safari RAM
 const MAX_CONCURRENT_IMAGE_DECODES =
   typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
-    ? 6
-    : 8;
+    ? 3
+    : 6;
 let activeImageDecodes = 0;
 const imageDecodeWaiters: Array<() => void> = [];
 
@@ -407,17 +464,29 @@ async function compressBatchSequentially(
   skipLetterboxProbe: boolean,
   signal?: AbortSignal,
   options?: { maxDim?: number; jpegQuality?: number }
-): Promise<Array<{ mimeType: 'image/jpeg'; data: string }>> {
-  const out = new Array<{ mimeType: 'image/jpeg'; data: string }>(files.length);
+): Promise<CompressedAiPhoto[]> {
+  const out = new Array<CompressedAiPhoto>(files.length);
   await Promise.all(
     files.map((file, idx) =>
       withImageDecodeSlot(async () => {
         if (signal?.aborted) return;
-        out[idx] = await compressPhotoForAiVision(file, {
-          skipLetterboxProbe,
-          maxDim: options?.maxDim,
-          jpegQuality: options?.jpegQuality,
-        });
+        try {
+          out[idx] = await compressPhotoForAiVision(file, {
+            skipLetterboxProbe,
+            maxDim: options?.maxDim,
+            jpegQuality: options?.jpegQuality,
+          });
+        } catch {
+          try {
+            out[idx] = await compressPhotoForAiVision(file, {
+              skipLetterboxProbe: true,
+              maxDim: 720,
+              jpegQuality: 0.65,
+            });
+          } catch {
+            out[idx] = { mimeType: 'image/jpeg', data: '', thumb: new Uint8Array(64) };
+          }
+        }
       })
     )
   );
@@ -679,35 +748,103 @@ async function scanPhotosWithAiVision(params: {
   onProgress?: (progress: PhotoBatchProgress) => void;
 }) {
   const totalPhotos = params.files.length;
-  // Fast & zero-drop batching:
-  // - 1-8 photos: 1 photo/call concurrently (instant ~1-2s results, zero batch ambiguity)
-  // - 9-50 photos: max 2 photos/batch, up to 5 concurrent calls + automatic 1-by-1 rescue if any marker/photo is missing
-  const targetBatches = totalPhotos <= 8 ? totalPhotos : Math.ceil(totalPhotos / 2);
-  const maxConcurrency = totalPhotos <= 8 ? totalPhotos : Math.min(5, targetBatches);
+  const photoTsvs: string[] = new Array(totalPhotos).fill('');
+  const photoHasData: boolean[] = new Array(totalPhotos).fill(false);
+  const photoFailed: boolean[] = new Array(totalPhotos).fill(false);
 
-  const batches: Array<{ batchIndex: number; startPhotoIdx: number; files: File[] }> = [];
-  let cursorPhoto = 0;
-  for (let bIdx = 0; bIdx < targetBatches && cursorPhoto < totalPhotos; bIdx++) {
-    const remainingPhotos = totalPhotos - cursorPhoto;
-    const remainingBatches = targetBatches - bIdx;
-    const count = Math.ceil(remainingPhotos / remainingBatches);
-    batches.push({
-      batchIndex: bIdx,
-      startPhotoIdx: cursorPhoto,
-      files: params.files.slice(cursorPhoto, cursorPhoto + count),
-    });
-    cursorPhoto += count;
+  // Fetch Firebase ID token in parallel with fast upfront compression of all queued photos
+  const tokenPromise = auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve('');
+  const skipLetterboxProbe = totalPhotos > 2;
+  const allCompressed = await compressBatchSequentially(
+    params.files,
+    skipLetterboxProbe,
+    params.signal
+  );
+  if (params.signal?.aborted) {
+    return {
+      rows: [],
+      tsv: '',
+      failedBatches: 0,
+      errors: [],
+      photoHasData,
+      photoFailed,
+      photoTsvs,
+    };
+  }
+
+  // Group exact-identical compressed images across ALL 1..50 photos so:
+  // 1) Identical copies (even scattered inside 20-30 photos) are scanned ONCE and fanned out
+  //    to EVERY matching photo slot in exact original order (never skipped/merged by Gemini!).
+  // 2) Visually similar (re-encoded) duplicates are NEVER paired together in the same 2-photo batch.
+  interface UniqueScanItem {
+    uniqueIdx: number;
+    compressed: CompressedAiPhoto;
+    repFile: File;
+    repPhotoIdx: number;
+    photoIndices: number[];
+  }
+
+  const uniqueItems: UniqueScanItem[] = [];
+  const uniqueByData = new Map<string, UniqueScanItem>();
+  for (let pIdx = 0; pIdx < totalPhotos; pIdx++) {
+    const comp = allCompressed[pIdx];
+    const key = comp?.data && comp.data.length >= 32 ? comp.data : `__empty_${pIdx}`;
+    const existing = uniqueByData.get(key);
+    if (existing) {
+      existing.photoIndices.push(pIdx);
+    } else {
+      const item: UniqueScanItem = {
+        uniqueIdx: uniqueItems.length,
+        compressed: comp,
+        repFile: params.files[pIdx],
+        repPhotoIdx: pIdx,
+        photoIndices: [pIdx],
+      };
+      uniqueItems.push(item);
+      uniqueByData.set(key, item);
+    }
+  }
+
+  // Fast & zero-drop batching over UNIQUE images:
+  // - 1-8 unique photos: 1 photo/call concurrently (instant ~1-2s results, zero batch ambiguity)
+  // - 9-50 unique photos: max 2 visually distinct photos/batch, up to 5 concurrent calls
+  //   + automatic 1-by-1 high-res rescue if any marker/photo is missing
+  const batches: Array<{ batchIndex: number; items: UniqueScanItem[] }> = [];
+  if (uniqueItems.length <= 8) {
+    for (let i = 0; i < uniqueItems.length; i++) {
+      batches.push({ batchIndex: i, items: [uniqueItems[i]] });
+    }
+  } else {
+    const remaining = [...uniqueItems];
+    while (remaining.length > 0) {
+      const first = remaining.shift()!;
+      const firstHasData = Boolean(first.compressed?.data && first.compressed.data.length >= 32);
+      if (!firstHasData || remaining.length === 0) {
+        batches.push({ batchIndex: batches.length, items: [first] });
+        continue;
+      }
+      // Pick the first remaining valid photo that is NOT visually similar to `first`
+      // so even re-encoded copies of the same slip are NEVER sent together in one 2-photo batch!
+      const partnerIdx = remaining.findIndex(
+        (cand) =>
+          Boolean(cand.compressed?.data && cand.compressed.data.length >= 32) &&
+          !areThumbsVisuallySimilar(first.compressed.thumb, cand.compressed.thumb)
+      );
+      if (partnerIdx >= 0) {
+        const [second] = remaining.splice(partnerIdx, 1);
+        batches.push({ batchIndex: batches.length, items: [first, second] });
+      } else {
+        batches.push({ batchIndex: batches.length, items: [first] });
+      }
+    }
   }
 
   const totalBatches = batches.length;
-  const batchRawTexts: Array<string | null> = new Array(totalBatches).fill(null);
-  const photoTsvs: string[] = new Array(totalPhotos).fill('');
+  const maxConcurrency = uniqueItems.length <= 8 ? uniqueItems.length : Math.min(5, totalBatches);
   const batchDoneCounts: number[] = new Array(totalBatches).fill(0);
-  const photoHasData: boolean[] = new Array(totalPhotos).fill(false);
-  const photoFailed: boolean[] = new Array(totalPhotos).fill(false);
   const unsplitBatches = new Set<number>();
   const batchErrorByIdx = new Map<number, string>();
-  const rescueErrorByPhoto = new Map<number, string>();
+  const rescueErrorByUnique = new Map<number, string>();
   let failedBatches = 0;
   let completedBatches = 0;
 
@@ -746,62 +883,72 @@ async function scanPhotosWithAiVision(params: {
     return sections;
   };
 
+  const applyItemResult = (
+    item: UniqueScanItem,
+    tsv: string,
+    hasRows: boolean,
+    failed: boolean
+  ) => {
+    for (const pIdx of item.photoIndices) {
+      photoTsvs[pIdx] = tsv;
+      photoHasData[pIdx] = hasRows;
+      photoFailed[pIdx] = failed;
+    }
+  };
+
   const markBatchPhotoHasData = (batchIdx: number, rawText: string, isFinal = false) => {
     const b = batches[batchIdx];
     if (!b) return;
-    const sections = splitBatchRawByPhoto(rawText, b.files.length, isFinal);
+    const sections = splitBatchRawByPhoto(rawText, b.items.length, isFinal);
     if (sections) {
       unsplitBatches.delete(batchIdx);
-      let liveReady = 0;
-      for (let k = 0; k < b.files.length; k++) {
-        const pIdx = b.startPhotoIdx + k;
+      let liveReadyPhotos = 0;
+      for (let k = 0; k < b.items.length; k++) {
+        const item = b.items[k];
         const sec = sections[k] || '';
-        const parsed = sec.trim().length > 0
-          ? extractTicketsToTsv(sec, {
-              prefixLetter: params.prefixLetter,
-              initialPrefix: params.initialPrefix,
-            })
-          : { rows: [], tsv: '' };
+        const parsed =
+          sec.trim().length > 0
+            ? extractTicketsToTsv(sec, {
+                prefixLetter: params.prefixLetter,
+                initialPrefix: params.initialPrefix,
+              })
+            : { rows: [], tsv: '' };
         const hasRows = parsed.rows.length > 0;
-        photoHasData[pIdx] = hasRows;
-        photoTsvs[pIdx] = parsed.tsv;
+        applyItemResult(item, parsed.tsv, hasRows, false);
         if (hasRows) {
-          photoFailed[pIdx] = false;
-          liveReady++;
+          liveReadyPhotos += item.photoIndices.length;
         }
       }
       if (!isFinal) {
-        batchDoneCounts[batchIdx] = Math.max(batchDoneCounts[batchIdx], liveReady);
+        batchDoneCounts[batchIdx] = Math.max(batchDoneCounts[batchIdx], liveReadyPhotos);
       }
       return;
     }
 
-    // Multi-photo response lacked ===PHOTO N=== markers: queue this batch for per-photo verification
-    if (b.files.length > 1 && isFinal) {
+    // Multi-photo response lacked complete ===PHOTO N=== markers: queue this batch for per-photo verification
+    if (b.items.length > 1 && isFinal) {
       unsplitBatches.add(batchIdx);
     }
-    const parsed = rawText.trim().length > 0
-      ? extractTicketsToTsv(rawText, {
-          prefixLetter: params.prefixLetter,
-          initialPrefix: params.initialPrefix,
-        })
-      : { rows: [], tsv: '' };
+    const parsed =
+      rawText.trim().length > 0
+        ? extractTicketsToTsv(rawText, {
+            prefixLetter: params.prefixLetter,
+            initialPrefix: params.initialPrefix,
+          })
+        : { rows: [], tsv: '' };
     const hasRows = parsed.rows.length > 0;
-    for (let k = 0; k < b.files.length; k++) {
-      const pIdx = b.startPhotoIdx + k;
-      photoHasData[pIdx] = hasRows && k === 0;
-      photoTsvs[pIdx] = k === 0 ? parsed.tsv : '';
-      if (hasRows && k === 0) {
-        photoFailed[pIdx] = false;
-      }
+    for (let k = 0; k < b.items.length; k++) {
+      const item = b.items[k];
+      applyItemResult(item, k === 0 ? parsed.tsv : '', hasRows && k === 0, false);
     }
   };
 
   const rebuildOrderedOutput = () => {
-    const combinedRaw = batchRawTexts
-      .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+    const combinedTsv = photoTsvs
+      .map((t) => (t || '').trim())
+      .filter(Boolean)
       .join('\n');
-    return extractTicketsToTsv(combinedRaw, {
+    return extractTicketsToTsv(combinedTsv, {
       prefixLetter: params.prefixLetter,
       initialPrefix: params.initialPrefix,
     });
@@ -841,38 +988,23 @@ async function scanPhotosWithAiVision(params: {
   let sharedDailyQuotaError = '';
   let sawHardAuthFailure = false;
 
-  // Fetch Firebase ID token once up front (in parallel with lightweight image compression)
-  const tokenPromise = auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve('');
-  const skipLetterboxProbe = totalPhotos > 2;
-
-  const extractBatchWithRetry = async (batchIdx: number, batchFiles: File[]): Promise<string> => {
+  const extractBatchWithRetry = async (
+    batchIdx: number,
+    batchItems: UniqueScanItem[]
+  ): Promise<string> => {
     if (sharedDailyQuotaError) {
       throw new Error(sharedDailyQuotaError);
     }
-    const [compressed, token] = await Promise.all([
-      compressBatchSequentially(batchFiles, skipLetterboxProbe, params.signal),
-      tokenPromise,
-    ]);
+    const token = await tokenPromise;
     if (params.signal?.aborted) return '';
 
-    // If a multi-photo batch contains identical images (e.g. seller sent the same slip twice),
-    // send only 1 image to Gemini and replicate its exact output onto every matching photo slot
-    // so Gemini never skips or merges duplicate photos!
-    const allIdenticalInBatch =
-      compressed.length > 1 &&
-      compressed.every((img) => img && img.data === compressed[0].data);
-    const imagesToSend = allIdenticalInBatch ? [compressed[0]] : compressed;
-    const expandIfIdentical = (txt: string): string => {
-      if (!allIdenticalInBatch) return txt;
-      const body = txt.trim();
-      if (!body) return '';
-      return compressed.map((_, idx) => `===PHOTO ${idx + 1}===\n${body}`).join('\n');
-    };
+    const imagesToSend = batchItems.map((it) => ({
+      mimeType: it.compressed.mimeType,
+      data: it.compressed.data,
+    }));
 
     const handleLivePartial = (partial: string) => {
-      const expanded = expandIfIdentical(partial);
-      batchRawTexts[batchIdx] = expanded;
-      markBatchPhotoHasData(batchIdx, expanded, false);
+      markBatchPhotoHasData(batchIdx, partial, false);
       emitProgress();
     };
 
@@ -883,7 +1015,7 @@ async function scanPhotosWithAiVision(params: {
       }
       const attemptStartMs = performance.now();
       try {
-        const rawRes = await callAiExtractBatch({
+        return await callAiExtractBatch({
           images: imagesToSend,
           prefixLetter: params.prefixLetter,
           initialPrefix: params.initialPrefix,
@@ -894,7 +1026,6 @@ async function scanPhotosWithAiVision(params: {
           tag: `b${batchIdx}_a${attempt}`,
           onPartialText: handleLivePartial,
         });
-        return expandIfIdentical(rawRes);
       } catch (err: unknown) {
         if (params.signal?.aborted) throw err;
         lastErr = err;
@@ -919,9 +1050,9 @@ async function scanPhotosWithAiVision(params: {
         const isRateLimit = /\b429\b|RESOURCE_EXHAUSTED|quota/i.test(msg);
         // If a multi-photo batch dropped or timed out on Attempt 0 (non-429), split into two smaller halves!
         if (!isRateLimit && attempt === 0 && imagesToSend.length >= 2) {
-          const mid = Math.ceil(compressed.length / 2);
-          const leftImgs = compressed.slice(0, mid);
-          const rightImgs = compressed.slice(mid);
+          const mid = Math.ceil(imagesToSend.length / 2);
+          const leftImgs = imagesToSend.slice(0, mid);
+          const rightImgs = imagesToSend.slice(mid);
           const [leftText, rightText] = await Promise.all([
             callAiExtractBatch({
               images: leftImgs,
@@ -974,13 +1105,10 @@ async function scanPhotosWithAiVision(params: {
       if (params.signal?.aborted) return;
       const myIdx = nextBatchCursor++;
       const batch = batches[myIdx];
+      const batchTotalPhotoCount = batch.items.reduce((acc, it) => acc + it.photoIndices.length, 0);
       try {
-        const rawText = await extractBatchWithRetry(myIdx, batch.files);
-        batchRawTexts[myIdx] = rawText;
+        const rawText = await extractBatchWithRetry(myIdx, batch.items);
         markBatchPhotoHasData(myIdx, rawText, true);
-        for (let k = 0; k < batch.files.length; k++) {
-          photoFailed[batch.startPhotoIdx + k] = false;
-        }
       } catch (err: unknown) {
         if (params.signal?.aborted) return;
         const msg = err instanceof Error ? err.message : 'AI photo scan failed';
@@ -991,18 +1119,19 @@ async function scanPhotosWithAiVision(params: {
         if (isHardAuthError(msg)) {
           try {
             const localFallback = await scanPhotosWithLocalOcr({
-              files: batch.files,
+              files: batch.items.map((it) => it.repFile),
               prefixLetter: params.prefixLetter,
               initialPrefix: params.initialPrefix,
               signal: params.signal,
             });
             if (localFallback.rows.length > 0 && localFallback.tsv.trim()) {
-              batchRawTexts[myIdx] = localFallback.tsv;
-              for (let k = 0; k < batch.files.length; k++) {
-                const pIdx = batch.startPhotoIdx + k;
-                photoHasData[pIdx] = Boolean(localFallback.photoHasData[k]);
-                photoTsvs[pIdx] = localFallback.photoTsvs[k] || '';
-                photoFailed[pIdx] = false;
+              for (let k = 0; k < batch.items.length; k++) {
+                applyItemResult(
+                  batch.items[k],
+                  localFallback.photoTsvs[k] || '',
+                  Boolean(localFallback.photoHasData[k]),
+                  false
+                );
               }
               rescuedByLocal = true;
             }
@@ -1013,20 +1142,14 @@ async function scanPhotosWithAiVision(params: {
 
         if (!rescuedByLocal) {
           failedBatches++;
-          for (let k = 0; k < batch.files.length; k++) {
-            const pIdx = batch.startPhotoIdx + k;
-            photoFailed[pIdx] = true;
-            photoHasData[pIdx] = false;
-            photoTsvs[pIdx] = '';
+          for (const item of batch.items) {
+            applyItemResult(item, '', false, true);
           }
-          const rangeLabel =
-            batch.files.length === 1
-              ? `Photo #${batch.startPhotoIdx + 1}`
-              : `Photos #${batch.startPhotoIdx + 1}-${batch.startPhotoIdx + batch.files.length}`;
-          batchErrorByIdx.set(myIdx, `${rangeLabel}: ${msg}`);
+          const labels = batch.items.map((it) => `#${it.repPhotoIdx + 1}`).join(', ');
+          batchErrorByIdx.set(myIdx, `Photo ${labels}: ${msg}`);
         }
       } finally {
-        batchDoneCounts[myIdx] = batch.files.length;
+        batchDoneCounts[myIdx] = batchTotalPhotoCount;
         completedBatches++;
         emitProgress();
       }
@@ -1037,21 +1160,21 @@ async function scanPhotosWithAiVision(params: {
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
   // Phase 2: Automatic High-Res Single-Photo Rescue Pass
-  // Guarantees NO photo is quietly dropped inside a 2-3 photo batch (missing ===PHOTO N=== marker,
-  // 0 rows returned by batch pass, or transient batch failure).
+  // Guarantees NO photo (or any of its duplicate copies!) is quietly dropped inside a 2-photo batch.
   if (!params.signal?.aborted && !sharedDailyQuotaError && !sawHardAuthFailure) {
-    const batchIdxByPhoto = new Array<number>(totalPhotos).fill(0);
+    const batchIdxByUnique = new Array<number>(uniqueItems.length).fill(0);
     batches.forEach((b, bIdx) => {
-      for (let k = 0; k < b.files.length; k++) {
-        batchIdxByPhoto[b.startPhotoIdx + k] = bIdx;
+      for (const item of b.items) {
+        batchIdxByUnique[item.uniqueIdx] = bIdx;
       }
     });
 
-    const rescueQueue: number[] = [];
-    for (let pIdx = 0; pIdx < totalPhotos; pIdx++) {
-      const bIdx = batchIdxByPhoto[pIdx];
-      if (photoFailed[pIdx] || !photoHasData[pIdx] || unsplitBatches.has(bIdx)) {
-        rescueQueue.push(pIdx);
+    const rescueQueue: UniqueScanItem[] = [];
+    for (const item of uniqueItems) {
+      const bIdx = batchIdxByUnique[item.uniqueIdx];
+      const repIdx = item.repPhotoIdx;
+      if (photoFailed[repIdx] || !photoHasData[repIdx] || unsplitBatches.has(bIdx)) {
+        rescueQueue.push(item);
       }
     }
 
@@ -1063,13 +1186,13 @@ async function scanPhotosWithAiVision(params: {
       const rescueWorker = async () => {
         while (rescueCursor < rescueQueue.length) {
           if (params.signal?.aborted || sharedDailyQuotaError) return;
-          const pIdx = rescueQueue[rescueCursor++];
-          const bIdx = batchIdxByPhoto[pIdx];
+          const item = rescueQueue[rescueCursor++];
+          const bIdx = batchIdxByUnique[item.uniqueIdx];
           const wasUnsplitBatch = unsplitBatches.has(bIdx);
 
           try {
             const hiResImg = await withImageDecodeSlot(() =>
-              compressPhotoForAiVision(params.files[pIdx], {
+              compressPhotoForAiVision(item.repFile, {
                 skipLetterboxProbe: false,
                 maxDim: 1080,
                 jpegQuality: 0.78,
@@ -1083,15 +1206,15 @@ async function scanPhotosWithAiVision(params: {
               if (sharedDailyQuotaError) throw new Error(sharedDailyQuotaError);
               try {
                 singleRaw = await callAiExtractBatch({
-                  images: [hiResImg],
+                  images: [{ mimeType: hiResImg.mimeType, data: hiResImg.data }],
                   prefixLetter: params.prefixLetter,
                   initialPrefix: params.initialPrefix,
                   authContext: params.authContext,
-                  batchIndex: pIdx,
+                  batchIndex: item.repPhotoIdx,
                   highAccuracy: true,
                   token,
                   signal: params.signal,
-                  tag: `rescue_p${pIdx}_a${attempt}`,
+                  tag: `rescue_u${item.uniqueIdx}_a${attempt}`,
                 });
                 singleErr = null;
                 break;
@@ -1123,26 +1246,25 @@ async function scanPhotosWithAiVision(params: {
                 : { rows: [], tsv: '' };
 
             if (parsed.rows.length > 0) {
-              photoTsvs[pIdx] = parsed.tsv;
-              photoHasData[pIdx] = true;
-              photoFailed[pIdx] = false;
-              rescueErrorByPhoto.delete(pIdx);
+              applyItemResult(item, parsed.tsv, true, false);
+              rescueErrorByUnique.delete(item.uniqueIdx);
               dirtyBatches.add(bIdx);
             } else {
-              photoFailed[pIdx] = false;
-              photoHasData[pIdx] = false;
+              applyItemResult(
+                item,
+                wasUnsplitBatch ? '' : photoTsvs[item.repPhotoIdx],
+                false,
+                false
+              );
               if (wasUnsplitBatch) {
-                photoTsvs[pIdx] = '';
                 dirtyBatches.add(bIdx);
               }
             }
           } catch (err: unknown) {
             if (params.signal?.aborted) return;
             const msg = err instanceof Error ? err.message : 'Single photo retry failed';
-            photoFailed[pIdx] = true;
-            photoHasData[pIdx] = false;
-            photoTsvs[pIdx] = '';
-            rescueErrorByPhoto.set(pIdx, `Photo #${pIdx + 1}: ${msg}`);
+            applyItemResult(item, '', false, true);
+            rescueErrorByUnique.set(item.uniqueIdx, `Photo #${item.repPhotoIdx + 1}: ${msg}`);
             dirtyBatches.add(bIdx);
           }
         }
@@ -1151,32 +1273,19 @@ async function scanPhotosWithAiVision(params: {
       await Promise.all(Array.from({ length: Math.min(3, rescueQueue.length) }, () => rescueWorker()));
 
       for (const bIdx of dirtyBatches) {
-        const b = batches[bIdx];
         batchErrorByIdx.delete(bIdx);
-        const sections: string[] = [];
-        for (let k = 0; k < b.files.length; k++) {
-          const pIdx = b.startPhotoIdx + k;
-          const tsv = (photoTsvs[pIdx] || '').trim();
-          if (tsv) {
-            sections.push(b.files.length > 1 ? `===PHOTO ${k + 1}===\n${tsv}` : tsv);
-          }
-        }
-        batchRawTexts[bIdx] = sections.join('\n');
       }
 
-      failedBatches = batches.filter((b) => {
-        for (let k = 0; k < b.files.length; k++) {
-          if (photoFailed[b.startPhotoIdx + k]) return true;
-        }
-        return false;
-      }).length;
+      failedBatches = batches.filter((b) =>
+        b.items.some((it) => photoFailed[it.repPhotoIdx])
+      ).length;
       emitProgress();
     }
   }
 
   const errors: string[] = [
     ...Array.from(batchErrorByIdx.values()),
-    ...Array.from(rescueErrorByPhoto.values()),
+    ...Array.from(rescueErrorByUnique.values()),
   ];
 
   const finalResult = rebuildOrderedOutput();

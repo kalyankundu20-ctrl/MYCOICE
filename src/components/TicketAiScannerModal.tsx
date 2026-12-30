@@ -1034,6 +1034,7 @@ export function TicketAiScannerModal({
   const extractAllImagesFromHtmlAsync = async (html: string, startIndex: number): Promise<File[]> => {
     if (!html || !/<img\b/i.test(html)) return [];
     const extracted: File[] = [];
+    const blobCache = new Map<string, Blob | null>();
     try {
       const doc = new DOMParser().parseFromString(html, 'text/html');
       const imgs = Array.from(doc.querySelectorAll('img[src]'));
@@ -1045,8 +1046,13 @@ export function TicketAiScannerModal({
           if (f) extracted.push(f);
         } else if (src.startsWith('blob:')) {
           try {
-            const res = await fetch(src);
-            const blob = await res.blob();
+            let blob = blobCache.get(src);
+            if (blob === undefined) {
+              const res = await fetch(src);
+              const fetched = await res.blob();
+              blob = fetched && fetched.size > 0 ? fetched : null;
+              blobCache.set(src, blob);
+            }
             if (blob && blob.size > 0) {
               const mime = blob.type.toLowerCase().startsWith('image/') ? blob.type : 'image/png';
               const ext = mime.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
@@ -1057,7 +1063,7 @@ export function TicketAiScannerModal({
               );
             }
           } catch {
-            // Ignore unreadable blob URL
+            blobCache.set(src, null);
           }
         }
       }
@@ -1067,12 +1073,13 @@ export function TicketAiScannerModal({
     return extracted;
   };
 
-  const imageElementToFile = async (img: HTMLImageElement, index: number): Promise<File | null> => {
+  const imageElementToBlob = async (img: HTMLImageElement): Promise<Blob | null> => {
     const src = (img.getAttribute('src') || img.src || '').trim();
     if (!src) return null;
 
     if (src.startsWith('data:image/')) {
-      return dataUriToImageFile(src, index, 'pasted_dom');
+      const f = dataUriToImageFile(src, 1, 'pasted_dom');
+      return f ? f : null;
     }
 
     if (src.startsWith('blob:')) {
@@ -1080,51 +1087,100 @@ export function TicketAiScannerModal({
         const res = await fetch(src);
         const blob = await res.blob();
         if (blob && blob.size > 0) {
-          const mime = blob.type.toLowerCase().startsWith('image/') ? blob.type : 'image/png';
-          const ext = mime.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
-          return new File([blob], `pasted_dom_${Date.now()}_${index}.${ext}`, { type: mime });
+          return blob;
         }
       } catch {
         // Fall through to canvas recovery below
       }
     }
 
-    // Fallback: wait briefly for DOM <img> to decode (recovers webkit-fake-url:// or iOS pasteboard images)
+    // Fallback: wait for DOM <img> to decode (recovers webkit-fake-url:// or iOS pasteboard images)
+    // Use generous 3000ms timeout + img.decode() so pasting 20-30 photos on iPhone never times out!
     try {
       if (!img.complete || img.naturalWidth === 0) {
         await new Promise<void>((resolve) => {
-          const timer = window.setTimeout(resolve, 600);
+          let settled = false;
           const done = () => {
+            if (settled) return;
+            settled = true;
             window.clearTimeout(timer);
             resolve();
           };
+          const timer = window.setTimeout(done, 3000);
           img.addEventListener('load', done, { once: true });
           img.addEventListener('error', done, { once: true });
+          if (typeof img.decode === 'function') {
+            void img.decode().then(done).catch(() => {
+              // Wait for load/error or timer fallback
+            });
+          }
         });
       }
       if (img.naturalWidth > 0 && img.naturalHeight > 0) {
         const maxDim = Math.max(img.naturalWidth, img.naturalHeight);
         const scale = Math.min(1, 1024 / maxDim);
         const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          const blob = await new Promise<Blob | null>((resolve) =>
-            canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.8)
-          );
-          if (blob && blob.size > 0) {
-            return new File([blob], `pasted_canvas_${Date.now()}_${index}.jpg`, {
-              type: 'image/jpeg',
-            });
+        try {
+          canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+          canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const blob = await new Promise<Blob | null>((resolve) =>
+              canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.82)
+            );
+            if (blob && blob.size > 0) {
+              return blob;
+            }
           }
+        } finally {
+          // Immediately free iOS Safari GPU canvas backing memory so 25-50 pasted photos never OOM
+          canvas.width = 0;
+          canvas.height = 0;
         }
       }
     } catch {
       // Ignore tainted canvas / unreadable image
     }
     return null;
+  };
+
+  /**
+   * Convert pasted DOM <img> elements safely (max 2 concurrent) while caching decoded Blobs by src.
+   * Guarantees every <img> element (including repeated identical photos sharing a blob/webkit-fake-url)
+   * produces its own fresh File without hitting iOS Safari's canvas memory limit or 600ms timeout.
+   */
+  const harvestDomImagesSafe = async (imgs: HTMLImageElement[], startIndex = 1): Promise<File[]> => {
+    if (imgs.length === 0) return [];
+    const results: Array<File | null> = new Array(imgs.length).fill(null);
+    const blobBySrc = new Map<string, Promise<Blob | null>>();
+    const nowTs = Date.now();
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < imgs.length) {
+        const idx = cursor++;
+        const img = imgs[idx];
+        const src = (img.getAttribute('src') || img.src || '').trim();
+        let blobPromise = src ? blobBySrc.get(src) : undefined;
+        if (!blobPromise) {
+          blobPromise = imageElementToBlob(img);
+          if (src) blobBySrc.set(src, blobPromise);
+        }
+        const blob = await blobPromise;
+        if (blob && blob.size > 0) {
+          const mime =
+            blob.type && blob.type.toLowerCase().startsWith('image/') ? blob.type : 'image/jpeg';
+          const ext = mime.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'jpg';
+          results[idx] = new File([blob], `pasted_dom_${nowTs}_${startIndex + idx}.${ext}`, {
+            type: mime,
+          });
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: Math.min(2, imgs.length) }, () => worker()));
+    return results.filter((f): f is File => f !== null);
   };
 
   const getImageFileFingerprint = async (f: File): Promise<string> => {
@@ -1238,7 +1294,7 @@ export function TicketAiScannerModal({
         const mime = (it.type || '').toLowerCase();
         if (it.kind === 'file' && (mime.startsWith('image/') || !mime)) {
           const f = it.getAsFile();
-          if (isImageFile(f)) itemImages.push(f);
+          if (f && (mime.startsWith('image/') || isImageFile(f))) itemImages.push(f);
         } else if (it.kind === 'string' && mime.startsWith('text/plain')) {
           plainItemPromises.push(readDataTransferStringWithTimeout(it));
         } else if (it.kind === 'string' && mime.startsWith('text/html')) {
@@ -1286,13 +1342,32 @@ export function TicketAiScannerModal({
             const domImages: File[] = [];
 
             if (el) {
+              // Wait briefly for iOS Safari to finish inserting ALL 20-30 <img> nodes into the DOM
+              let prevImgCount = el.querySelectorAll('img').length;
+              if (prevImgCount >= 4 || prevImgCount === 0) {
+                for (let waitRound = 0; waitRound < 4; waitRound++) {
+                  await new Promise<void>((r) => window.setTimeout(r, 90));
+                  const nextImgCount = el.querySelectorAll('img').length;
+                  if (nextImgCount === prevImgCount) break;
+                  prevImgCount = nextImgCount;
+                }
+              }
+
               const imgs = Array.from(el.querySelectorAll('img'));
-              const converted = await Promise.all(
-                imgs.map((img, i) => imageElementToFile(img, i + 1))
-              );
-              for (let i = 0; i < imgs.length; i++) {
-                if (converted[i]) domImages.push(converted[i]!);
-                imgs[i].remove();
+              const harvested = await harvestDomImagesSafe(imgs, 1);
+              domImages.push(...harvested);
+              for (const img of imgs) {
+                img.remove();
+              }
+
+              // Catch any late-inserted <img> that appeared while the first batch was converting
+              const lateImgs = Array.from(el.querySelectorAll('img'));
+              if (lateImgs.length > 0) {
+                const lateHarvested = await harvestDomImagesSafe(lateImgs, domImages.length + 1);
+                domImages.push(...lateHarvested);
+                for (const img of lateImgs) {
+                  img.remove();
+                }
               }
             }
 
@@ -1447,13 +1522,9 @@ export function TicketAiScannerModal({
       isHarvestingPasteRef.current = true;
       void (async () => {
         try {
-          const converted = await Promise.all(
-            inlineImgs.map((img, i) => imageElementToFile(img, i + 1))
-          );
-          const recovered: File[] = [];
-          for (let i = 0; i < inlineImgs.length; i++) {
-            if (converted[i]) recovered.push(converted[i]!);
-            inlineImgs[i].remove();
+          const recovered = await harvestDomImagesSafe(inlineImgs, 1);
+          for (const img of inlineImgs) {
+            img.remove();
           }
           const cleanText = extractCleanTextFromNode(el);
           el.innerText = cleanText;
