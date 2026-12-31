@@ -108,9 +108,6 @@ export function SettingsDrawer({
     const totalReads = trackedReads;
     const totalWrites = trackedWrites;
 
-    const readPct = Math.min(100, Math.round((totalReads / FREE_READ_LIMIT) * 100));
-    const writePct = Math.min(100, Math.round((totalWrites / FREE_WRITE_LIMIT) * 100));
-
     // Gross usage value (before Free Tier Savings — matches Google Cloud "Cost" line)
     const grossReadUsd = (totalReads / 1_000_000) * BLAZE_READ_USD_PER_1M;
     const grossWriteUsd = (totalWrites / 1_000_000) * BLAZE_WRITE_USD_PER_1M;
@@ -131,12 +128,6 @@ export function SettingsDrawer({
     return {
       totalReads,
       totalWrites,
-      readPct,
-      writePct,
-      freeReadsLeft: Math.max(0, FREE_READ_LIMIT - totalReads),
-      freeWritesLeft: Math.max(0, FREE_WRITE_LIMIT - totalWrites),
-      extraReadsOver50k: billableReads,
-      extraWritesOver40k: billableWrites,
       grossCostInr,
       freeSavingsInr,
       netReadCostInr,
@@ -166,12 +157,6 @@ export function SettingsDrawer({
     setLocalUsage(getFirestoreDailyUsage());
     onRefreshQuotaSummary?.();
     window.setTimeout(() => setRefreshingMeter(false), 450);
-  };
-
-  const getBarColor = (pct: number) => {
-    if (pct >= 95) return 'bg-rose-500';
-    if (pct >= 75) return 'bg-amber-500';
-    return 'bg-emerald-500';
   };
 
   if (!isOpen) return null;
@@ -368,7 +353,7 @@ export function SettingsDrawer({
                 </div>
                 <div>
                   <h3 className="text-xs font-bold text-slate-900 dark:text-white">
-                    Daily Read / Write Meter &amp; Blaze Bill
+                    Blaze Plan Billing
                   </h3>
                   <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                     Reset: {quotaStats.nextResetIstLabel} · {quotaStats.activeDevicesCount}{' '}
@@ -387,125 +372,53 @@ export function SettingsDrawer({
               </button>
             </div>
 
-            <div className="rounded-2xl border border-slate-200/90 dark:border-slate-700/70 bg-slate-50/75 dark:bg-slate-900/60 p-3.5 space-y-3.5">
-              {/* 50K Free Read Limit Meter */}
-              <div className="space-y-1.5">
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200">
-                    Free Read Limit (50K)
-                  </span>
-                  <span className="text-xs font-extrabold font-mono-tabular text-slate-950 dark:text-white">
-                    {quotaStats.totalReads.toLocaleString('en-IN')}{' '}
-                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      / 50,000
-                    </span>
-                  </span>
-                </div>
-                <div className="h-2.5 w-full rounded-full bg-slate-200/90 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all duration-300 ${getBarColor(quotaStats.readPct)}`}
-                    style={{ width: `${Math.max(quotaStats.totalReads > 0 ? 2 : 0, quotaStats.readPct)}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between text-[10.5px] font-semibold">
-                  {quotaStats.extraReadsOver50k > 0 ? (
-                    <span className="text-rose-600 dark:text-rose-400">
-                      Blaze Paid Reads: +{quotaStats.extraReadsOver50k.toLocaleString('en-IN')}
-                    </span>
-                  ) : (
-                    <span className="text-emerald-700 dark:text-emerald-400">
-                      Free bache: {quotaStats.freeReadsLeft.toLocaleString('en-IN')}
-                    </span>
-                  )}
-                  <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
-                    {quotaStats.readPct}%
-                  </span>
-                </div>
-              </div>
-
-              {/* 40K Free Write Limit Meter */}
-              <div className="space-y-1.5 pt-2.5 border-t border-slate-200/80 dark:border-slate-700/70">
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200">
-                    Free Write Limit (40K)
-                  </span>
-                  <span className="text-xs font-extrabold font-mono-tabular text-slate-950 dark:text-white">
-                    {quotaStats.totalWrites.toLocaleString('en-IN')}{' '}
-                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      / 40,000
-                    </span>
-                  </span>
-                </div>
-                <div className="h-2.5 w-full rounded-full bg-slate-200/90 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all duration-300 ${getBarColor(quotaStats.writePct)}`}
-                    style={{ width: `${Math.max(quotaStats.totalWrites > 0 ? 2 : 0, quotaStats.writePct)}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between text-[10.5px] font-semibold">
-                  {quotaStats.extraWritesOver40k > 0 ? (
-                    <span className="text-rose-600 dark:text-rose-400">
-                      Blaze Paid Writes: +{quotaStats.extraWritesOver40k.toLocaleString('en-IN')}
-                    </span>
-                  ) : (
-                    <span className="text-emerald-700 dark:text-emerald-400">
-                      Free bache: {quotaStats.freeWritesLeft.toLocaleString('en-IN')}
-                    </span>
-                  )}
-                  <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
-                    {quotaStats.writePct}%
-                  </span>
-                </div>
-              </div>
-
-              {/* Blaze Plan Live Bill Box (Gross Cost vs Free Savings vs Net Payable) */}
-              <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-700/70">
-                <div className="rounded-xl bg-[#0B1E47] text-white p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <IndianRupee className="w-3.5 h-3.5 text-emerald-300" />
-                      <span className="text-[11px] font-bold tracking-wide text-slate-200">
-                        Blaze Plan · Aaj ka Net Bill
-                      </span>
-                    </div>
-                    <span
-                      className={`text-base font-extrabold font-mono-tabular ${
-                        quotaStats.netCostInr > 0 ? 'text-amber-300' : 'text-emerald-300'
-                      }`}
-                    >
-                      ₹{quotaStats.netCostInr.toFixed(2)}
+            <div className="rounded-2xl border border-slate-200/90 dark:border-slate-700/70 bg-slate-50/75 dark:bg-slate-900/60 p-3 space-y-3">
+              {/* Blaze Plan Billing Box (Gross Cost vs Free Savings vs Net Payable — estimated from tracked app usage) */}
+              <div className="rounded-xl bg-[#0B1E47] text-white p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <IndianRupee className="w-3.5 h-3.5 text-emerald-300" />
+                    <span className="text-[11px] font-bold tracking-wide text-slate-200">
+                      Blaze Plan · Aaj ka Est. Bill
                     </span>
                   </div>
-
-                  <div className="grid grid-cols-2 gap-2 rounded-lg bg-white/8 px-2.5 py-1.5 text-[10.5px]">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-slate-300">Usage Cost</span>
-                      <span className="font-mono-tabular font-bold text-white">
-                        ₹{quotaStats.grossCostInr.toFixed(2)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-slate-300">Free Savings</span>
-                      <span className="font-mono-tabular font-bold text-emerald-300">
-                        -₹{quotaStats.freeSavingsInr.toFixed(2)}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between text-[10.5px] text-slate-300 font-medium">
-                    <span>
-                      {quotaStats.netCostInr > 0
-                        ? `Paid: R ₹${quotaStats.netReadCostInr.toFixed(2)} + W ₹${quotaStats.netWriteCostInr.toFixed(2)} ($${quotaStats.netCostUsd.toFixed(4)})`
-                        : 'Free Tier Savings se net bill ₹0.00 hai'}
-                    </span>
-                    <span className="font-mono-tabular font-bold text-sky-200">
-                      ~₹{Math.round(quotaStats.projectedMonthlyInr)}/mo
-                    </span>
-                  </div>
-                  <p className="text-[10px] text-slate-400 leading-tight pt-0.5">
-                    Enterprise rate: 50K R &amp; 40K W/day free · $0.05/1M reads · $0.26/1M writes
-                  </p>
+                  <span
+                    className={`text-base font-extrabold font-mono-tabular ${
+                      quotaStats.netCostInr > 0 ? 'text-amber-300' : 'text-emerald-300'
+                    }`}
+                  >
+                    ₹{quotaStats.netCostInr.toFixed(2)}
+                  </span>
                 </div>
+
+                <div className="grid grid-cols-2 gap-2 rounded-lg bg-white/8 px-2.5 py-1.5 text-[10.5px]">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-slate-300">Usage Cost</span>
+                    <span className="font-mono-tabular font-bold text-white">
+                      ₹{quotaStats.grossCostInr.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-slate-300">Free Savings</span>
+                    <span className="font-mono-tabular font-bold text-emerald-300">
+                      -₹{quotaStats.freeSavingsInr.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-[10.5px] text-slate-300 font-medium">
+                  <span>
+                    {quotaStats.netCostInr > 0
+                      ? `Paid: R ₹${quotaStats.netReadCostInr.toFixed(2)} + W ₹${quotaStats.netWriteCostInr.toFixed(2)} ($${quotaStats.netCostUsd.toFixed(4)})`
+                      : 'Free Tier Savings se net bill ₹0.00 hai'}
+                  </span>
+                  <span className="font-mono-tabular font-bold text-sky-200">
+                    ~₹{Math.round(quotaStats.projectedMonthlyInr)}/mo
+                  </span>
+                </div>
+                <p className="text-[10px] text-slate-400 leading-tight pt-0.5">
+                  Est. rate: $0.05/1M reads · $0.26/1M writes (exact bill Firebase Console me dekhein)
+                </p>
               </div>
 
               {quotaStats.deviceRows.length > 1 && (
