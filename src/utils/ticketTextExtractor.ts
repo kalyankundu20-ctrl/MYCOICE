@@ -870,19 +870,32 @@ function parseTicketLine(
     };
   }
 
-  // Handle shorthand "+" pair like "45896+97" (consecutive -> range 45896\t97) or "45896+99" (two separate rows)
-  // When followed by a standalone multiplier ("10" on next line), pendingBareRowIndices upgrades both/pair to E10.
-  const plusPairMatch = rest.match(/^(\d{5})\s*\+\s*(\d{2,5})(?:\s*=\s*(\d{1,4})\b)?\s*$/);
+  // Handle shorthand "+" range like "45896+97" (-> 45896\t97) or "90927+29" (-> 90927\t29) or "90927+29=15" (-> M5\t90927\t29)
+  // If "+" joins two unrelated numbers (normalizeRangeSuffix === ''), emit two separate rows.
+  const plusPairMatch = rest.match(/^(\d{5})\s*\+\s*(\d{2,5})(?:\s*[=/*×]\s*(\d{1,4})\b)?\s*$/);
   if (plusPairMatch) {
     const pStart = plusPairMatch[1];
     const pRawEnd = plusPairMatch[2];
+    const pTotalRaw = plusPairMatch[3];
     const normEnd = normalizeRangeSuffix(pStart, pRawEnd);
     const count = normEnd ? getRangeTicketCount(pStart, normEnd) : 0;
-    if (normEnd && count === 2) {
+    if (normEnd && count >= 2) {
+      let rowPrefix = activePrefix;
+      let inferredTrailing = false;
+      if (pTotalRaw && !hasExplicitLeadingPrefix && !hasFrontPrefixInBlock) {
+        const totalQty = parseInt(pTotalRaw, 10);
+        if (Number.isFinite(totalQty) && totalQty > 0 && totalQty % count === 0) {
+          const inferredMult = totalQty / count;
+          if (VALID_MULTIPLIERS.has(inferredMult)) {
+            rowPrefix = `${prefixLetter}${inferredMult}`;
+            inferredTrailing = true;
+          }
+        }
+      }
       return {
-        rows: attachSeller([{ prefix: activePrefix, number: pStart, range: normEnd }], effectiveSeller),
-        nextPrefix: activePrefix,
-        hadExplicitPrefix: hasExplicitLeadingPrefix,
+        rows: attachSeller([{ prefix: rowPrefix, number: pStart, range: normEnd }], effectiveSeller),
+        nextPrefix: rowPrefix,
+        hadExplicitPrefix: hasExplicitLeadingPrefix || inferredTrailing,
         hadFrontPrefix: hasExplicitLeadingPrefix,
         detectedSeller: inlineSeller || waKnownSender || '',
       };
