@@ -26,6 +26,9 @@ export interface PhotoBatchProgress {
   photoHasData?: boolean[];
   photoFailed?: boolean[];
   photoTsvs?: string[];
+  phase?: 'scanning' | 'verifying';
+  rescueDone?: number;
+  rescueTotal?: number;
 }
 
 export const MAX_SCANNER_PHOTOS = 50;
@@ -503,6 +506,8 @@ async function callAiExtractBatch(params: {
   token?: string;
   signal?: AbortSignal;
   tag?: string;
+  firstByteTimeoutMs?: number;
+  idleChunkTimeoutMs?: number;
   onPartialText?: (accumulatedText: string) => void;
 }): Promise<string> {
   let token = params.token || '';
@@ -518,8 +523,8 @@ async function callAiExtractBatch(params: {
     if (params.signal.aborted) reqController.abort();
     else params.signal.addEventListener('abort', onParentAbort, { once: true });
   }
-  const firstByteTimeoutMs = 36_000;
-  const idleChunkTimeoutMs = 18_000;
+  const firstByteTimeoutMs = params.firstByteTimeoutMs ?? 22_000;
+  const idleChunkTimeoutMs = params.idleChunkTimeoutMs ?? 10_000;
   let timeoutTimer = window.setTimeout(() => reqController.abort('CLIENT_TIMEOUT'), firstByteTimeoutMs);
   const bumpInactivityTimer = (ms: number) => {
     window.clearTimeout(timeoutTimer);
@@ -962,6 +967,10 @@ async function scanPhotosWithAiVision(params: {
     });
   };
 
+  let activePhase: 'scanning' | 'verifying' = 'scanning';
+  let rescueTotal = 0;
+  let rescueDone = 0;
+
   const emitProgress = () => {
     if (params.signal?.aborted || !params.onProgress) return;
     const completedPhotos = Math.min(
@@ -980,6 +989,9 @@ async function scanPhotosWithAiVision(params: {
       photoHasData: [...photoHasData],
       photoFailed: [...photoFailed],
       photoTsvs: [...photoTsvs],
+      phase: activePhase,
+      rescueDone,
+      rescueTotal,
     });
   };
 
@@ -999,15 +1011,14 @@ async function scanPhotosWithAiVision(params: {
       .replace(/\s{2,}/g, ' ')
       .trim();
 
-  const computeRateLimitDelayMs = (msg: string, attempt: number): number => {
+  const computeRateLimitDelayMs = (msg: string, attempt: number, maxCapMs = 6_000): number => {
     const secMatch = msg.match(/retry in\s+(\d+(?:\.\d+)?)\s*s/i);
     if (secMatch) {
       const hintedMs = Math.ceil(parseFloat(secMatch[1]) * 1000);
-      // Wait up to 14s on short RPM pauses so the photo recovers automatically instead of failing!
-      return Math.min(14_000, Math.max(3_200, hintedMs + 400));
+      return Math.min(maxCapMs, Math.max(1_800, hintedMs + 250));
     }
-    const base = attempt === 0 ? 3_500 : attempt === 1 ? 7_000 : 10_500;
-    return base + Math.round(Math.random() * 800);
+    const base = attempt === 0 ? 2_200 : attempt === 1 ? 4_200 : 5_500;
+    return Math.min(maxCapMs, base + Math.round(Math.random() * 500));
   };
 
   let sharedDailyQuotaError = '';
@@ -1066,11 +1077,11 @@ async function scanPhotosWithAiVision(params: {
         const elapsedMs = performance.now() - attemptStartMs;
         const isTimeoutErr = /\b504\b|timeout/i.test(msg);
         const isRateLimit = /\b429\b|RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg);
-        const maxAttempts = isRateLimit ? 4 : 3;
+        const maxAttempts = isRateLimit ? 3 : 2;
         if (
           !isTransientError(msg) ||
           attempt >= maxAttempts - 1 ||
-          (imagesToSend.length === 1 && isTimeoutErr && elapsedMs > 42_000)
+          (imagesToSend.length === 1 && isTimeoutErr && elapsedMs > 24_000)
         ) {
           throw err;
         }
@@ -1205,6 +1216,11 @@ async function scanPhotosWithAiVision(params: {
     }
 
     if (rescueQueue.length > 0) {
+      activePhase = 'verifying';
+      rescueTotal = rescueQueue.length;
+      rescueDone = 0;
+      emitProgress();
+
       const token = await tokenPromise;
       const dirtyBatches = new Set<number>();
       let rescueCursor = 0;
@@ -1215,29 +1231,39 @@ async function scanPhotosWithAiVision(params: {
           const item = rescueQueue[rescueCursor++];
           const bIdx = batchIdxByUnique[item.uniqueIdx];
           const wasUnsplitBatch = unsplitBatches.has(bIdx);
+          const wasFailed = Boolean(photoFailed[item.repPhotoIdx]);
 
           try {
-            const hiResImg = await withImageDecodeSlot(() =>
-              compressPhotoForAiVision(item.repFile, {
-                skipLetterboxProbe: false,
-                maxDim: 1600,
-                jpegQuality: 0.9,
-              })
+            // Reuse existing HD compressed image when available to avoid slow mobile re-decode
+            const hasExistingCompressed = Boolean(
+              item.compressed?.data && item.compressed.data.length >= 32
             );
+            const imgToSend =
+              hasExistingCompressed && !wasFailed && !wasUnsplitBatch
+                ? { mimeType: item.compressed.mimeType, data: item.compressed.data }
+                : await withImageDecodeSlot(() =>
+                    compressPhotoForAiVision(item.repFile, {
+                      skipLetterboxProbe: false,
+                      maxDim: 1360,
+                      jpegQuality: 0.86,
+                    })
+                  ).then((r) => ({ mimeType: r.mimeType, data: r.data }));
             if (params.signal?.aborted) return;
 
             let singleRaw = '';
             let singleErr: unknown = null;
-            for (let attempt = 0; attempt < 4; attempt++) {
+            for (let attempt = 0; attempt < 2; attempt++) {
               if (sharedDailyQuotaError) throw new Error(sharedDailyQuotaError);
               try {
                 singleRaw = await callAiExtractBatch({
-                  images: [{ mimeType: hiResImg.mimeType, data: hiResImg.data }],
+                  images: [imgToSend],
                   prefixLetter: params.prefixLetter,
                   initialPrefix: params.initialPrefix,
                   authContext: params.authContext,
                   batchIndex: item.repPhotoIdx + attempt,
-                  highAccuracy: true,
+                  highAccuracy: wasFailed || wasUnsplitBatch,
+                  firstByteTimeoutMs: 18_000,
+                  idleChunkTimeoutMs: 9_000,
                   token,
                   signal: params.signal,
                   tag: `rescue_u${item.uniqueIdx}_a${attempt}`,
@@ -1253,14 +1279,11 @@ async function scanPhotosWithAiVision(params: {
                   throw err;
                 }
                 const isRateLimit = /\b429\b|RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg);
-                const maxAttempts = isRateLimit ? 4 : 3;
+                const maxAttempts = isRateLimit ? 2 : 1;
                 if (isHardAuthError(msg) || !isTransientError(msg) || attempt >= maxAttempts - 1) {
                   throw err;
                 }
-                const delayMs = isRateLimit
-                  ? computeRateLimitDelayMs(msg, attempt)
-                  : 400;
-                await new Promise((r) => setTimeout(r, delayMs));
+                await new Promise((r) => setTimeout(r, computeRateLimitDelayMs(msg, attempt, 4_000)));
               }
             }
             if (singleErr) throw singleErr;
@@ -1295,11 +1318,14 @@ async function scanPhotosWithAiVision(params: {
             applyItemResult(item, '', false, true);
             rescueErrorByUnique.set(item.uniqueIdx, `Photo #${item.repPhotoIdx + 1}: ${cleanMsg}`);
             dirtyBatches.add(bIdx);
+          } finally {
+            rescueDone++;
+            emitProgress();
           }
         }
       };
 
-      await Promise.all(Array.from({ length: Math.min(2, rescueQueue.length) }, () => rescueWorker()));
+      await Promise.all(Array.from({ length: Math.min(4, rescueQueue.length) }, () => rescueWorker()));
 
       for (const bIdx of dirtyBatches) {
         batchErrorByIdx.delete(bIdx);

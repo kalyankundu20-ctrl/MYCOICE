@@ -1979,7 +1979,9 @@ export function TicketAiScannerModal({
                 <span className="inline-flex items-center gap-1.5">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>
-                    Scanning {progress.completedPhotos}/{progress.totalPhotos} photos
+                    {progress.phase === 'verifying'
+                      ? `Verifying ${progress.rescueDone ?? 0}/${progress.rescueTotal ?? 0} photo`
+                      : `Scanning ${progress.completedPhotos}/${progress.totalPhotos} photos`}
                     {liveScanSec > 0 ? ` · ${liveScanSec}s` : ''}
                   </span>
                 </span>

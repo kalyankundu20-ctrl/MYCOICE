@@ -557,17 +557,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   }> = [
     {
       name: 'gemini-helium',
-      timeoutMs: isMulti ? 34_000 : 32_000,
-      thinkingLevel: !isMulti || highAccuracy ? 'high' : 'medium',
+      timeoutMs: isMulti ? 22_000 : 20_000,
+      thinkingLevel: highAccuracy ? 'medium' : isMulti ? 'low' : 'medium',
     },
     {
       name: 'gemini-4-hydrogen',
-      timeoutMs: isMulti ? 34_000 : 32_000,
-      thinkingLevel: !isMulti || highAccuracy ? 'high' : 'medium',
+      timeoutMs: isMulti ? 22_000 : 20_000,
+      thinkingLevel: highAccuracy ? 'medium' : isMulti ? 'low' : 'medium',
     },
     {
       name: 'gemini-3.5-flash-lite',
-      timeoutMs: isMulti ? 18_000 : 14_000,
+      timeoutMs: isMulti ? 12_000 : 10_000,
     },
   ];
 
@@ -949,8 +949,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       );
     };
 
-    // Give primary Gemini model full time to finish High/Medium thinking before hedging so we never double-burn RPM quota
-    const hedgeDelayMs = isMulti ? 16_000 : 14_000;
+    // Launch backup Gemini 4 model quickly if primary stalls so large batches never hang on 1 slow photo
+    const hedgeDelayMs = isMulti ? 7_500 : 6_500;
     hedgeTimer = setTimeout(launchSecondary, hedgeDelayMs);
 
     const primaryOutcome = await runStreamingCandidate(
