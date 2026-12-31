@@ -1,6 +1,8 @@
 import {
   Activity,
+  Check,
   IndianRupee,
+  Pencil,
   RefreshCw,
   Volume2,
   VolumeX,
@@ -24,6 +26,70 @@ const FREE_WRITE_LIMIT = 40_000;
 const BLAZE_READ_USD_PER_1M = 0.05;
 const BLAZE_WRITE_USD_PER_1M = 0.26;
 const USD_TO_INR = 85;
+const BLAZE_CREDIT_STORAGE_KEY = 'kk_blaze_credit_meta_v1';
+
+interface BlazeCreditMeta {
+  creditBalanceInr: number;
+  deductedBillInr: number;
+  monthGrossCostInr: number;
+  monthSavingsInr: number;
+  updatedAt: number;
+}
+
+const DEFAULT_BLAZE_CREDIT_META: BlazeCreditMeta = {
+  creditBalanceInr: 9500,
+  deductedBillInr: 0,
+  monthGrossCostInr: 0.61,
+  monthSavingsInr: 0.61,
+  updatedAt: 0,
+};
+
+function loadBlazeCreditMeta(): BlazeCreditMeta {
+  try {
+    const raw = window.localStorage.getItem(BLAZE_CREDIT_STORAGE_KEY);
+    if (!raw) return DEFAULT_BLAZE_CREDIT_META;
+    const parsed = JSON.parse(raw) as Partial<BlazeCreditMeta>;
+    return {
+      creditBalanceInr:
+        typeof parsed.creditBalanceInr === 'number' && Number.isFinite(parsed.creditBalanceInr)
+          ? Math.max(0, parsed.creditBalanceInr)
+          : DEFAULT_BLAZE_CREDIT_META.creditBalanceInr,
+      deductedBillInr:
+        typeof parsed.deductedBillInr === 'number' && Number.isFinite(parsed.deductedBillInr)
+          ? Math.max(0, parsed.deductedBillInr)
+          : DEFAULT_BLAZE_CREDIT_META.deductedBillInr,
+      monthGrossCostInr:
+        typeof parsed.monthGrossCostInr === 'number' && Number.isFinite(parsed.monthGrossCostInr)
+          ? Math.max(0, parsed.monthGrossCostInr)
+          : DEFAULT_BLAZE_CREDIT_META.monthGrossCostInr,
+      monthSavingsInr:
+        typeof parsed.monthSavingsInr === 'number' && Number.isFinite(parsed.monthSavingsInr)
+          ? Math.max(0, parsed.monthSavingsInr)
+          : DEFAULT_BLAZE_CREDIT_META.monthSavingsInr,
+      updatedAt:
+        typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
+          ? parsed.updatedAt
+          : 0,
+    };
+  } catch {
+    return DEFAULT_BLAZE_CREDIT_META;
+  }
+}
+
+function saveBlazeCreditMeta(meta: BlazeCreditMeta) {
+  try {
+    window.localStorage.setItem(BLAZE_CREDIT_STORAGE_KEY, JSON.stringify(meta));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function formatInr(value: number): string {
+  return value.toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
 
 interface SettingsDrawerProps {
   isOpen: boolean;
@@ -52,12 +118,20 @@ export function SettingsDrawer({
   const soundOn = state.config.soundEnabled !== false;
   const [localUsage, setLocalUsage] = useState<FirestoreDailyUsage>(() => getFirestoreDailyUsage());
   const [refreshingMeter, setRefreshingMeter] = useState(false);
+  const [creditMeta, setCreditMeta] = useState<BlazeCreditMeta>(() => loadBlazeCreditMeta());
+  const [editingCredit, setEditingCredit] = useState(false);
+  const [draftCredit, setDraftCredit] = useState('');
+  const [draftDeducted, setDraftDeducted] = useState('');
+  const [draftMonthCost, setDraftMonthCost] = useState('');
+  const [draftMonthSavings, setDraftMonthSavings] = useState('');
 
   useEffect(() => {
     if (!isOpen) return;
     // Always display pure live tracked usage (clear any legacy manual match offset)
     clearFirestoreConsoleCalibration();
     setLocalUsage(getFirestoreDailyUsage());
+    setCreditMeta(loadBlazeCreditMeta());
+    setEditingCredit(false);
     onRefreshQuotaSummary?.();
     const unsubUsage = subscribeFirestoreDailyUsage((next) => {
       setLocalUsage(next);
@@ -155,9 +229,42 @@ export function SettingsDrawer({
     AppSounds.tap();
     setRefreshingMeter(true);
     setLocalUsage(getFirestoreDailyUsage());
+    setCreditMeta(loadBlazeCreditMeta());
     onRefreshQuotaSummary?.();
     window.setTimeout(() => setRefreshingMeter(false), 450);
   };
+
+  const handleOpenCreditEdit = () => {
+    AppSounds.tap();
+    setDraftCredit(creditMeta.creditBalanceInr.toFixed(2));
+    setDraftDeducted(creditMeta.deductedBillInr.toFixed(2));
+    setDraftMonthCost(creditMeta.monthGrossCostInr.toFixed(2));
+    setDraftMonthSavings(creditMeta.monthSavingsInr.toFixed(2));
+    setEditingCredit(true);
+  };
+
+  const handleSaveCreditEdit = () => {
+    const parseNonNeg = (raw: string, fallback: number) => {
+      const cleaned = raw.replace(/[,₹\s]/g, '').trim();
+      if (!cleaned) return 0;
+      const num = Number(cleaned);
+      return Number.isFinite(num) ? Math.max(0, num) : fallback;
+    };
+    const next: BlazeCreditMeta = {
+      creditBalanceInr: parseNonNeg(draftCredit, creditMeta.creditBalanceInr),
+      deductedBillInr: parseNonNeg(draftDeducted, creditMeta.deductedBillInr),
+      monthGrossCostInr: parseNonNeg(draftMonthCost, creditMeta.monthGrossCostInr),
+      monthSavingsInr: parseNonNeg(draftMonthSavings, creditMeta.monthSavingsInr),
+      updatedAt: Date.now(),
+    };
+    saveBlazeCreditMeta(next);
+    setCreditMeta(next);
+    setEditingCredit(false);
+    AppSounds.success();
+  };
+
+  const totalDeductedBillInr = Math.max(0, creditMeta.deductedBillInr) + quotaStats.netCostInr;
+  const remainingCreditInr = creditMeta.creditBalanceInr - totalDeductedBillInr;
 
   if (!isOpen) return null;
 
@@ -373,51 +480,187 @@ export function SettingsDrawer({
             </div>
 
             <div className="rounded-2xl border border-slate-200/90 dark:border-slate-700/70 bg-slate-50/75 dark:bg-slate-900/60 p-3 space-y-3">
-              {/* Blaze Plan Billing Box (Gross Cost vs Free Savings vs Net Payable — estimated from tracked app usage) */}
-              <div className="rounded-xl bg-[#0B1E47] text-white p-3 space-y-2">
+              {/* Blaze Plan Billing Box (Credit Balance, Total Bill Deducted, Month Cost/Savings & Today's Est. Usage) */}
+              <div className="rounded-xl bg-[#0B1E47] text-white p-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <IndianRupee className="w-3.5 h-3.5 text-emerald-300" />
-                    <span className="text-[11px] font-bold tracking-wide text-slate-200">
-                      Blaze Plan · Aaj ka Est. Bill
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <IndianRupee className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    <span className="text-[11px] font-bold tracking-wide text-slate-200 truncate">
+                      Blaze Plan · Credit &amp; Bill
                     </span>
                   </div>
-                  <span
-                    className={`text-base font-extrabold font-mono-tabular ${
-                      quotaStats.netCostInr > 0 ? 'text-amber-300' : 'text-emerald-300'
-                    }`}
+                  <button
+                    type="button"
+                    onClick={editingCredit ? () => setEditingCredit(false) : handleOpenCreditEdit}
+                    aria-label={editingCredit ? 'Cancel credit edit' : 'Edit credit balance'}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/15 border border-white/15 text-[10px] font-bold text-sky-100 cursor-pointer transition-colors shrink-0"
                   >
-                    ₹{quotaStats.netCostInr.toFixed(2)}
-                  </span>
+                    {editingCredit ? (
+                      <>
+                        <X className="w-3 h-3" />
+                        <span>Close</span>
+                      </>
+                    ) : (
+                      <>
+                        <Pencil className="w-3 h-3" />
+                        <span>Edit</span>
+                      </>
+                    )}
+                  </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 rounded-lg bg-white/8 px-2.5 py-1.5 text-[10.5px]">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-slate-300">Usage Cost</span>
-                    <span className="font-mono-tabular font-bold text-white">
-                      ₹{quotaStats.grossCostInr.toFixed(2)}
-                    </span>
+                {editingCredit ? (
+                  <div className="space-y-2 rounded-lg bg-white/8 p-2.5 border border-white/10">
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="block space-y-1">
+                        <span className="text-[10px] font-semibold text-slate-300">
+                          Credit Balance (₹)
+                        </span>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="0.01"
+                          min="0"
+                          value={draftCredit}
+                          onChange={(e) => setDraftCredit(e.target.value)}
+                          className="w-full px-2 py-1.5 rounded-md bg-[#071535] border border-white/20 text-xs font-mono-tabular font-bold text-white focus:outline-none focus:ring-1 focus:ring-sky-400"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-[10px] font-semibold text-slate-300">
+                          Total Bill Minus (₹)
+                        </span>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="0.01"
+                          min="0"
+                          value={draftDeducted}
+                          onChange={(e) => setDraftDeducted(e.target.value)}
+                          className="w-full px-2 py-1.5 rounded-md bg-[#071535] border border-white/20 text-xs font-mono-tabular font-bold text-amber-200 focus:outline-none focus:ring-1 focus:ring-sky-400"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-[10px] font-semibold text-slate-300">
+                          Month Cost (₹)
+                        </span>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="0.01"
+                          min="0"
+                          value={draftMonthCost}
+                          onChange={(e) => setDraftMonthCost(e.target.value)}
+                          className="w-full px-2 py-1.5 rounded-md bg-[#071535] border border-white/20 text-xs font-mono-tabular font-bold text-white focus:outline-none focus:ring-1 focus:ring-sky-400"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-[10px] font-semibold text-slate-300">
+                          Month Savings (₹)
+                        </span>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="0.01"
+                          min="0"
+                          value={draftMonthSavings}
+                          onChange={(e) => setDraftMonthSavings(e.target.value)}
+                          className="w-full px-2 py-1.5 rounded-md bg-[#071535] border border-white/20 text-xs font-mono-tabular font-bold text-emerald-300 focus:outline-none focus:ring-1 focus:ring-sky-400"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingCredit(false)}
+                        className="px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/15 text-[10.5px] font-semibold text-slate-200 cursor-pointer transition-colors"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveCreditEdit}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 text-[10.5px] font-bold text-slate-950 cursor-pointer transition-colors"
+                      >
+                        <Check className="w-3 h-3" />
+                        <span>Save</span>
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-slate-300">Free Savings</span>
-                    <span className="font-mono-tabular font-bold text-emerald-300">
-                      -₹{quotaStats.freeSavingsInr.toFixed(2)}
-                    </span>
-                  </div>
-                </div>
+                ) : (
+                  <>
+                    <div className="flex items-end justify-between gap-3 pt-0.5">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+                          Remaining Credit
+                        </div>
+                        <div
+                          className={`text-xl leading-tight font-extrabold font-mono-tabular ${
+                            remainingCreditInr < 0 ? 'text-rose-300' : 'text-emerald-300'
+                          }`}
+                        >
+                          {remainingCreditInr < 0 ? '-' : ''}₹{formatInr(Math.abs(remainingCreditInr))}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+                          Total Bill (-)
+                        </div>
+                        <div
+                          className={`text-sm font-extrabold font-mono-tabular ${
+                            totalDeductedBillInr > 0 ? 'text-amber-300' : 'text-slate-100'
+                          }`}
+                        >
+                          -₹{formatInr(totalDeductedBillInr)}
+                        </div>
+                      </div>
+                    </div>
 
-                <div className="flex items-center justify-between text-[10.5px] text-slate-300 font-medium">
-                  <span>
-                    {quotaStats.netCostInr > 0
-                      ? `Paid: R ₹${quotaStats.netReadCostInr.toFixed(2)} + W ₹${quotaStats.netWriteCostInr.toFixed(2)} ($${quotaStats.netCostUsd.toFixed(4)})`
-                      : 'Free Tier Savings se net bill ₹0.00 hai'}
+                    <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-white/8 px-2.5 py-2 text-[10.5px]">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-slate-300">Credit Balance</span>
+                        <span className="font-mono-tabular font-bold text-white">
+                          ₹{formatInr(creditMeta.creditBalanceInr)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-slate-300">Bill Minus</span>
+                        <span
+                          className={`font-mono-tabular font-bold ${
+                            totalDeductedBillInr > 0 ? 'text-amber-300' : 'text-emerald-300'
+                          }`}
+                        >
+                          -₹{formatInr(totalDeductedBillInr)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-slate-300">Month Cost</span>
+                        <span className="font-mono-tabular font-bold text-white">
+                          ₹{formatInr(creditMeta.monthGrossCostInr)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-slate-300">Free Savings</span>
+                        <span className="font-mono-tabular font-bold text-emerald-300">
+                          -₹{formatInr(creditMeta.monthSavingsInr)}
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-300 font-medium pt-0.5 border-t border-white/10">
+                  <span className="truncate">
+                    Aaj Est: ₹{quotaStats.grossCostInr.toFixed(2)} · Saved -₹
+                    {quotaStats.freeSavingsInr.toFixed(2)} · Net ₹{quotaStats.netCostInr.toFixed(2)}
                   </span>
-                  <span className="font-mono-tabular font-bold text-sky-200">
+                  <span className="font-mono-tabular font-bold text-sky-200 shrink-0">
                     ~₹{Math.round(quotaStats.projectedMonthlyInr)}/mo
                   </span>
                 </div>
-                <p className="text-[10px] text-slate-400 leading-tight pt-0.5">
-                  Est. rate: $0.05/1M reads · $0.26/1M writes (exact bill Firebase Console me dekhein)
+                <p className="text-[10px] text-slate-400 leading-tight">
+                  Credit &amp; Total Bill Google Cloud Console ka manual reference hai (live
+                  auto-sync unavailable). Recharge ya bill update hone par Edit se badlein.
                 </p>
               </div>
 
