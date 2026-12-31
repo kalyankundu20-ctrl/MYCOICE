@@ -1314,7 +1314,12 @@ export function extractTicketsToTsv(
             currentPrefix = nextPref;
             hasActiveTopHeader = false;
           }
-        } else if (hasLetterOrToken && trailingBareRowIndices.length > 0 && !nextIsTicketLine) {
+        } else if (
+          hasLetterOrToken &&
+          trailingBareRowIndices.length > 0 &&
+          !nextIsTicketLine &&
+          !(blockRowCount >= 2 && blockQtySum === mVal && !standalonePrefix[1])
+        ) {
           // Pattern: earlier prefixed block, then bare "12000", then trailing explicit "M5" with no ticket rows below it
           for (const idx of trailingBareRowIndices) {
             const oldRow = rows[idx];
