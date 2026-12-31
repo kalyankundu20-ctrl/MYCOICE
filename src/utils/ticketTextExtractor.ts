@@ -1034,28 +1034,45 @@ function parseSingleSegment(
     };
   }
 
-  // Case 2: Two trailing numbers: "- 19 - 50", "-455=10", "=89=25", "/83=20", "- 93 - 10", "- 809 5", "- 884 10"
+  // Case 2: Two trailing numbers: "- 19 - 50", "-455=10", "=89=25", "/83=20", "- 93 - 10", "- 809 5", "- 884 10", "-49Z50"
   // First is exact range suffix; second is written total Qty (ticket_count × prefix) — NEVER raw Item prefix!
-  const twoTrailing = afterStart.match(/^[-/_+=*\s]+(\d{1,5})(?:\s*[=\-/*×]\s*|\s+)(\d{1,5})\b/);
+  const twoTrailing = afterStart.match(/^[-/_+=*\s]+(\d{1,5})(?:\s*([=\-/*×Zz~])\s*|\s+)(\d{1,5})\b/);
   if (twoTrailing) {
     const rawRange = twoTrailing[1];
+    const midSep = twoTrailing[2] || '';
     const normRange = normalizeRangeSuffix(start5, rawRange);
-    if (!segHasLeadingPrefix && !hasFrontPrefixInBlock && normRange) {
-      const ticketCount = getRangeTicketCount(start5, normRange);
-      const totalQty = parseInt(twoTrailing[2], 10);
-      if (ticketCount >= 2 && Number.isFinite(totalQty) && totalQty > 0 && totalQty % ticketCount === 0) {
-        const inferredMult = totalQty / ticketCount;
-        if (VALID_MULTIPLIERS.has(inferredMult)) {
-          segPrefix = `${prefixLetter}${inferredMult}`;
-          segMult = inferredMult;
+    const totalQty = parseInt(twoTrailing[3], 10);
+    const ticketCount = normRange ? getRangeTicketCount(start5, normRange) : 0;
+    const isFuzzyEqSep = midSep === 'z' || midSep === 'Z' || midSep === '~';
+    const fuzzyEqQtyValid =
+      !isFuzzyEqSep ||
+      (ticketCount >= 2 &&
+        Number.isFinite(totalQty) &&
+        totalQty > 0 &&
+        (totalQty % ticketCount === 0 && VALID_MULTIPLIERS.has(totalQty / ticketCount)));
+    if (normRange && fuzzyEqQtyValid) {
+      if (!segHasLeadingPrefix && !hasFrontPrefixInBlock) {
+        if (ticketCount >= 2 && Number.isFinite(totalQty) && totalQty > 0 && totalQty % ticketCount === 0) {
+          const inferredMult = totalQty / ticketCount;
+          if (VALID_MULTIPLIERS.has(inferredMult)) {
+            segPrefix = `${prefixLetter}${inferredMult}`;
+            segMult = inferredMult;
+          }
         }
       }
+      return {
+        row: { prefix: segPrefix, number: start5, range: normRange },
+        hadFrontPrefix: segHasLeadingPrefix,
+        hadTrailingItem: segHadTrailingItem,
+      };
     }
-    return {
-      row: { prefix: segPrefix, number: start5, range: normRange },
-      hadFrontPrefix: segHasLeadingPrefix,
-      hadTrailingItem: segHadTrailingItem,
-    };
+    if (!isFuzzyEqSep) {
+      return {
+        row: { prefix: segPrefix, number: start5, range: normRange },
+        hadFrontPrefix: segHasLeadingPrefix,
+        hadTrailingItem: segHadTrailingItem,
+      };
+    }
   }
 
   // Case 3: Trailing "=N" or "*N" on a single ticket (no range):
