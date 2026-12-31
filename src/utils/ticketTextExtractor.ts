@@ -982,9 +982,11 @@ function parseSingleSegment(
   const start5 = startMatch[1];
   let afterStart = s.slice(startMatch.index + 5).trimEnd();
 
-  // Trailing letter-prefixed multiplier: "12000 M5", "12000/09 m5", "12000-M10", "12000=E15", "12000 5m", "12000/09 m5=50"
+  // Trailing letter-prefixed or sem/same multiplier:
+  // "12000 M5", "12000/09 m5", "12000-M10", "12000=E15", "12000 5m", "12000/09 m5=50",
+  // "37091.5sem", "37091.10 same", "37091-5sm", "37091 5 sem", "37091.5s", "37091-95.5sem"
   const trailingLetterMult = afterStart.match(
-    /(?:^|[\s=\-/,:*])(?:([MDEmde])\s*[-:(/*]?\s*(\d{1,3})|(\d{1,3})\s*([MDEmde]))(?:\s*[=/*×]\s*\d{1,4})?\s*$/
+    /(?:^|[\s.=\-/,:*_])(?:([MDEmde])\s*[-:(/*]?\s*(\d{1,3})|(\d{1,3})\s*(?:same|sem|sm|s\b|[MDEmde]\b))(?:\s*[=/*×]\s*\d{1,4})?\s*[.!?,;]*\s*$/i
   );
   if (trailingLetterMult) {
     const rawMult = trailingLetterMult[2] || trailingLetterMult[3];
@@ -1105,16 +1107,23 @@ function parseSingleSegment(
     };
   }
 
-  // Case 5: Single trailing "-N", "_N", "+N", or " N" (up to 7 digits to catch glued "04=50" -> "04250"):
-  // - If it's NOT a range (isLikelyQuantityNotRange) AND no front item exists in block: 5/10/15/20 is Item (never >20 qty).
-  // - If front item exists in block: keep autofilled front item.
-  const dashOrSpaceMatch = afterStart.match(/^([-_+\s]+)(\d{1,7})\b/);
+  // Case 5: Single trailing "-N", "_N", "+N", ".N", or " N" (up to 7 digits to catch glued "04=50" -> "04250"):
+  // - If it's NOT a range (isLikelyQuantityNotRange) AND no front item exists in block (or explicit dot separator ".5"/".10"):
+  //   5/10/15/20 is Item (never >20 qty).
+  // - If front item exists in block (without dot): keep autofilled front item.
+  const dashOrSpaceMatch = afterStart.match(/^([-_+.\s]+)(\d{1,7})\b/);
   if (dashOrSpaceMatch) {
-    const sep = dashOrSpaceMatch[1].includes('-') ? '-' : ' ';
+    const rawSep = dashOrSpaceMatch[1];
+    const isDotSep = rawSep.includes('.') && !rawSep.includes('-');
+    const sep = rawSep.includes('-') || isDotSep ? '-' : ' ';
     const candidate = dashOrSpaceMatch[2];
     const candVal = parseInt(candidate, 10);
     if (isLikelyQuantityNotRange(start5, candidate, segMult, sep)) {
-      if (allowTrailingBareItem && VALID_MULTIPLIERS.has(candVal) && !candidate.startsWith('0')) {
+      if (
+        (allowTrailingBareItem || (isDotSep && !segHasLeadingPrefix)) &&
+        VALID_MULTIPLIERS.has(candVal) &&
+        !candidate.startsWith('0')
+      ) {
         segPrefix = `${prefixLetter}${candVal}`;
         segHadTrailingItem = true;
       }
