@@ -41,7 +41,11 @@ const STANDARD_QTY_TOKENS = new Set([5, 10, 15, 20, 25, 30, 40, 50, 100]);
  *   ('13490', '13505') -> '505'
  * If rawEnd is already a short suffix (2-4 digits like '89', '09', '455'), preserve it as-is.
  */
-export function normalizeRangeSuffix(start5: string, rawEnd: string): string {
+export function normalizeRangeSuffix(
+  start5: string,
+  rawEnd: string,
+  allowLargeMultipleOf5 = false
+): string {
   const cleanEnd = rawEnd.replace(/\D/g, '');
   if (!cleanEnd || !/^\d{5}$/.test(start5)) return '';
 
@@ -75,6 +79,7 @@ export function normalizeRangeSuffix(start5: string, rawEnd: string): string {
     if (endInt > startInt && endInt - startInt <= 999) {
       // Reject slip grand totals accidentally read into Col3 (e.g. "5=22010 = 135" -> delta 125, %5===0)
       if (
+        !allowLargeMultipleOf5 &&
         cleanEnd.length === 3 &&
         !cleanEnd.startsWith('0') &&
         parseInt(cleanEnd, 10) % 5 === 0 &&
@@ -773,6 +778,18 @@ function parseTicketLine(
           c1 = c1.slice(multStr.length);
         }
       }
+      const c3 = cols.length >= 4 ? (cols[3] || '').replace(/\D/g, '') : '';
+      const rescueRangeWithCol4Qty = (start5: string, rawRange: string, effectiveMult: number): string => {
+        if (!rawRange || !c3) return '';
+        const qty4 = parseInt(c3, 10);
+        if (!Number.isFinite(qty4) || qty4 <= 0 || qty4 % 5 !== 0) return '';
+        const candLarge = normalizeRangeSuffix(start5, rawRange, true);
+        if (!candLarge) return '';
+        const cnt = getRangeTicketCount(start5, candLarge);
+        if (cnt >= 2 && cnt * effectiveMult === qty4) return candLarge;
+        return '';
+      };
+
       if (pMatch && /^\d{5}$/.test(c1)) {
         const mult = parseInt(pMatch[1], 10);
         const normPrefix = VALID_MULTIPLIERS.has(mult) ? `${prefixLetter}${mult}` : currentPrefix;
@@ -781,6 +798,9 @@ function parseTicketLine(
           c2 && !isLikelyQuantityNotRange(c1, c2, effectiveMult, '-')
             ? normalizeRangeSuffix(c1, c2)
             : '';
+        if (!normRange && c2 && c3) {
+          normRange = rescueRangeWithCol4Qty(c1, c2, effectiveMult);
+        }
         if (!normRange && c2.length >= 4) {
           normRange = recoverGluedRangeToken(c1, c2, normPrefix);
         }
@@ -799,6 +819,9 @@ function parseTicketLine(
           c2 && !isLikelyQuantityNotRange(c1, c2, effectiveMult, '-')
             ? normalizeRangeSuffix(c1, c2)
             : '';
+        if (!normRange && c2 && c3) {
+          normRange = rescueRangeWithCol4Qty(c1, c2, effectiveMult);
+        }
         if (!normRange && c2.length >= 4) {
           normRange = recoverGluedRangeToken(c1, c2, currentPrefix);
         }
@@ -1130,9 +1153,23 @@ function parseSingleSegment(
   if (twoTrailing) {
     const rawRange = twoTrailing[1];
     const midSep = twoTrailing[2] || '';
-    const normRange = normalizeRangeSuffix(start5, rawRange);
     const totalQty = parseInt(twoTrailing[3], 10);
-    const ticketCount = normRange ? getRangeTicketCount(start5, normRange) : 0;
+    let normRange = normalizeRangeSuffix(start5, rawRange);
+    let ticketCount = normRange ? getRangeTicketCount(start5, normRange) : 0;
+    if (!normRange && Number.isFinite(totalQty) && totalQty > 0) {
+      const candLarge = normalizeRangeSuffix(start5, rawRange, true);
+      if (candLarge) {
+        const candCount = getRangeTicketCount(start5, candLarge);
+        if (
+          candCount >= 2 &&
+          (totalQty === candCount * segMult ||
+            (totalQty % candCount === 0 && VALID_MULTIPLIERS.has(totalQty / candCount)))
+        ) {
+          normRange = candLarge;
+          ticketCount = candCount;
+        }
+      }
+    }
     const isFuzzyEqSep = midSep === 'z' || midSep === 'Z' || midSep === '~';
     const fuzzyEqQtyValid =
       !isFuzzyEqSep ||

@@ -1296,7 +1296,7 @@ async function scanPhotosWithAiVision(params: {
             prevWrittenTotal !== null &&
             prevExtractedQty !== prevWrittenTotal;
           const verifyHint = isTotalMismatch
-            ? `Previous read summed to qty ${prevExtractedQty}, but the slip shows total ${prevWrittenTotal} (diff: ${prevWrittenTotal! - prevExtractedQty >= 0 ? '+' : ''}${prevWrittenTotal! - prevExtractedQty}). Rotate sideways slips mentally upright, check any top-left vertical margin prefix (e.g. "5|" or "5/" spanning rows below!), re-read EVERY line from very top edge to bottom (including repeating-digit tickets like 11111/00000 and the row directly above any horizontal divider!), and remember trailing "-10"/"-20"/"=20" on a range row (e.g. 61917-18-10, 77887-88-10) is TOTAL QTY (tickets × prefix), NEVER the prefix! Still SKIP genuinely crossed-out 5-digit rows.`
+            ? `Previous read summed to qty ${prevExtractedQty}, but the slip shows total ${prevWrittenTotal} (diff: ${prevWrittenTotal! - prevExtractedQty >= 0 ? '+' : ''}${prevWrittenTotal! - prevExtractedQty}). Rotate sideways slips mentally upright, check any top-left vertical margin prefix (e.g. "5|" or "5/" spanning rows below!), re-read EVERY line from very top edge to bottom (including repeating-digit tickets like 11111/00000 and the row directly above any horizontal divider!), keep ALL 3 digits of 3-digit range suffixes (e.g. 31100-120-105 -> 120, NEVER drop or shorten 120 to 20!), and remember trailing "-10"/"-20"/"=20" on a range row (e.g. 61917-18-10, 77887-88-10) is TOTAL QTY (tickets × prefix), NEVER the prefix! Still SKIP genuinely crossed-out 5-digit rows.`
             : undefined;
 
           try {
