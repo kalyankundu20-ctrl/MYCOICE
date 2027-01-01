@@ -817,22 +817,10 @@ export function getSellerPrizeRates(rankStr: string, sellerName: string): {
 export function computeSellerSvc(
   rankStr: string,
   sellerName: string,
-  itemMultiplier: number,
-  alreadyUsedForNumber = 0
+  itemMultiplier: number
 ): number {
   const rates = getSellerPrizeRates(rankStr, sellerName);
   if (rates.svc === 0 || itemMultiplier <= 0) return 0;
-
-  const compactName = String(sellerName || '')
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '');
-
-  if (compactName === 'TAPAN') {
-    const remainingCap = Math.max(0, 10 - Math.max(0, alreadyUsedForNumber));
-    const svcQty = Math.min(itemMultiplier, remainingCap);
-    return svcQty > 0 ? round2(rates.svc * svcQty) : 0;
-  }
 
   return round2(rates.svc * itemMultiplier);
 }
@@ -896,25 +884,6 @@ export function generatePrizeAndLimitData(
     const sessionSellerOrder: string[] = [];
     const sessionSellerMap = new Map<string, PrizeListRow[]>();
     const excludedNameCache = new Map<string, boolean>();
-    // Track TAPAN & RIJU cumulative SVC-eligible items per seller + winning number within this session (capped at 10 each)
-    const cappedSvcUsedBySellerNumber = new Map<string, number>();
-
-    const computeRowSvc = (
-      rankStr: string,
-      sellerName: string,
-      cappedSellerKey: string | null,
-      numStr: string,
-      itemVal: number
-    ): number => {
-      if (!cappedSellerKey) {
-        return computeSellerSvc(rankStr, sellerName, itemVal);
-      }
-      const capKey = `${cappedSellerKey}::${numStr}`;
-      const alreadyUsed = cappedSvcUsedBySellerNumber.get(capKey) || 0;
-      const svc = computeSellerSvc(rankStr, sellerName, itemVal, alreadyUsed);
-      cappedSvcUsedBySellerNumber.set(capKey, alreadyUsed + itemVal);
-      return svc;
-    };
 
     const pushSessionPrizeRow = (prizeRow: PrizeListRow) => {
       const sellerKey = prizeRow.name.trim().toUpperCase() || 'UNKNOWN';
@@ -946,11 +915,6 @@ export function generatePrizeAndLimitData(
       }
       if (skipName) continue;
 
-      const compactSeller = rawResolved
-        .trim()
-        .toUpperCase()
-        .replace(/[^A-Z0-9]/g, '');
-      const cappedSellerKey = compactSeller === 'TAPAN' ? compactSeller : null;
       const itemUpper = row.item.trim().toUpperCase();
       const itemVal = row.itemMultiplier;
       const startInt = row.startNumInt;
@@ -963,7 +927,7 @@ export function generatePrizeAndLimitData(
           const rates = getSellerPrizeRates(winObj.rank, rawResolved);
           const prize = round2(rates.prize * itemVal);
           const vc = round2(rates.vc * itemVal);
-          const svc = computeRowSvc(winObj.rank, rawResolved, cappedSellerKey, numStr, itemVal);
+          const svc = computeSellerSvc(winObj.rank, rawResolved, itemVal);
           pushSessionPrizeRow({
             id: `${sessionId}-${row.id}-${numStr}-${winObj.rank}`,
             time: sessionId,
@@ -991,7 +955,7 @@ export function generatePrizeAndLimitData(
               const rates = getSellerPrizeRates(winObj.rank, rawResolved);
               const prize = round2(rates.prize * itemVal);
               const vc = round2(rates.vc * itemVal);
-              const svc = computeRowSvc(winObj.rank, rawResolved, cappedSellerKey, numStr, itemVal);
+              const svc = computeSellerSvc(winObj.rank, rawResolved, itemVal);
               pushSessionPrizeRow({
                 id: `${sessionId}-${row.id}-${numStr}-${winObj.rank}`,
                 time: sessionId,
@@ -1018,7 +982,7 @@ export function generatePrizeAndLimitData(
                 const rates = getSellerPrizeRates(winObj.rank, rawResolved);
                 const prize = round2(rates.prize * itemVal);
                 const vc = round2(rates.vc * itemVal);
-                const svc = computeRowSvc(winObj.rank, rawResolved, cappedSellerKey, numStr, itemVal);
+                const svc = computeSellerSvc(winObj.rank, rawResolved, itemVal);
                 pushSessionPrizeRow({
                   id: `${sessionId}-${row.id}-${numStr}-${winObj.rank}`,
                   time: sessionId,
