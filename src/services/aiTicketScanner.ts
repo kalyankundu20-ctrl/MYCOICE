@@ -10,7 +10,7 @@ import {
 
 function extractWrittenTotal(rawSection: string): number | null {
   if (!rawSection) return null;
-  const re = /(?:^|\n)[ \t]*(?:\*\*)?(?:SLIP_TOTAL|TOTAL)[ \t]*[:=][ \t]*(\d{2,4})(?:\*\*)?[ \t]*(?=$|\n)/gi;
+  const re = /(?:^|\n)[ \t]*(?:\*\*)?(?:SLIP_TOTAL|TOTAL)[ \t]*(?:[:=\-][ \t]*|[ \t]+)(\d{2,4})(?:\*\*)?[ \t]*(?=$|\n)/gi;
   const found: number[] = [];
   let m: RegExpExecArray | null;
   while ((m = re.exec(rawSection)) !== null) {
@@ -794,7 +794,9 @@ async function scanPhotosWithAiVision(params: {
     params.signal,
     totalPhotos > 20
       ? { maxDim: 1200, jpegQuality: 0.82 }
-      : { maxDim: 1360, jpegQuality: 0.86 }
+      : totalPhotos <= 3
+        ? { maxDim: 1500, jpegQuality: 0.88 }
+        : { maxDim: 1360, jpegQuality: 0.86 }
   );
   if (params.signal?.aborted) {
     return {
@@ -1294,7 +1296,7 @@ async function scanPhotosWithAiVision(params: {
             prevWrittenTotal !== null &&
             prevExtractedQty !== prevWrittenTotal;
           const verifyHint = isTotalMismatch
-            ? `Previous read summed to qty ${prevExtractedQty}, but the slip shows total ${prevWrittenTotal} (diff: ${prevWrittenTotal! - prevExtractedQty >= 0 ? '+' : ''}${prevWrittenTotal! - prevExtractedQty}). Rotate sideways slips mentally upright, re-read EVERY line from very top edge to bottom (including the row directly above any horizontal total divider line!), and re-check EVERY row's left prefix (5 vs 10 vs 15 vs 20) — never blindly copy -5- onto a -10- row. Still SKIP genuinely crossed-out 5-digit rows.`
+            ? `Previous read summed to qty ${prevExtractedQty}, but the slip shows total ${prevWrittenTotal} (diff: ${prevWrittenTotal! - prevExtractedQty >= 0 ? '+' : ''}${prevWrittenTotal! - prevExtractedQty}). Rotate sideways slips mentally upright, check any top-left vertical margin prefix (e.g. "5|" or "5/" spanning rows below!), re-read EVERY line from very top edge to bottom (including repeating-digit tickets like 11111/00000 and the row directly above any horizontal divider!), and remember trailing "-10"/"-20"/"=20" on a range row (e.g. 61917-18-10, 77887-88-10) is TOTAL QTY (tickets × prefix), NEVER the prefix! Still SKIP genuinely crossed-out 5-digit rows.`
             : undefined;
 
           try {
