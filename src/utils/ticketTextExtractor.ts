@@ -101,7 +101,7 @@ export function normalizeRangeSuffix(start5: string, rawEnd: string): string {
  * Exact ticket count for a normalized 5-digit start & 1-5 digit range suffix (inclusive).
  * Example: ('58870', '8879') -> 10, ('12340', '3') -> 4, ('12345', '3') -> 9, ('13495', '05') -> 11.
  */
-function getRangeTicketCount(start5: string, normRange: string): number {
+export function getRangeTicketCount(start5: string, normRange: string): number {
   const cleanEnd = normRange.replace(/\D/g, '');
   if (!/^\d{5}$/.test(start5) || cleanEnd.length < 1 || cleanEnd.length > 5) return 1;
   const startInt = parseInt(start5, 10);
@@ -128,6 +128,15 @@ function getRangeTicketCount(start5: string, normRange: string): number {
     }
   }
   return 1;
+}
+
+/**
+ * Total quantity (ticket_count × multiplier) for a single extracted 3-column row.
+ */
+export function getTicketRowQty(row: ExtractedTicketRow): number {
+  const mult = parseInt((row.prefix || '').replace(/\D/g, ''), 10) || 5;
+  const tickets = row.range ? getRangeTicketCount(row.number, row.range) : 1;
+  return tickets * mult;
 }
 
 /**
@@ -669,6 +678,36 @@ function parseTicketLine(
     if (cols.length >= 4 && /^(1PM|6PM|8PM)$/i.test(cols[0])) {
       cols = cols.slice(1);
     }
+    // 4-column tab-merged double ticket rows: "D5\t23391\tD5\t20133"
+    if (cols.length >= 4) {
+      const a0 = cols[0].replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      const a1 = cols[1].replace(/\D/g, '');
+      const a2 = cols[2].replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      const a3 = cols[3].replace(/\D/g, '');
+      const m0 = a0.match(/^[A-Z]*(\d{1,3})$/);
+      const m2 = a2.match(/^[A-Z]*(\d{1,3})$/);
+      if (m0 && /^\d{5}$/.test(a1) && m2 && /^\d{5}$/.test(a3)) {
+        const mult0 = parseInt(m0[1], 10);
+        const mult2 = parseInt(m2[1], 10);
+        if (VALID_MULTIPLIERS.has(mult0) && VALID_MULTIPLIERS.has(mult2)) {
+          const p0 = `${prefixLetter}${mult0}`;
+          const p2 = `${prefixLetter}${mult2}`;
+          return {
+            rows: attachSeller(
+              [
+                { prefix: p0, number: a1, range: '' },
+                { prefix: p2, number: a3, range: '' },
+              ],
+              currentSeller
+            ),
+            nextPrefix: p2,
+            hadExplicitPrefix: true,
+            hadFrontPrefix: true,
+            detectedSeller: '',
+          };
+        }
+      }
+    }
     // 4-column copied sheet row or 3-col seller row: "SONU\tM5\t39960\t65" or "SUJOY\t10\t96281" or "\tM5\t39960\t"
     if (cols.length >= 3) {
       const col0Upper = cols[0].replace(/^↳\s*/, '').trim().toUpperCase();
@@ -866,6 +905,57 @@ function parseTicketLine(
       nextPrefix: activePrefix,
       hadExplicitPrefix: anyFrontOnLine || multiRows.some((r) => r.prefix !== currentPrefix),
       hadFrontPrefix: anyFrontOnLine,
+      detectedSeller: inlineSeller || waKnownSender || '',
+    };
+  }
+
+  // Split whitespace-merged independent 5-digit rows on a single line (e.g. "D⑤ 23391 D⑤ 20133" or "23391 20133")
+  // without breaking genuine 5-digit ranges ("13400 to 13409", "13400-13409", "13400 13409").
+  const wsPrefixedParts = rest
+    .split(/\s+(?=(?:[MDEmde]\s*[-:(/*]?\s*\d{1,3}|\(\d{1,3}\)|\d{1,3}\s*[=):/*])\s*\d{5}\b)/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (wsPrefixedParts.length > 1 && wsPrefixedParts.every((p) => /\d{5}/.test(p))) {
+    const multiRows: ExtractedTicketRow[] = [];
+    let anyFrontOnLine = hasExplicitLeadingPrefix;
+    for (const part of wsPrefixedParts) {
+      const sub = parseSingleSegment(
+        part,
+        prefixLetter,
+        activePrefix,
+        activeMult,
+        hasExplicitLeadingPrefix,
+        hasFrontPrefixInBlock || anyFrontOnLine
+      );
+      if (sub) {
+        activePrefix = sub.row.prefix;
+        if (sub.hadFrontPrefix) anyFrontOnLine = true;
+        multiRows.push(sub.row);
+      }
+    }
+    if (multiRows.length > 1) {
+      return {
+        rows: attachSeller(multiRows, effectiveSeller),
+        nextPrefix: activePrefix,
+        hadExplicitPrefix: anyFrontOnLine || multiRows.some((r) => r.prefix !== currentPrefix),
+        hadFrontPrefix: anyFrontOnLine,
+        detectedSeller: inlineSeller || waKnownSender || '',
+      };
+    }
+  }
+  const bareFivePair = rest.match(/^(\d{5})\s+(\d{5})$/);
+  if (bareFivePair && !normalizeRangeSuffix(bareFivePair[1], bareFivePair[2])) {
+    return {
+      rows: attachSeller(
+        [
+          { prefix: activePrefix, number: bareFivePair[1], range: '' },
+          { prefix: activePrefix, number: bareFivePair[2], range: '' },
+        ],
+        effectiveSeller
+      ),
+      nextPrefix: activePrefix,
+      hadExplicitPrefix: hasExplicitLeadingPrefix,
+      hadFrontPrefix: hasExplicitLeadingPrefix,
       detectedSeller: inlineSeller || waKnownSender || '',
     };
   }

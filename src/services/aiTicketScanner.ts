@@ -3,9 +3,33 @@ import { auth } from '../firebase';
 import {
   extractTicketsToTsv,
   fixOcrDigitGlitches,
+  getTicketRowQty,
   type ExtractedTicketRow,
   type TicketPrefixLetter,
 } from '../utils/ticketTextExtractor';
+
+function extractWrittenTotal(rawSection: string): number | null {
+  if (!rawSection) return null;
+  const re = /(?:^|\n)[ \t]*(?:\*\*)?(?:SLIP_TOTAL|TOTAL)[ \t]*[:=][ \t]*(\d{2,4})(?:\*\*)?[ \t]*(?=$|\n)/gi;
+  const found: number[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(rawSection)) !== null) {
+    const val = parseInt(m[1], 10);
+    if (Number.isFinite(val) && val >= 10 && val <= 2000 && val % 5 === 0) {
+      found.push(val);
+    }
+  }
+  // Only enforce single-slip totals; skip multi-sub-total collages to avoid false rescues.
+  return found.length === 1 ? found[0] : null;
+}
+
+function computeRowsTotalQty(rows: ExtractedTicketRow[]): number {
+  let sum = 0;
+  for (const r of rows) {
+    sum += getTicketRowQty(r);
+  }
+  return sum;
+}
 
 export interface AiScannerAuthContext {
   agencyId: string;
@@ -503,6 +527,7 @@ async function callAiExtractBatch(params: {
   authContext: AiScannerAuthContext;
   batchIndex?: number;
   highAccuracy?: boolean;
+  verifyHint?: string;
   token?: string;
   signal?: AbortSignal;
   tag?: string;
@@ -551,6 +576,7 @@ async function callAiExtractBatch(params: {
         initialPrefix: params.initialPrefix,
         batchIndex: typeof params.batchIndex === 'number' ? params.batchIndex : 0,
         highAccuracy: Boolean(params.highAccuracy),
+        ...(params.verifyHint ? { verifyHint: params.verifyHint.slice(0, 400) } : {}),
         images: params.images,
       }),
       signal: reqController.signal,
@@ -756,6 +782,8 @@ async function scanPhotosWithAiVision(params: {
   const photoTsvs: string[] = new Array(totalPhotos).fill('');
   const photoHasData: boolean[] = new Array(totalPhotos).fill(false);
   const photoFailed: boolean[] = new Array(totalPhotos).fill(false);
+  const photoWrittenTotals: Array<number | null> = new Array(totalPhotos).fill(null);
+  const photoExtractedQtys: number[] = new Array(totalPhotos).fill(0);
 
   // Fetch Firebase ID token in parallel with fast upfront compression of all queued photos
   const tokenPromise = auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve('');
@@ -900,12 +928,16 @@ async function scanPhotosWithAiVision(params: {
     item: UniqueScanItem,
     tsv: string,
     hasRows: boolean,
-    failed: boolean
+    failed: boolean,
+    writtenTotal: number | null = null,
+    extractedQty = 0
   ) => {
     for (const pIdx of item.photoIndices) {
       photoTsvs[pIdx] = tsv;
       photoHasData[pIdx] = hasRows;
       photoFailed[pIdx] = failed;
+      photoWrittenTotals[pIdx] = writtenTotal;
+      photoExtractedQtys[pIdx] = extractedQty;
     }
   };
 
@@ -927,7 +959,9 @@ async function scanPhotosWithAiVision(params: {
               })
             : { rows: [], tsv: '' };
         const hasRows = parsed.rows.length > 0;
-        applyItemResult(item, parsed.tsv, hasRows, false);
+        const writtenTotal = isFinal ? extractWrittenTotal(sec) : null;
+        const extractedQty = hasRows ? computeRowsTotalQty(parsed.rows) : 0;
+        applyItemResult(item, parsed.tsv, hasRows, false, writtenTotal, extractedQty);
         if (hasRows) {
           liveReadyPhotos += item.photoIndices.length;
         }
@@ -950,9 +984,18 @@ async function scanPhotosWithAiVision(params: {
           })
         : { rows: [], tsv: '' };
     const hasRows = parsed.rows.length > 0;
+    const writtenTotal = isFinal && b.items.length === 1 ? extractWrittenTotal(rawText) : null;
+    const extractedQty = hasRows ? computeRowsTotalQty(parsed.rows) : 0;
     for (let k = 0; k < b.items.length; k++) {
       const item = b.items[k];
-      applyItemResult(item, k === 0 ? parsed.tsv : '', hasRows && k === 0, false);
+      applyItemResult(
+        item,
+        k === 0 ? parsed.tsv : '',
+        hasRows && k === 0,
+        false,
+        k === 0 ? writtenTotal : null,
+        k === 0 ? extractedQty : 0
+      );
     }
   };
 
@@ -1210,7 +1253,15 @@ async function scanPhotosWithAiVision(params: {
     for (const item of uniqueItems) {
       const bIdx = batchIdxByUnique[item.uniqueIdx];
       const repIdx = item.repPhotoIdx;
-      if (photoFailed[repIdx] || !photoHasData[repIdx] || unsplitBatches.has(bIdx)) {
+      const wTotal = photoWrittenTotals[repIdx];
+      const exQty = photoExtractedQtys[repIdx];
+      const hasTotalMismatch =
+        !photoFailed[repIdx] &&
+        photoHasData[repIdx] &&
+        wTotal !== null &&
+        exQty !== wTotal &&
+        Math.abs(exQty - wTotal) <= 500;
+      if (photoFailed[repIdx] || !photoHasData[repIdx] || unsplitBatches.has(bIdx) || hasTotalMismatch) {
         rescueQueue.push(item);
       }
     }
@@ -1232,6 +1283,19 @@ async function scanPhotosWithAiVision(params: {
           const bIdx = batchIdxByUnique[item.uniqueIdx];
           const wasUnsplitBatch = unsplitBatches.has(bIdx);
           const wasFailed = Boolean(photoFailed[item.repPhotoIdx]);
+          const prevTsv = photoTsvs[item.repPhotoIdx];
+          const prevHasData = Boolean(photoHasData[item.repPhotoIdx]);
+          const prevWrittenTotal = photoWrittenTotals[item.repPhotoIdx];
+          const prevExtractedQty = photoExtractedQtys[item.repPhotoIdx];
+          const isTotalMismatch =
+            !wasFailed &&
+            prevHasData &&
+            !wasUnsplitBatch &&
+            prevWrittenTotal !== null &&
+            prevExtractedQty !== prevWrittenTotal;
+          const verifyHint = isTotalMismatch
+            ? `Previous read summed to qty ${prevExtractedQty}, but the slip shows total ${prevWrittenTotal} (diff: ${prevWrittenTotal! - prevExtractedQty >= 0 ? '+' : ''}${prevWrittenTotal! - prevExtractedQty}). Rotate sideways slips mentally upright, re-read EVERY line from very top edge to bottom (including the row directly above any horizontal total divider line!), and re-check EVERY row's left prefix (5 vs 10 vs 15 vs 20) — never blindly copy -5- onto a -10- row. Still SKIP genuinely crossed-out 5-digit rows.`
+            : undefined;
 
           try {
             // Reuse existing HD compressed image when available to avoid slow mobile re-decode
@@ -1239,13 +1303,13 @@ async function scanPhotosWithAiVision(params: {
               item.compressed?.data && item.compressed.data.length >= 32
             );
             const imgToSend =
-              hasExistingCompressed && !wasFailed && !wasUnsplitBatch
+              hasExistingCompressed && !wasFailed && !wasUnsplitBatch && !isTotalMismatch
                 ? { mimeType: item.compressed.mimeType, data: item.compressed.data }
                 : await withImageDecodeSlot(() =>
                     compressPhotoForAiVision(item.repFile, {
                       skipLetterboxProbe: false,
-                      maxDim: 1360,
-                      jpegQuality: 0.86,
+                      maxDim: isTotalMismatch ? 1600 : 1360,
+                      jpegQuality: isTotalMismatch ? 0.9 : 0.86,
                     })
                   ).then((r) => ({ mimeType: r.mimeType, data: r.data }));
             if (params.signal?.aborted) return;
@@ -1261,8 +1325,9 @@ async function scanPhotosWithAiVision(params: {
                   initialPrefix: params.initialPrefix,
                   authContext: params.authContext,
                   batchIndex: item.repPhotoIdx + attempt,
-                  highAccuracy: wasFailed || wasUnsplitBatch,
-                  firstByteTimeoutMs: 18_000,
+                  highAccuracy: wasFailed || wasUnsplitBatch || isTotalMismatch,
+                  verifyHint,
+                  firstByteTimeoutMs: isTotalMismatch ? 22_000 : 18_000,
                   idleChunkTimeoutMs: 9_000,
                   token,
                   signal: params.signal,
@@ -1295,17 +1360,30 @@ async function scanPhotosWithAiVision(params: {
                     initialPrefix: params.initialPrefix,
                   })
                 : { rows: [], tsv: '' };
+            const newWrittenTotal = extractWrittenTotal(singleRaw);
+            const newQty = parsed.rows.length > 0 ? computeRowsTotalQty(parsed.rows) : 0;
 
-            if (parsed.rows.length > 0) {
-              applyItemResult(item, parsed.tsv, true, false);
+            if (isTotalMismatch && prevWrittenTotal !== null) {
+              // Keep the re-scanned rows ONLY if non-empty and strictly closer to (or matching) the written total
+              const oldDiff = Math.abs(prevExtractedQty - prevWrittenTotal);
+              const newDiff = Math.abs(newQty - prevWrittenTotal);
+              if (parsed.rows.length > 0 && newDiff < oldDiff) {
+                applyItemResult(item, parsed.tsv, true, false, newWrittenTotal ?? prevWrittenTotal, newQty);
+                rescueErrorByUnique.delete(item.uniqueIdx);
+                dirtyBatches.add(bIdx);
+              }
+            } else if (parsed.rows.length > 0) {
+              applyItemResult(item, parsed.tsv, true, false, newWrittenTotal, newQty);
               rescueErrorByUnique.delete(item.uniqueIdx);
               dirtyBatches.add(bIdx);
             } else {
               applyItemResult(
                 item,
-                wasUnsplitBatch ? '' : photoTsvs[item.repPhotoIdx],
+                wasUnsplitBatch ? '' : prevTsv,
                 false,
-                false
+                false,
+                newWrittenTotal,
+                0
               );
               if (wasUnsplitBatch) {
                 dirtyBatches.add(bIdx);
@@ -1313,9 +1391,13 @@ async function scanPhotosWithAiVision(params: {
             }
           } catch (err: unknown) {
             if (params.signal?.aborted) return;
+            if (isTotalMismatch) {
+              // Keep the valid Pass 1 read if the optional mismatch audit request hit a transient error
+              continue;
+            }
             const rawMsg = err instanceof Error ? err.message : 'Single photo retry failed';
             const cleanMsg = sanitizeScannerError(rawMsg);
-            applyItemResult(item, '', false, true);
+            applyItemResult(item, '', false, true, null, 0);
             rescueErrorByUnique.set(item.uniqueIdx, `Photo #${item.repPhotoIdx + 1}: ${cleanMsg}`);
             dirtyBatches.add(bIdx);
           } finally {
