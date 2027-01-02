@@ -4478,14 +4478,20 @@ export const SessionSheetView = memo(function SessionSheetView({
       {viewMode === 'table' ? (
         <div className="space-y-1.5">
           {isVirtualized && (
-            <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-100/90 dark:bg-slate-900/80 border border-slate-200 dark:border-teal-400/25 rounded-xl text-[11px] font-bold text-slate-700 dark:text-slate-300">
-              <span className="font-mono-tabular truncate">
-                Showing rows {virtualWindow.startIdx + 1}–{Math.min(filteredRows.length, virtualWindow.endIdx + 1)} of{' '}
-                <strong className="text-slate-950 dark:text-teal-200">{formatINR(filteredRows.length)}</strong>
-                {' · '}Count:{' '}
-                <strong className="text-emerald-700 dark:text-emerald-300">{formatINR(filteredTotalQty)}</strong>
-              </span>
-              <div className="flex items-center gap-1 shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2.5 sm:px-3 py-1.5 bg-slate-100/90 dark:bg-slate-900/80 border border-slate-200 dark:border-teal-400/25 rounded-xl text-[11px] font-bold text-slate-700 dark:text-slate-300">
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono-tabular min-w-0">
+                <span className="whitespace-nowrap">
+                  <span className="hidden sm:inline">Showing rows </span>
+                  {virtualWindow.startIdx + 1}–{Math.min(filteredRows.length, virtualWindow.endIdx + 1)} of{' '}
+                  <strong className="text-slate-950 dark:text-teal-200">{formatINR(filteredRows.length)}</strong>
+                </span>
+                <span className="text-slate-400 dark:text-slate-500">·</span>
+                <span className="whitespace-nowrap">
+                  Count:{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-300">{formatINR(filteredTotalQty)}</strong>
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0 ml-auto">
                 <button
                   type="button"
                   onClick={() => {
