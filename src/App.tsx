@@ -7808,6 +7808,16 @@ export default function App() {
     [prizeList]
   );
 
+  const prizeTotalBySession = useMemo<Record<SessionId, number>>(() => {
+    const totals: Record<SessionId, number> = { '1PM': 0, '6PM': 0, '8PM': 0 };
+    for (const p of prizeList) {
+      if (totals[p.time] !== undefined) {
+        totals[p.time] += p.total;
+      }
+    }
+    return totals;
+  }, [prizeList]);
+
   // While an archived date is currently restored/open on screen, hide that date from
   // the Archive list display (it remains 100% safely stored in state.history & Cloud
   // and immediately reappears when Back to Live is tapped).
@@ -12251,6 +12261,7 @@ export default function App() {
           parsedWinning={parsedWinning}
           prizeCount={prizeList.length}
           prizeTotal={prizeTotalAmount}
+          prizeTotalBySession={prizeTotalBySession}
           onChangeWinningRaw={handleChangeWinningRaw}
           onClearAllWinning={handleClearAllWinning}
           onOpenPrizeList={() => setActiveTab('Prize List')}

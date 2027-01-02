@@ -22,6 +22,7 @@ interface WinningNumberViewProps {
   parsedWinning: Record<SessionId, ParsedWinningNumber[]>;
   prizeCount: number;
   prizeTotal: number;
+  prizeTotalBySession?: Record<SessionId, number>;
   onChangeWinningRaw: (sessionId: SessionId, value: string) => void;
   onClearAllWinning: () => void;
   onOpenPrizeList: () => void;
@@ -398,6 +399,7 @@ export function WinningNumberView({
   parsedWinning,
   prizeCount,
   prizeTotal,
+  prizeTotalBySession,
   onChangeWinningRaw,
   onClearAllWinning,
   onOpenPrizeList,
@@ -411,6 +413,9 @@ export function WinningNumberView({
     (sum, s) => sum + (parsedWinning[s]?.length || 0),
     0
   );
+  const activeSessionPrizeTotal = prizeTotalBySession
+    ? prizeTotalBySession[activeMobileSession] ?? 0
+    : prizeTotal;
 
   return (
     <div className="space-y-3.5">
@@ -447,7 +452,9 @@ export function WinningNumberView({
               >
                 <Trophy className="w-3.5 h-3.5 text-amber-300" />
                 <span>
-                  Prize List ({formatINR(prizeTotal)})
+                  Prize List (
+                  <span className="lg:hidden">{formatINR(activeSessionPrizeTotal)}</span>
+                  <span className="hidden lg:inline">{formatINR(prizeTotal)}</span>)
                 </span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </motion.button>
