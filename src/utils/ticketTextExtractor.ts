@@ -613,7 +613,7 @@ function stripLeadingInlineSeller(
   // 2. Generic 1-or-2 alphabetic word leading seller name followed by ticket item/number
   //    Examples: "SUJOY M10 96281", "SUJOY 10=96281", "SUJOY - 5=96281", "SUJOY: 96281", "RAJ KUMAR M5 12345"
   const genericLead = s.match(
-    /^\s*([A-Za-z]{2,20}(?:\s+[A-Za-z]{2,20})?)(?:\s*[:=\-/]+\s*|\s+)(?=(?:[A-Za-z]{1,2}\s*[-:(/*]?\s*\d{1,3}|\d{1,3}\s*(?:[=)\]:/\\|_*×-]|\s*(?:same|sem|sm|m|d|e)\b)|\d{5})\b)/i
+    /^\s*([A-Za-z]{2,20}(?:\s+[A-Za-z]{2,20})?)(?:\s*[:=\-/]+\s*|\s+)(?=(?:[A-Za-z]{1,2}\s*[-:(/*]?\s*\d{1,3}|\d{1,3}\s*(?:[=)\]:/\\|_*×-]|\s*(?:same|sem|sam|sm|m|d|e)\b)|\d{5})\b)/i
   );
   if (genericLead) {
     const candidate = genericLead[1].trim().replace(/\s+/g, ' ').toUpperCase();
@@ -628,7 +628,7 @@ function stripLeadingInlineSeller(
 
   // If 2-word check didn't pass (e.g. "SUJOY NO 96281" or first word only), try single leading word
   const singleLead = s.match(
-    /^\s*([A-Za-z]{2,20})(?:\s*[:=\-/]+\s*|\s+)(?=(?:[A-Za-z]{1,2}\s*[-:(/*]?\s*\d{1,3}|\d{1,3}\s*(?:[=)\]:/\\|_*×-]|\s*(?:same|sem|sm|m|d|e)\b)|\d{5})\b)/i
+    /^\s*([A-Za-z]{2,20})(?:\s*[:=\-/]+\s*|\s+)(?=(?:[A-Za-z]{1,2}\s*[-:(/*]?\s*\d{1,3}|\d{1,3}\s*(?:[=)\]:/\\|_*×-]|\s*(?:same|sem|sam|sm|m|d|e)\b)|\d{5})\b)/i
   );
   if (singleLead) {
     const candidate = singleLead[1].trim().toUpperCase();
@@ -871,7 +871,7 @@ function parseTicketLine(
 
   // Normalize number-first Indian lottery shorthand: "10.Sm=15953", "10 sem=15953", "10 same 15953", "10m=15953", "10.5m=15953"
   rest = rest.replace(
-    /^(\d{1,3})\s*(?:[.,-]?\s*(?:same|sem|sm|5m|pis|pcs|ps|m|d|e|s|p))\s*(?=[=)\]:/\\|_*×-]|\s+\d{5}\b)/i,
+    /^(\d{1,3})\s*(?:[.,-]?\s*(?:same|sem|sam|sm|5m|pis|pcs|ps|m|d|e|s|p))\s*(?=[=)\]:/\\|_*×-]|\s+\d{5}\b)/i,
     (full, mult: string) => {
       const mv = parseInt(mult, 10);
       return VALID_MULTIPLIERS.has(mv) ? `${mult} ` : full;
@@ -1112,7 +1112,7 @@ function parseSingleSegment(
   // "12000 M5", "12000/09 m5", "12000-M10", "12000=E15", "12000 5m", "12000/09 m5=50",
   // "37091.5sem", "37091.10 same", "37091-5sm", "37091 5 sem", "37091.5s", "37091-95.5sem"
   const trailingLetterMult = afterStart.match(
-    /(?:^|[\s.=\-/,:*_])(?:([MDEmde])\s*[-:(/*]?\s*(\d{1,3})|(\d{1,3})\s*(?:same|sem|sm|s\b|[MDEmde]\b))(?:\s*[=/*×]\s*\d{1,4})?\s*[.!?,;]*\s*$/i
+    /(?:^|[\s.=\-/,:*_])(?:([MDEmde])\s*[-:(/*]?\s*(\d{1,3})|(\d{1,3})\s*(?:same|sem|sam|sm|s\b|[MDEmde]\b))(?:\s*[=/*×]\s*\d{1,4})?\s*[.!?,;]*\s*$/i
   );
   if (trailingLetterMult) {
     const rawMult = trailingLetterMult[2] || trailingLetterMult[3];
@@ -1398,14 +1398,14 @@ export function extractTicketsToTsv(
     const standaloneSource = cleanedCandidate || trimmed;
 
     const standalonePrefix = standaloneSource.match(
-      /^[-•·=*]*\s*(?:([A-Za-z]{1,2})\s*[-:(/*|]?\s*(\d{1,3})\)?|(\d{1,3})\s*(?:[=):/|. -]|\s*(?:same|sem|sm|m|d|e))?)\s*$/i
+      /^[-•·=*]*\s*(?:([A-Za-z]{1,2})\s*[-:(/*|]?\s*(\d{1,3})\)?|(\d{1,3})\s*(?:[=):/|. -]|\s*(?:same|sem|sam|sm|m|d|e))?)\s*$/i
     );
     if (standalonePrefix && !/\d{5}/.test(standaloneSource)) {
       const mVal = parseInt(standalonePrefix[2] || standalonePrefix[3], 10);
       if (VALID_MULTIPLIERS.has(mVal)) {
         const nextPref = `${prefixLetter}${mVal}`;
         const hasLetterOrToken = Boolean(
-          standalonePrefix[1] || /(?:same|sem|sm|m|d|e|[=):/])/i.test(standaloneSource)
+          standalonePrefix[1] || /(?:same|sem|sam|sm|m|d|e|[=):/])/i.test(standaloneSource)
         );
         const nextLine = i + 1 < lines.length ? lines[i + 1] : '';
         const nextIsTicketLine = Boolean(nextLine && /\d{5}/.test(nextLine) && !isBlockBoundaryHeader(nextLine));
