@@ -827,6 +827,7 @@ export const SessionSheetView = memo(function SessionSheetView({
   const isSearchFocusedRef = useRef<boolean>(false);
   isSearchFocusedRef.current = isSearchFocused;
   const [statusFilter, setStatusFilter] = useState<'all' | 'overlimit'>('all');
+  const [sellerFilter, setSellerFilter] = useState<string>('all');
   const [inspectedOverLimitRow, setInspectedOverLimitRow] =
     useState<ComputedTicketRow | null>(null);
   const [pendingDeleteConfirm, setPendingDeleteConfirm] = useState<{
@@ -1697,12 +1698,59 @@ export const SessionSheetView = memo(function SessionSheetView({
     [isItemCodeToken, rowMatchesNumberQuery]
   );
 
+  const sellerSummaryOptions = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; qty: number; rowCount: number }>();
+    let totalQty = 0;
+    let totalRows = 0;
+    for (let i = 0; i < computation.rows.length; i++) {
+      const r = computation.rows[i];
+      if (
+        statusFilter === 'overlimit' &&
+        r.statusType !== 'overlimit' &&
+        !(r.overLimitBreakdowns && r.overLimitBreakdowns.length > 0)
+      ) {
+        continue;
+      }
+      totalRows += 1;
+      totalQty += r.qty;
+      const rawName = (r.resolvedName || r.name || '').trim();
+      if (!rawName && r.qty <= 0) continue;
+      const label = rawName ? rawName.toUpperCase() : '(NO NAME)';
+      const existing = map.get(label);
+      if (existing) {
+        existing.qty += r.qty;
+        existing.rowCount += 1;
+      } else {
+        map.set(label, { key: label, label, qty: r.qty, rowCount: 1 });
+      }
+    }
+    const items = Array.from(map.values())
+      .map((item) => ({ ...item, qty: round2(item.qty) }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+    return { items, totalQty: round2(totalQty), totalRows };
+  }, [computation.rows, statusFilter]);
+
+  const activeSellerFilter = useMemo(() => {
+    if (sellerFilter === 'all') return 'all';
+    return sellerSummaryOptions.items.some((s) => s.key === sellerFilter) ? sellerFilter : 'all';
+  }, [sellerFilter, sellerSummaryOptions.items]);
+
+  const rowMatchesSellerFilter = useCallback(
+    (r: ComputedTicketRow, filterKey: string): boolean => {
+      if (filterKey === 'all') return true;
+      const rawName = (r.resolvedName || r.name || '').trim();
+      const label = rawName ? rawName.toUpperCase() : '(NO NAME)';
+      return label === filterKey;
+    },
+    []
+  );
+
   // Stable Search Lock: once a search query matches rows, lock those row IDs in their exact order
   // until the user clears or changes the search query. Editing a searched number NEVER makes the row
   // jump up/down or vanish mid-edit!
   const pinnedSearchOrderRef = useRef<{ key: string; ids: string[] }>({ key: '', ids: [] });
   const stableMatchedRowIds = useMemo(() => {
-    const pinKey = `${sessionId}::${statusFilter}::${trimmedSearch}`;
+    const pinKey = `${sessionId}::${statusFilter}::${activeSellerFilter}::${trimmedSearch}`;
     if (!trimmedSearch) {
       pinnedSearchOrderRef.current = { key: pinKey, ids: [] };
       return [] as string[];
@@ -1728,6 +1776,7 @@ export const SessionSheetView = memo(function SessionSheetView({
     for (let i = 0; i < computation.rows.length; i++) {
       const r = computation.rows[i];
       if (seen.has(r.id)) continue;
+      if (!rowMatchesSellerFilter(r, activeSellerFilter)) continue;
       if (
         statusFilter === 'overlimit' &&
         r.statusType !== 'overlimit' &&
@@ -1749,9 +1798,11 @@ export const SessionSheetView = memo(function SessionSheetView({
   }, [
     sessionId,
     statusFilter,
+    activeSellerFilter,
     trimmedSearch,
     isNumberSearch,
     computation.rows,
+    rowMatchesSellerFilter,
     rowMatchesNumberQuery,
     rowMatchesTextOrItemQuery,
   ]);
@@ -1761,6 +1812,9 @@ export const SessionSheetView = memo(function SessionSheetView({
   const baseFilteredRows = useMemo(
     () =>
       computation.rows.filter((r) => {
+        if (!rowMatchesSellerFilter(r, activeSellerFilter)) {
+          return false;
+        }
         // Keep any row already matched by the active search visible while user edits it
         if (trimmedSearch && stableMatchedIdSet.has(r.id)) {
           return true;
@@ -1785,10 +1839,12 @@ export const SessionSheetView = memo(function SessionSheetView({
     [
       computation.rows,
       statusFilter,
+      activeSellerFilter,
       trimmedSearch,
       isNumberSearch,
       sellerNumberSearch,
       stableMatchedIdSet,
+      rowMatchesSellerFilter,
       rowMatchesSellerScope,
       rowMatchesTextOrItemQuery,
     ]
@@ -1930,9 +1986,13 @@ export const SessionSheetView = memo(function SessionSheetView({
   ]);
 
   useEffect(() => {
+    setSellerFilter('all');
+  }, [sessionId]);
+
+  useEffect(() => {
     setActiveMatchIdx(0);
     setSearchShowContext(false);
-  }, [trimmedSearch, statusFilter]);
+  }, [trimmedSearch, statusFilter, activeSellerFilter]);
 
   const getOuterScrollRoot = useCallback((): HTMLElement | null => {
     const marked =
@@ -4477,12 +4537,12 @@ export const SessionSheetView = memo(function SessionSheetView({
       {/* FIT-ON-ONE-SCREEN TABLE VIEW: Virtualized for 15,000+ rows at 60fps */}
       {viewMode === 'table' ? (
         <div className="space-y-1.5">
-          {isVirtualized && (
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2.5 sm:px-3 py-1.5 bg-slate-100/90 dark:bg-slate-900/80 border border-slate-200 dark:border-teal-400/25 rounded-xl text-[11px] font-bold text-slate-700 dark:text-slate-300">
+          {(isVirtualized || sellerSummaryOptions.items.length > 0) && (
+            <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 px-2.5 sm:px-3 py-1.5 bg-slate-100/90 dark:bg-slate-900/80 border border-slate-200 dark:border-teal-400/25 rounded-xl text-[11px] font-bold text-slate-700 dark:text-slate-300">
               <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono-tabular min-w-0">
                 <span className="whitespace-nowrap">
                   <span className="hidden sm:inline">Showing rows </span>
-                  {virtualWindow.startIdx + 1}–{Math.min(filteredRows.length, virtualWindow.endIdx + 1)} of{' '}
+                  {filteredRows.length === 0 ? 0 : virtualWindow.startIdx + 1}–{Math.min(filteredRows.length, virtualWindow.endIdx + 1)} of{' '}
                   <strong className="text-slate-950 dark:text-teal-200">{formatINR(filteredRows.length)}</strong>
                 </span>
                 <span className="text-slate-400 dark:text-slate-500">·</span>
@@ -4492,28 +4552,65 @@ export const SessionSheetView = memo(function SessionSheetView({
                 </span>
               </div>
               <div className="flex items-center gap-1 shrink-0 ml-auto">
-                <button
-                  type="button"
-                  onClick={() => {
-                    AppSounds.tap();
-                    scrollSheetToEdge('top');
-                  }}
-                  className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg bg-white dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/18 border border-slate-200 dark:border-slate-600/60 text-slate-800 dark:text-slate-100 cursor-pointer"
-                >
-                  <ChevronUp className="w-3 h-3" />
-                  <span>Top</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    AppSounds.tap();
-                    scrollSheetToEdge('bottom');
-                  }}
-                  className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg bg-[var(--kk-brand)] hover:bg-[var(--kk-brand-hover)] dark:bg-teal-500/25 dark:hover:bg-teal-500/35 dark:border dark:border-teal-400/45 text-white cursor-pointer"
-                >
-                  <ChevronDown className="w-3 h-3" />
-                  <span>Bottom</span>
-                </button>
+                {sellerSummaryOptions.items.length > 0 && (
+                  <div
+                    className={`relative inline-flex items-center gap-0.5 px-1.5 sm:px-2 py-0.5 rounded-lg border text-[10.5px] font-bold max-w-[82px] sm:max-w-[140px] transition-colors ${
+                      activeSellerFilter !== 'all'
+                        ? 'bg-emerald-600 text-white border-emerald-700 dark:bg-emerald-500/30 dark:text-emerald-100 dark:border-emerald-400/60'
+                        : 'bg-white dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/18 border-slate-300 dark:border-slate-600/60 text-slate-800 dark:text-slate-100'
+                    }`}
+                    title="Seller dropdown — har seller ka count dekhein"
+                  >
+                    <span className="truncate leading-tight">
+                      {activeSellerFilter === 'all' ? 'All' : activeSellerFilter}
+                    </span>
+                    <ChevronDown className="w-3 h-3 shrink-0 opacity-80" />
+                    <select
+                      aria-label="Filter by seller and view counts"
+                      value={activeSellerFilter}
+                      onChange={(e) => {
+                        AppSounds.tap();
+                        setSellerFilter(e.target.value);
+                      }}
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                    >
+                      <option value="all" className="text-slate-900 bg-white">
+                        All ({formatINR(sellerSummaryOptions.totalQty)})
+                      </option>
+                      {sellerSummaryOptions.items.map((seller) => (
+                        <option key={seller.key} value={seller.key} className="text-slate-900 bg-white">
+                          {seller.label} ({formatINR(seller.qty)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {isVirtualized && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        AppSounds.tap();
+                        scrollSheetToEdge('top');
+                      }}
+                      className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg bg-white dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/18 border border-slate-200 dark:border-slate-600/60 text-slate-800 dark:text-slate-100 cursor-pointer"
+                    >
+                      <ChevronUp className="w-3 h-3" />
+                      <span>Top</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        AppSounds.tap();
+                        scrollSheetToEdge('bottom');
+                      }}
+                      className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg bg-[var(--kk-brand)] hover:bg-[var(--kk-brand-hover)] dark:bg-teal-500/25 dark:hover:bg-teal-500/35 dark:border dark:border-teal-400/45 text-white cursor-pointer"
+                    >
+                      <ChevronDown className="w-3 h-3" />
+                      <span>Bottom</span>
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           )}
