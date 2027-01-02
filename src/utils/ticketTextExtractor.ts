@@ -226,6 +226,17 @@ function isLikelyQuantityNotRange(
     const startLast2 = parseInt(start5.slice(3), 10);
     // If suffix <= start's last 2 digits (e.g. 53680-10 where 10 <= 80), it's a quantity!
     if (clean.length === 2 && val <= startLast2) return true;
+    // Dash/TSV 2-digit ranges ending in 30/40 (e.g. "5-79520-40", "M5\t79520\t40", "79510-30") are genuine ticket ranges
+    if (
+      separator === '-' &&
+      clean.length === 2 &&
+      (val === 30 || val === 40) &&
+      val !== lineMult &&
+      val > startLast2 &&
+      val - startLast2 <= 29
+    ) {
+      return false;
+    }
     // Space-separated standard qty after 5-digit number (e.g. "10 12000 10", "5 12000 50") is qty, never range
     if (separator === ' ' && (val === lineMult || val >= 20 || val - startLast2 > 9)) {
       return true;
@@ -526,16 +537,20 @@ function isValidSellerCandidateText(candidate: string, knownSet: Set<string>): b
   return totalLetters >= 2 && /^[A-Z][A-Z.\s]*[A-Z.]$/.test(clean);
 }
 
-function extractWhatsAppSenderIfKnown(rawLine: string, knownList: string[]): string {
-  if (knownList.length === 0) return '';
+function extractWhatsAppSenderKey(rawLine: string): string {
   const m = rawLine
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .trim()
     .match(
       /^\[?\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4},?\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?\]?\s*(?:-\s*)?([^:\n]{1,40}):\s*/i
     );
-  if (!m) return '';
-  const senderUpper = m[1].trim().replace(/\s+/g, ' ').toUpperCase();
+  return m ? m[1].trim().replace(/\s+/g, ' ').toUpperCase() : '';
+}
+
+function extractWhatsAppSenderIfKnown(rawLine: string, knownList: string[]): string {
+  if (knownList.length === 0) return '';
+  const senderUpper = extractWhatsAppSenderKey(rawLine);
+  if (!senderUpper) return '';
   for (const k of knownList) {
     if (senderUpper === k || senderUpper.includes(k)) {
       return k;
@@ -1218,8 +1233,18 @@ function parseSingleSegment(
         hadTrailingItem: segHadTrailingItem,
       };
     }
+    const startLast2 = parseInt(start5.slice(3), 10);
+    const isLikelyRangeAfterLeadingPrefix =
+      segHasLeadingPrefix &&
+      rawEq.length === 2 &&
+      !rawEq.startsWith('0') &&
+      eqVal !== segMult &&
+      eqVal > startLast2 &&
+      eqVal - startLast2 <= 29 &&
+      (eqVal === 15 || eqVal % segMult !== 0);
     const isLikelyQty =
       !rawEq.startsWith('0') &&
+      !isLikelyRangeAfterLeadingPrefix &&
       (eqVal === segMult || STANDARD_QTY_TOKENS.has(eqVal));
     if (!isLikelyQty) {
       const normRange = normalizeRangeSuffix(start5, rawEq);
@@ -1350,6 +1375,7 @@ export function extractTicketsToTsv(
   let hasFrontPrefixInBlock = false;
   let blockRowCount = 0;
   let blockQtySum = 0;
+  let lastWaSenderKey = '';
 
   // Strip fenced markdown wrappers & [span...]/[cite...] metadata tags before line iteration
   const cleaned = rawText
@@ -1367,14 +1393,25 @@ export function extractTicketsToTsv(
     const trimmed = lines[i];
 
     // New WhatsApp message / date header starts a new block so trailing sum lines from
-    // previous block never leak into the next block, while currentPrefix still autofills if omitted.
+    // previous block never leak into the next block, while keeping pending bare rows when
+    // the SAME WhatsApp sender sends consecutive unprefixed numbers followed by a trailing item ("5").
     if (isBlockBoundaryHeader(trimmed)) {
-      pendingBareRowIndices = [];
-      trailingBareRowIndices = [];
-      hasActiveTopHeader = false;
-      hasFrontPrefixInBlock = false;
-      blockRowCount = 0;
-      blockQtySum = 0;
+      const waSenderKey = extractWhatsAppSenderKey(trimmed);
+      const keepPendingBareRun =
+        Boolean(waSenderKey) &&
+        waSenderKey === lastWaSenderKey &&
+        pendingBareRowIndices.length > 0 &&
+        !hasActiveTopHeader &&
+        !hasFrontPrefixInBlock;
+      if (!keepPendingBareRun) {
+        pendingBareRowIndices = [];
+        trailingBareRowIndices = [];
+        hasActiveTopHeader = false;
+        hasFrontPrefixInBlock = false;
+        blockRowCount = 0;
+        blockQtySum = 0;
+      }
+      lastWaSenderKey = waSenderKey;
     }
 
     // Check standalone seller header line (e.g. "SUJOY", "MY CHOICE", "SUJOY - 1PM")
