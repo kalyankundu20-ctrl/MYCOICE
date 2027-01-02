@@ -805,9 +805,27 @@ function parseTicketLine(
         return '';
       };
 
+      const verifyMultWithCol4Qty = (
+        start5: string,
+        normRange: string,
+        effectiveMult: number
+      ): number => {
+        if (!normRange || !c3) return effectiveMult;
+        const qty4 = parseInt(c3, 10);
+        if (!Number.isFinite(qty4) || qty4 <= 0 || qty4 % 5 !== 0) return effectiveMult;
+        const cnt = getRangeTicketCount(start5, normRange);
+        if (cnt >= 2 && qty4 % cnt === 0) {
+          const derived = qty4 / cnt;
+          if (derived !== effectiveMult && VALID_MULTIPLIERS.has(derived)) {
+            return derived;
+          }
+        }
+        return effectiveMult;
+      };
+
       if (pMatch && /^\d{5}$/.test(c1)) {
         const mult = parseInt(pMatch[1], 10);
-        const normPrefix = VALID_MULTIPLIERS.has(mult) ? `${prefixLetter}${mult}` : currentPrefix;
+        let normPrefix = VALID_MULTIPLIERS.has(mult) ? `${prefixLetter}${mult}` : currentPrefix;
         const effectiveMult = parseInt(normPrefix.replace(/\D/g, ''), 10) || 5;
         let normRange =
           c2 && !isLikelyQuantityNotRange(c1, c2, effectiveMult, '-')
@@ -819,6 +837,12 @@ function parseTicketLine(
         if (!normRange && c2.length >= 4) {
           normRange = recoverGluedRangeToken(c1, c2, normPrefix);
         }
+        if (normRange && c3) {
+          const verifiedMult = verifyMultWithCol4Qty(c1, normRange, effectiveMult);
+          if (verifiedMult !== effectiveMult) {
+            normPrefix = `${prefixLetter}${verifiedMult}`;
+          }
+        }
         return {
           rows: attachSeller([{ prefix: normPrefix, number: c1, range: normRange }], currentSeller),
           nextPrefix: normPrefix,
@@ -829,6 +853,7 @@ function parseTicketLine(
       }
       // Also handle blank Col1 with autofill: "\t53680\t89"
       if (!c0 && /^\d{5}$/.test(c1)) {
+        let normPrefix = currentPrefix;
         const effectiveMult = parseInt(currentPrefix.replace(/\D/g, ''), 10) || 5;
         let normRange =
           c2 && !isLikelyQuantityNotRange(c1, c2, effectiveMult, '-')
@@ -840,9 +865,15 @@ function parseTicketLine(
         if (!normRange && c2.length >= 4) {
           normRange = recoverGluedRangeToken(c1, c2, currentPrefix);
         }
+        if (normRange && c3) {
+          const verifiedMult = verifyMultWithCol4Qty(c1, normRange, effectiveMult);
+          if (verifiedMult !== effectiveMult) {
+            normPrefix = `${prefixLetter}${verifiedMult}`;
+          }
+        }
         return {
-          rows: attachSeller([{ prefix: currentPrefix, number: c1, range: normRange }], currentSeller),
-          nextPrefix: currentPrefix,
+          rows: attachSeller([{ prefix: normPrefix, number: c1, range: normRange }], currentSeller),
+          nextPrefix: normPrefix,
           hadExplicitPrefix: false,
           hadFrontPrefix: false,
           detectedSeller: '',
@@ -878,11 +909,11 @@ function parseTicketLine(
   // Strip leading ditto/bullet markers before prefix or 5-digit number (e.g. "-10-64376-77-20", "-5-70184-85-10", "• 10=50005")
   rest = rest.replace(/^[-•·:=*]+\s*(?=(?:[A-Za-z(]{0,3}\s*\d{1,3}|\d{5}\b))/, '');
 
-  // Normalize "(E) (10)", "(10)", "M 5", "M/5", "E-10", "D(10)", "M:15", "M5*98486", "5|50058" at line start
+  // Normalize "(E) (10)", "(10)", "M 5", "M/5", "E-10", "N=10=65665", "D(10)", "M:15", "M5*98486", "5|50058" at line start
   rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*\((\d{1,3})\)(?=\s|[=\-/_|*×]|\d|$)/, '$1$2 ');
   rest = rest.replace(/^\(([A-Za-z]{1,2})\)\s*(\d{1,3})\)?(?=\s|[=\-/_)|*×]|\d|$)/, '$1$2 ');
   rest = rest.replace(/^\((\d{1,3})\)(?=\s|[=\-/_|*×]|\d|$)/, '$1 ');
-  rest = rest.replace(/^([A-Za-z]{1,2})\s*[-:(/|*×]?\s*(\d{1,3})\)?(?=\s|[=\-/_)|*×]|$)/, '$1$2');
+  rest = rest.replace(/^([A-Za-z]{1,2})\s*[-:(/|*×=]?\s*(\d{1,3})\)?(?=\s|[=\-/_)|*×]|$)/, '$1$2');
 
   // Normalize number-first Indian lottery shorthand: "10.Sm=15953", "10 sem=15953", "10 same 15953", "10m=15953", "10.5m=15953"
   rest = rest.replace(
@@ -950,7 +981,7 @@ function parseTicketLine(
   // Split whitespace-merged independent 5-digit rows on a single line (e.g. "D⑤ 23391 D⑤ 20133" or "23391 20133")
   // without breaking genuine 5-digit ranges ("13400 to 13409", "13400-13409", "13400 13409").
   const wsPrefixedParts = rest
-    .split(/\s+(?=(?:[MDEmde]\s*[-:(/*]?\s*\d{1,3}|\(\d{1,3}\)|\d{1,3}\s*[=):/*])\s*\d{5}\b)/)
+    .split(/\s+(?=(?:[MDEmdeNn]\s*[-:(/*=]?\s*\d{1,3}|\(\d{1,3}\)|\d{1,3}\s*[=):/*])\s*[=:/|\\\-*×]?\s*\d{5}\b)/)
     .map((p) => p.trim())
     .filter(Boolean);
   if (wsPrefixedParts.length > 1 && wsPrefixedParts.every((p) => /\d{5}/.test(p))) {
@@ -1100,6 +1131,7 @@ function parseSingleSegment(
   let segHadTrailingItem = false;
 
   s = s.replace(/^[-•·:=*]+\s*(?=(?:[A-Za-z(]{0,3}\s*\d{1,3}|\d{5}\b))/, '');
+  s = s.replace(/^([A-Za-z]{1,2})\s*[-:(/|*×=]?\s*(\d{1,3})\)?(?=\s|[=\-/_)|*×]|$)/, '$1$2');
 
   const inlinePrefix = s.match(
     /^(?:([A-Za-z]{1,2})(\d{1,3})|(\d{1,3}))\s*(?:(?:[=)\]:/\\|_*×-]+|_?to(?=\s|\d{5}\b))+\s*|\s+)(?=\d{5}\b)/i
@@ -1193,7 +1225,7 @@ function parseSingleSegment(
         totalQty > 0 &&
         (totalQty % ticketCount === 0 && VALID_MULTIPLIERS.has(totalQty / ticketCount)));
     if (normRange && fuzzyEqQtyValid) {
-      if (!segHasLeadingPrefix && !hasFrontPrefixInBlock) {
+      if (!segHasLeadingPrefix) {
         if (ticketCount >= 2 && Number.isFinite(totalQty) && totalQty > 0 && totalQty % ticketCount === 0) {
           const inferredMult = totalQty / ticketCount;
           if (VALID_MULTIPLIERS.has(inferredMult)) {
@@ -1435,7 +1467,7 @@ export function extractTicketsToTsv(
     const standaloneSource = cleanedCandidate || trimmed;
 
     const standalonePrefix = standaloneSource.match(
-      /^[-•·=*]*\s*(?:([A-Za-z]{1,2})\s*[-:(/*|]?\s*(\d{1,3})\)?|(\d{1,3})\s*(?:[=):/|. -]|\s*(?:same|sem|sam|sm|m|d|e))?)\s*$/i
+      /^[-•·=*]*\s*(?:([A-Za-z]{1,2})\s*[-:(/*|=]?\s*(\d{1,3})\)?|(\d{1,3})\s*(?:[=):/|. -]|\s*(?:same|sem|sam|sm|m|d|e))?)\s*$/i
     );
     if (standalonePrefix && !/\d{5}/.test(standaloneSource)) {
       const mVal = parseInt(standalonePrefix[2] || standalonePrefix[3], 10);
